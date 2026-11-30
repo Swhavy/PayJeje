@@ -2,6 +2,8 @@ import { toCanvas } from "html-to-image";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { toast } from "sonner";
+import { copyToClipboard } from "@/lib/clipboard";
+import { attemptNativeShare } from "@/lib/nativeShare";
 
 /**
  * Normalizes transaction reference IDs cleanly.
@@ -590,6 +592,7 @@ export function buildReceiptPdfFromCanvas(canvas, theme = "dark") {
     orientation: pageHeightMm >= pageWidthMm ? "portrait" : "landscape",
     unit: "mm",
     format: [pageWidthMm, pageHeightMm],
+    compress: true,
   });
 
   if (theme === "light") {
@@ -598,7 +601,7 @@ export function buildReceiptPdfFromCanvas(canvas, theme = "dark") {
     pdf.setFillColor(7, 12, 10);
   }
   pdf.rect(0, 0, pageWidthMm, pageHeightMm, "F");
-  pdf.addImage(imgData, "PNG", 0, 0, pageWidthMm, pageHeightMm);
+  pdf.addImage(imgData, "PNG", 0, 0, pageWidthMm, pageHeightMm, undefined, "FAST");
   return pdf;
 }
 
@@ -638,110 +641,192 @@ export async function exportReceiptAsFile({ element, txRef, format = "pdf", them
 }
 
 /**
- * Prepares ready-to-share PNG/PDF File, preview DataURL, and clean verification summary
- * for the interactive ShareReceiptModal and native Web Share API.
+ * Pre-renders BOTH high-res PNG and PDF receipt File objects in a single canvas capture pass
+ * so they are stored and validated in memory before the user clicks Share.
  */
-export async function generateReceiptShareAssets({ element, tx, format = "png", theme = "dark" }) {
+export async function generatePreparedReceiptBundle({ element, tx, theme = "dark" }) {
   const txRef = getTransactionReference(tx);
   const safeRef = String(txRef).replace(/[^a-zA-Z0-9_-]/g, "");
   const title = getTransactionDisplayTitle(tx);
   const amountText = `₦${formatNairaAmount(tx?.amount)}`;
   const statusInfo = getTransactionStatusInfo(tx);
-  const verifyUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/Receipts/${txRef}/${tx?.uid || tx?.userId || "verify"}`
-      : `https://paywaka.com/Receipts/${txRef}`;
-
-  const summary = [
-    `PayWaka Receipt — ${title}`,
-    `Amount: ${amountText}`,
-    `Reference: ${txRef}`,
-    `Status: ${statusInfo.label}`,
-    `Date: ${formatTransactionDate(tx)}`,
-    `Verify: ${verifyUrl}`,
-  ].join("\n");
 
   const canvas = await captureReceiptCanvas({ element, theme });
   const previewDataUrl = canvas.toDataURL("image/png");
-  const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
 
-  let file = new File([pngBlob], `PayWaka-Receipt-${safeRef}.png`, {
+  let pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!pngBlob || pngBlob.size === 0) {
+    const dataResp = await fetch(previewDataUrl);
+    pngBlob = await dataResp.blob();
+  }
+  if (!pngBlob || pngBlob.size === 0) {
+    throw new Error("Generated PNG receipt was empty.");
+  }
+
+  const pngFilename = `PayWaka-Receipt-${safeRef}.png`;
+  const pngFile = new File([pngBlob], pngFilename, {
     type: "image/png",
+    lastModified: Date.now(),
   });
-  let pdfBlob = null;
+  if (!pngFile || pngFile.size === 0) {
+    throw new Error("Generated PNG receipt file was empty.");
+  }
 
-  if (format === "pdf") {
-    const pdf = buildReceiptPdfFromCanvas(canvas, theme);
-    pdfBlob = pdf.output("blob");
-    file = new File([pdfBlob], `PayWaka-Receipt-${safeRef}.pdf`, {
-      type: "application/pdf",
-    });
+  const pdf = buildReceiptPdfFromCanvas(canvas, theme);
+  const pdfBlob = pdf.output("blob");
+  if (!pdfBlob || pdfBlob.size === 0) {
+    throw new Error("Generated PDF receipt was empty.");
+  }
+
+  const pdfFilename = `PayWaka-Receipt-${safeRef}.pdf`;
+  const pdfFile = new File([pdfBlob], pdfFilename, {
+    type: "application/pdf",
+    lastModified: Date.now(),
+  });
+  if (!pdfFile || pdfFile.size === 0) {
+    throw new Error("Generated PDF receipt file was empty.");
   }
 
   return {
-    file,
-    blob: format === "pdf" ? pdfBlob : pngBlob,
-    pngBlob,
-    pdfBlob,
-    previewDataUrl,
-    filename: file.name,
-    mimeType: file.type,
+    txRef,
     title,
     amountText,
-    txRef,
     statusLabel: statusInfo.label,
-    verifyUrl,
-    summary,
+    previewDataUrl,
+    png: {
+      format: "png",
+      file: pngFile,
+      blob: pngBlob,
+      pngBlob,
+      previewDataUrl,
+      filename: pngFilename,
+      mimeType: "image/png",
+      title,
+      amountText,
+      txRef,
+      statusLabel: statusInfo.label,
+    },
+    pdf: {
+      format: "pdf",
+      file: pdfFile,
+      blob: pdfBlob,
+      pngBlob,
+      pdfBlob,
+      previewDataUrl,
+      filename: pdfFilename,
+      mimeType: "application/pdf",
+      title,
+      amountText,
+      txRef,
+      statusLabel: statusInfo.label,
+    },
   };
 }
 
 /**
- * Shares the actual rendered Receipt as an Image (PNG) or PDF Document via Web Share API,
- * or triggers download + summary copy on unsupported desktop browsers.
+ * Prepares ready-to-share PNG/PDF File and preview DataURL for a single requested format.
  */
-export async function shareReceiptToSocial({ element, tx, format = "png", theme = "dark" }) {
-  const assets = await generateReceiptShareAssets({ element, tx, format, theme });
+export async function generateReceiptShareAssets({ element, tx, format = "png", theme = "dark" }) {
+  const bundle = await generatePreparedReceiptBundle({ element, tx, theme });
+  return format === "pdf" ? bundle.pdf : bundle.png;
+}
 
+/**
+ * Check if the current browser supports Web Share Level 2 file-only attachments (`{ files: [file] }`).
+ */
+export function canShareReceiptFile(file) {
   if (
-    navigator.share &&
-    navigator.canShare &&
-    assets.file &&
-    navigator.canShare({ files: [assets.file] })
+    typeof navigator === "undefined" ||
+    typeof navigator.share !== "function" ||
+    typeof navigator.canShare !== "function" ||
+    !file
   ) {
+    return false;
+  }
+  try {
+    return navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Invokes the native OS Share Sheet with ONLY the rendered PNG or PDF File (`{ files: [file] }`).
+ * Strictly omits `title`, `text`, and `url` so NO accompanying plain text is ever shared.
+ */
+export async function shareReceiptFileNatively(fileOrAsset) {
+  const file = fileOrAsset?.file || (typeof File !== "undefined" && fileOrAsset instanceof File ? fileOrAsset : null);
+  if (
+    !file ||
+    file.size === 0 ||
+    typeof navigator === "undefined" ||
+    typeof navigator.share !== "function"
+  ) {
+    return { shared: false, unsupported: true };
+  }
+
+  const filesOnlyPayload = { files: [file] };
+
+  if (typeof navigator.canShare === "function") {
+    let supportsFilesOnly = false;
     try {
-      await navigator.share({
-        title: `PayWaka Receipt - ${assets.title}`,
-        text: assets.summary,
-        files: [assets.file],
-      });
-      return { shared: true, method: "native-file", assets };
-    } catch (err) {
-      if (err?.name === "AbortError") {
-        return { shared: false, cancelled: true, assets };
-      }
+      supportsFilesOnly = navigator.canShare(filesOnlyPayload);
+    } catch {
+      supportsFilesOnly = false;
+    }
+    if (!supportsFilesOnly) {
+      return { shared: false, unsupported: true };
     }
   }
 
-  if (navigator.share) {
-    try {
-      await navigator.share({
-        title: `PayWaka Receipt - ${assets.title}`,
-        text: assets.summary,
-      });
-      return { shared: true, method: "native-text", assets };
-    } catch (err) {
-      if (err?.name === "AbortError") {
-        return { shared: false, cancelled: true, assets };
-      }
+  const result = await attemptNativeShare(filesOnlyPayload);
+  if (result.status === "completed") {
+    return { shared: true, confirmedByOs: true, method: "native-file" };
+  }
+  if (result.status === "handed_off") {
+    return {
+      shared: true,
+      confirmedByOs: false,
+      handedOffToOs: true,
+      method: "native-file",
+    };
+  }
+  if (result.status === "silent_drop") {
+    return { shared: false, silentFailure: true };
+  }
+  if (result.status === "cancelled") {
+    return { shared: false, cancelled: true };
+  }
+  if (result.status === "unsupported") {
+    return { shared: false, unsupported: true };
+  }
+  throw result.error;
+}
+
+/**
+ * Shares the actual rendered Receipt as an Image (PNG) or PDF Document via Web Share API,
+ * or triggers actual file download when Web Share file sharing is unsupported (never plain-text share).
+ */
+export async function shareReceiptToSocial({
+  element,
+  tx,
+  format = "png",
+  theme = "dark",
+  cachedAssets = null,
+}) {
+  const assets =
+    cachedAssets || (await generateReceiptShareAssets({ element, tx, format, theme }));
+
+  if (canShareReceiptFile(assets.file)) {
+    const result = await shareReceiptFileNatively(assets.file);
+    if (result.shared || result.cancelled || !result.unsupported) {
+      return { ...result, assets };
     }
   }
 
   triggerReceiptDownload(assets.blob, assets.filename);
-  if (navigator.clipboard) {
-    await navigator.clipboard.writeText(assets.summary).catch(() => { });
-  }
   toast.info(
-    `Downloaded ${format.toUpperCase()} & copied summary so you can attach it to WhatsApp, X, or Telegram!`,
+    `Saved ${assets.filename} — attach it directly in your preferred messaging app!`,
   );
   return { shared: true, method: "fallback-download", assets };
 }

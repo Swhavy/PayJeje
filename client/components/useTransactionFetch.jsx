@@ -79,6 +79,35 @@ const useTransactionFetch = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handlePullRefresh = async () => {
+      const activeUid = auth.currentUser?.uid || user || (import.meta.env.DEV ? "dev_user_123" : null);
+      if (!activeUid) return;
+      try {
+        const transactions = collection(db, "users", activeUid, "Transactions");
+        const snap = await getDocs(query(transactions, limit(50)));
+        const parseTxTime = (t) => {
+          if (t?.createdAt?.toDate) return t.createdAt.toDate().getTime();
+          if (t?.createdAt?.seconds) return t.createdAt.seconds * 1000;
+          if (t?.created_at) return new Date(t.created_at).getTime();
+          if (t?.timestamp?.toDate) return t.timestamp.toDate().getTime();
+          if (t?.timestamp) return new Date(t.timestamp).getTime();
+          if (t?.date) return new Date(t.date).getTime();
+          return 0;
+        };
+        const tx = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        tx.sort((a, b) => parseTxTime(b) - parseTxTime(a));
+        setTrxn(tx);
+        setLast(snap.docs[snap.docs.length - 1]);
+      } catch (err) {
+        console.warn("Pull-to-refresh transaction reload notice:", err?.message || err);
+      }
+    };
+    window.addEventListener("paywaka:pull-refresh", handlePullRefresh);
+    return () => window.removeEventListener("paywaka:pull-refresh", handlePullRefresh);
+  }, [user]);
+
   const loadMore = async () => {
     if (!more) {
       return toast.info("No more transaction data");

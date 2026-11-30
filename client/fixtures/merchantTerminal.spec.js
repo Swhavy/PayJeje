@@ -303,4 +303,186 @@ describe("PayWaka Meal Coupon — Phase 5 Merchant Terminal Client Logic & Contr
       status: "authorized",
     });
   });
+
+  it("verifies existing-user merchant sync reconciles privileges while preserving customer identity", () => {
+    const reconcileMerchantAccount = (existingUserDoc, incomingProvision) => {
+      const existingRole = String(existingUserDoc?.role || "").toLowerCase();
+      const preserveRole = existingRole === "admin" ? "admin" : existingRole === "customer" ? "customer" : "vendor";
+      return {
+        ...existingUserDoc,
+        role: preserveRole,
+        isVendor: true,
+        vendorId: incomingProvision.vendorId,
+        vendorRole: incomingProvision.vendorRole,
+        vendorBranch: incomingProvision.branch || existingUserDoc?.vendorBranch || "Main Branch",
+        vendorIds: Array.from(new Set([...(existingUserDoc?.vendorIds || []), incomingProvision.vendorId])),
+        // Never overwrite password or nuke existing customer balance/wallet fields
+        passwordOverwritten: false,
+      };
+    };
+
+    const synced = reconcileMerchantAccount(
+      {
+        uid: "cust-123",
+        email: "ada@gmail.com",
+        role: "customer",
+        accountNumber: "7353986171",
+        balance: 5000,
+        vendorIds: ["old-store"],
+      },
+      {
+        vendorId: "futo-cafe",
+        vendorRole: "owner",
+        branch: "Main Branch",
+      }
+    );
+
+    expect(synced.role).toBe("customer");
+    expect(synced.isVendor).toBe(true);
+    expect(synced.vendorId).toBe("futo-cafe");
+    expect(synced.vendorRole).toBe("owner");
+    expect(synced.accountNumber).toBe("7353986171");
+    expect(synced.balance).toBe(5000);
+    expect(synced.vendorIds).toEqual(["old-store", "futo-cafe"]);
+    expect(synced.passwordOverwritten).toBe(false);
+  });
+
+  it("verifies new-user dual onboarding builds both customer wallet metadata and merchant claims", () => {
+    const buildDualNewMerchantPayload = ({ fullName, email, phone, vendorId, vendorRole, branch }) => {
+      const parts = String(fullName || "").trim().split(/\s+/).filter(Boolean);
+      const firstName = parts[0] || "Merchant";
+      const lastName = parts.slice(1).join(" ") || "Partner";
+      const canonicalEmail = String(email || "").trim().toLowerCase();
+      return {
+        firstName,
+        lastName,
+        fullName: String(fullName || "").trim(),
+        email: canonicalEmail,
+        canonicalEmail,
+        userPhone: String(phone || "").trim(),
+        role: "vendor",
+        isVendor: true,
+        vendorId,
+        vendorRole,
+        vendorBranch: branch || "Main Branch",
+        skipTriggerWalletProvision: true,
+        customClaims: {
+          vendorId,
+          vendorRole,
+          isVendor: true,
+        },
+      };
+    };
+
+    const payload = buildDualNewMerchantPayload({
+      fullName: "Tunde Adebayo",
+      email: "TUNDE@GMAIL.COM",
+      phone: "08012345678",
+      vendorId: "futo-cafe",
+      vendorRole: "cashier",
+      branch: "Annex Counter",
+    });
+
+    expect(payload.firstName).toBe("Tunde");
+    expect(payload.lastName).toBe("Adebayo");
+    expect(payload.canonicalEmail).toBe("tunde@gmail.com");
+    expect(payload.userPhone).toBe("08012345678");
+    expect(payload.isVendor).toBe(true);
+    expect(payload.skipTriggerWalletProvision).toBe(true);
+    expect(payload.customClaims).toEqual({
+      vendorId: "futo-cafe",
+      vendorRole: "cashier",
+      isVendor: true,
+    });
+  });
+
+  it("verifies cashier POS never auto-fills minSpend and rejects meal prices below minimum spend", () => {
+    const evaluateCashierCounterBill = ({ billAmountInput, minSpendNaira, discountNaira }) => {
+      const rawTrimmed = String(billAmountInput ?? "").trim();
+      if (!rawTrimmed) {
+        return { valid: false, reason: "empty-price", actualDiscount: 0 };
+      }
+      const bill = Number(rawTrimmed);
+      if (!Number.isFinite(bill) || bill <= 0) {
+        return { valid: false, reason: "invalid-price", actualDiscount: 0 };
+      }
+      if (bill < minSpendNaira) {
+        return { valid: false, reason: "min-spend-unmet", actualDiscount: 0 };
+      }
+      const actualDiscount = Math.min(discountNaira, bill);
+      return {
+        valid: true,
+        reason: null,
+        actualDiscount,
+        finalPayable: Math.max(0, bill - actualDiscount),
+      };
+    };
+
+    // Initial state after voucher validation must remain empty (never pre-filled to minSpend)
+    expect(evaluateCashierCounterBill({ billAmountInput: "", minSpendNaira: 3000, discountNaira: 500 })).toEqual({
+      valid: false,
+      reason: "empty-price",
+      actualDiscount: 0,
+    });
+
+    // Bill strictly below minSpend must be rejected with zero discount
+    expect(evaluateCashierCounterBill({ billAmountInput: "2500", minSpendNaira: 3000, discountNaira: 500 })).toEqual({
+      valid: false,
+      reason: "min-spend-unmet",
+      actualDiscount: 0,
+    });
+
+    // Bill meeting minSpend calculates discount and final payable
+    expect(evaluateCashierCounterBill({ billAmountInput: "4200", minSpendNaira: 3000, discountNaira: 500 })).toEqual({
+      valid: true,
+      reason: null,
+      actualDiscount: 500,
+      finalPayable: 3700,
+    });
+  });
+
+  it("verifies Google OAuth reconciliation merges canonical email owners and supplies wallet name fallbacks", () => {
+    const planGoogleReconciliation = ({ callerUid, existingOwnerUid, displayName, email }) => {
+      if (existingOwnerUid && existingOwnerUid !== callerUid) {
+        return { status: "reconciled_existing", targetUid: existingOwnerUid, deleteTransientUid: callerUid };
+      }
+      if (existingOwnerUid === callerUid) {
+        return { status: "existing_same_uid", targetUid: callerUid };
+      }
+      const parts = String(displayName || email?.split("@")[0] || "PayWaka User").trim().split(/\s+/).filter(Boolean);
+      return {
+        status: "new_user",
+        targetUid: callerUid,
+        firstName: parts[0] || "PayWaka",
+        lastName: parts.slice(1).join(" ") || "Member",
+      };
+    };
+
+    expect(
+      planGoogleReconciliation({
+        callerUid: "google_temp_uid",
+        existingOwnerUid: "email_orig_uid",
+        displayName: "Blessing Okafor",
+        email: "b.lessing@gmail.com",
+      })
+    ).toEqual({
+      status: "reconciled_existing",
+      targetUid: "email_orig_uid",
+      deleteTransientUid: "google_temp_uid",
+    });
+
+    expect(
+      planGoogleReconciliation({
+        callerUid: "new_google_uid",
+        existingOwnerUid: null,
+        displayName: "Chinedu",
+        email: "chinedu@gmail.com",
+      })
+    ).toEqual({
+      status: "new_user",
+      targetUid: "new_google_uid",
+      firstName: "Chinedu",
+      lastName: "Member",
+    });
+  });
 });

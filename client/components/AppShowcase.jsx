@@ -18,6 +18,7 @@ import {
   Wallet,
 } from "lucide-react";
 import ScrollFadeUp from "./ScrollFadeUp";
+import { Link } from "react-router-dom";
 
 export default function AppShowcase() {
   const [activeEarn, setActiveEarn] = useState(false);
@@ -29,14 +30,14 @@ export default function AppShowcase() {
 
       <div className="max-w-7xl mx-auto px-6 relative z-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-14 items-center">
-          
+
           {/* Left: CSS Smartphone Mockup + Floating Entrepreneur Glass Vignette */}
           <div className="lg:col-span-5 flex flex-col sm:block items-center relative order-2 lg:order-1">
             <ScrollFadeUp className="relative w-full max-w-[330px] mx-auto">
-              
+
               {/* Outer Phone Frame */}
               <div className="relative mx-auto w-[306px] h-[612px] bg-[#040806] border-[8px] border-[#111C17] rounded-[42px] shadow-[0_32px_90px_-20px_rgba(16,185,129,0.28)] overflow-hidden flex flex-col justify-between">
-                
+
                 {/* Dynamic Island Notch */}
                 <div className="absolute top-3 left-1/2 -translate-x-1/2 w-28 h-6 bg-black rounded-full z-30 flex items-center justify-between px-3">
                   <div className="w-1.5 h-1.5 rounded-full bg-emerald-950" />
@@ -45,7 +46,7 @@ export default function AppShowcase() {
 
                 {/* Simulated Screen Content */}
                 <div className="flex-grow pt-10 pb-4 px-4 bg-[#040806] flex flex-col justify-between select-none font-sans overflow-y-auto no-scrollbar">
-                  
+
                   {/* Status Bar */}
                   <div className="flex justify-between items-center text-[10px] font-bold text-slate-400 px-2 mb-3">
                     <span>10:23 AM</span>
@@ -145,16 +146,16 @@ export default function AppShowcase() {
                       <div className="p-2.5 rounded-xl pw-panel flex items-center justify-between">
                         <div className="flex items-center gap-2">
                           <div className="w-6 h-6 pw-tile">
-                            <Zap className="w-3 h-3" />
+                            <Wifi className="w-3 h-3" />
                           </div>
                           <div className="flex flex-col text-left">
-                            <span className="text-[10px] font-bold text-white">Ikeja Electric</span>
-                            <span className="text-[8px] text-slate-400">Bill Payment</span>
+                            <span className="text-[10px] font-bold text-white">MTN 10GB Data</span>
+                            <span className="text-[8px] text-slate-400">Mobile Data</span>
                           </div>
                         </div>
                         <div className="flex flex-col items-end tabular-nums">
-                          <span className="text-[10px] font-bold text-rose-400">-₦15,000</span>
-                          <span className="text-[8px] font-bold text-emerald-400">+225 pts</span>
+                          <span className="text-[10px] font-bold text-rose-400">-₦4,500</span>
+                          <span className="text-[8px] font-bold text-emerald-400">+₦68 cashback</span>
                         </div>
                       </div>
 
@@ -164,13 +165,13 @@ export default function AppShowcase() {
                             <Users className="w-3 h-3" />
                           </div>
                           <div className="flex flex-col text-left">
-                            <span className="text-[10px] font-bold text-white">Adaeze O.</span>
-                            <span className="text-[8px] text-slate-400">Referral Credit</span>
+                            <span className="text-[10px] font-bold text-white">PayWaka P2P</span>
+                            <span className="text-[8px] text-slate-400">Wallet Transfer</span>
                           </div>
                         </div>
                         <div className="flex flex-col items-end tabular-nums">
-                          <span className="text-[10px] font-bold text-emerald-400">+₦500</span>
-                          <span className="text-[8px] font-bold text-emerald-400">+50 pts</span>
+                          <span className="text-[10px] font-bold text-emerald-400">+₦5,000</span>
+                          <span className="text-[8px] font-bold text-emerald-400">₦0 fee</span>
                         </div>
                       </div>
                     </div>
@@ -195,10 +196,10 @@ export default function AppShowcase() {
                   <div className="absolute inset-0 bg-gradient-to-t from-[#040806]/90 via-transparent to-transparent pointer-events-none" />
                   <div className="absolute bottom-2 inset-x-2.5 text-left">
                     <span className="text-[9px] font-bold uppercase tracking-wider text-emerald-300 block">
-                      Zero Convenience Fee
+                      Early Access PWA
                     </span>
                     <span className="text-[11px] font-bold text-white">
-                      Built for creators
+                      Install on any phone
                     </span>
                   </div>
                 </div>
@@ -214,10 +215,10 @@ export default function AppShowcase() {
               />
               <div className="text-left min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block">
-                  Built for Creators
+                  Early Access PWA
                 </span>
                 <p className="text-xs font-semibold text-white truncate">
-                  Zero convenience fees on utilities
+                  Installable on any phone
                 </p>
               </div>
             </div>
@@ -227,14 +228,14 @@ export default function AppShowcase() {
           <div className="lg:col-span-7 flex flex-col justify-center order-1 lg:order-2 text-left">
             <ScrollFadeUp>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-400/25 text-xs font-bold tracking-wider text-emerald-400 uppercase mb-4">
-                <Smartphone className="w-3.5 h-3.5" /> SMARTPHONE FIRST EXPERIENCE
+                <Smartphone className="w-3.5 h-3.5" /> MOBILE-FIRST WEB APP (PWA)
               </div>
               <h2 className="font-display font-extrabold text-3xl sm:text-4xl md:text-5xl tracking-tight text-white mb-6">
-                Your personal ATM <br />
-                <span className="text-emerald-400">inside your pocket.</span>
+                Your everyday wallet, <br />
+                <span className="text-emerald-400">built mobile-first.</span>
               </h2>
               <p className="text-slate-400 text-base leading-relaxed mb-8">
-                Ditch outdated apps that charge you for doing them a favor. PayWaka turns utility operations into cash-flowing events.
+                Install PayWaka as a fast Progressive Web App (PWA) on Android, iOS, or desktop. Pay bills, track every kobo with official receipts, and keep your cashback working for you.
               </p>
 
               {/* Custom Bullet List */}
@@ -244,8 +245,8 @@ export default function AppShowcase() {
                     <Check className="w-4 h-4" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white text-base">Direct Cash Withdrawals</h4>
-                    <p className="text-slate-400 text-sm mt-0.5">Convert your earned points directly back into Naira and withdraw instantly to any Nigerian commercial bank account with zero delay.</p>
+                    <h4 className="font-bold text-white text-base">Virtual Account Funding &amp; Instant Transfers</h4>
+                    <p className="text-slate-400 text-sm mt-0.5">Fund via bank transfer into your dedicated Wema Bank virtual account, withdraw to any Nigerian bank via NIP, or send ₦0-fee P2P transfers to PayWaka users.</p>
                   </div>
                 </div>
 
@@ -254,8 +255,8 @@ export default function AppShowcase() {
                     <Check className="w-4 h-4" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white text-base">Automatic Cashback Triggers</h4>
-                    <p className="text-slate-400 text-sm mt-0.5">No claim forms or point-counting rules. Points are settled immediately after bill receipts are approved automatically.</p>
+                    <h4 className="font-bold text-white text-base">Automatic Cashback &amp; Verifiable Receipts</h4>
+                    <p className="text-slate-400 text-sm mt-0.5">Eligible airtime, data, cable, and electricity payments credit your Cashback Vault automatically and generate Dark &amp; Printable receipts with QR verification.</p>
                   </div>
                 </div>
 
@@ -264,23 +265,20 @@ export default function AppShowcase() {
                     <Check className="w-4 h-4" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white text-base">Local Payment Integrations</h4>
-                    <p className="text-slate-400 text-sm mt-0.5">Optimized specifically for MTN, Airtel, Glo, DSTV, GOTV, and major Nigerian power distribution companies (IKEDC, EKEDC, AEDC, etc.).</p>
+                    <h4 className="font-bold text-white text-base">Built for Nigerian Networks &amp; Billers</h4>
+                    <p className="text-slate-400 text-sm mt-0.5">Tailored specifically for MTN, Airtel, Glo, 9mobile, DStv, GOtv, StarTimes, Showmax, and major Nigerian power distribution companies (IKEDC, EKEDC, AEDC, etc.).</p>
                   </div>
                 </div>
               </div>
 
-              {/* Secondary Action CTA */}
-              <button 
-                onClick={() => {
-                  const element = document.getElementById("cta");
-                  if (element) element.scrollIntoView({ behavior: "smooth" });
-                }}
-                className="mt-10 inline-flex items-center gap-2 font-bold text-sm text-emerald-400 hover:text-emerald-300 transition-all cursor-pointer group"
+              {/* Action Link */}
+              <Link
+                to="/auth/register"
+                className="mt-10 inline-flex items-center gap-2 font-bold text-sm text-emerald-400 hover:text-emerald-300 transition-all group"
               >
-                Scan to download the Android APK 
+                <span>Try the Prelaunch Web App</span>
                 <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1.5" />
-              </button>
+              </Link>
             </ScrollFadeUp>
           </div>
 

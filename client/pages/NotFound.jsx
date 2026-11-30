@@ -1,111 +1,157 @@
-import { ArrowLeft, Home } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import React from "react";
+import {
+  ArrowLeft,
+  Compass,
+  FileText,
+  Home,
+  LogIn,
+  ShieldCheck,
+  Smartphone,
+  Store,
+  UserPlus,
+  Wallet,
+  Wifi,
+} from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useSelector } from "react-redux";
+import { useAuth } from "@/components/AuthProvider";
+import { Button } from "@/components/ui/button";
+import {
+  ReceiptPerforation,
+  ReceiptRow,
+  ReceiptRows,
+  ReceiptStatusPill,
+  ReceiptStrip,
+  ReceiptWordmark,
+} from "@/components/receipts/ReceiptParts";
 
 export default function NotFound() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { isAuthenticated } = useAuth();
+  const userState = useSelector((state) => state?.user?.user) || {};
+
+  const isSignedIn = Boolean(isAuthenticated || userState?.uid);
+  const role = String(userState?.role || "").toLowerCase();
+  const isMerchant = role === "vendor" && Boolean(userState?.vendorId);
+
+  const primaryHref = isMerchant
+    ? "/merchant/terminal"
+    : isSignedIn
+      ? "/dashboard"
+      : "/";
+  const primaryLabel = isMerchant
+    ? "Merchant Terminal"
+    : isSignedIn
+      ? "Back to Dashboard"
+      : "Back to Home";
+
+  const quickLinks = isMerchant
+    ? [
+        { label: "POS Terminal", to: "/merchant/terminal", icon: Store },
+        { label: "Meal Campaigns", to: "/merchant/meals", icon: Compass },
+        { label: "Customer App", to: "/services/meals", icon: Smartphone },
+        { label: "Merchant Sign-In", to: "/merchant/login", icon: LogIn },
+      ]
+    : isSignedIn
+      ? [
+          { label: "Buy Airtime", to: "/services/airtime", icon: Smartphone },
+          { label: "Mobile Data", to: "/services/data", icon: Wifi },
+          { label: "Wallet", to: "/wallet", icon: Wallet },
+          { label: "Settings", to: "/settings", icon: ShieldCheck },
+        ]
+      : [
+          { label: "Sign In", to: "/auth/login", icon: LogIn },
+          { label: "Create Account", to: "/auth/register", icon: UserPlus },
+          { label: "Terms", to: "/terms", icon: FileText },
+          { label: "Privacy", to: "/privacy", icon: ShieldCheck },
+        ];
 
   return (
-    <div className="min-h-screen bg-[#001a2e] flex items-center justify-center px-6 relative overflow-hidden">
-      <div className="absolute top-20 right-10 w-72 h-72 bg-[#00FF41]/5 rounded-full blur-3xl -z-10"></div>
-      <div className="absolute bottom-20 left-10 w-72 h-72 bg-[#00FF41]/5 rounded-full blur-3xl -z-10"></div>
+    <div className="min-h-screen pw-app-canvas flex items-center justify-center px-4 py-8 pt-safe pb-safe">
+      <div className="w-full max-w-md pw-glass-hero shadow-2xl overflow-hidden">
+        <ReceiptStrip />
 
-      <div className="max-w-lg w-full">
-        <div className="text-center mb-12">
-          <div className="relative mb-8">
-            <div className="text-9xl font-black text-[#00FF41] opacity-20 blur-sm select-none">
+        <div className="p-6 sm:p-7 space-y-5">
+          <div className="flex items-center justify-between gap-2">
+            <ReceiptWordmark subtitle="ROUTE DIRECTORY" />
+            <ReceiptStatusPill status="failed" label="404 • NOT FOUND" />
+          </div>
+
+          <div className="text-center space-y-2 py-2">
+            <div className="inline-flex items-center justify-center h-16 w-16 rounded-2xl bg-brand-tint border border-brand-400/25 text-brand-400 pw-num text-2xl font-black shadow-sm">
               404
             </div>
-            <div className="absolute inset-0 flex items-center justify-center">
-              <span className="text-7xl font-black bg-gradient-to-r from-[#00FF41] to-[#00cc33] bg-clip-text text-transparent">
-                404
-              </span>
-            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-foreground">
+              Page Not Found
+            </h1>
+            <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed max-w-sm mx-auto">
+              This PayWaka screen doesn&apos;t exist or may have moved. Use the shortcuts below to jump straight back in.
+            </p>
           </div>
 
-          <h1 className="text-4xl font-bold text-[#e8f0f8] mb-3">
-            Page Not Found
-          </h1>
-          <p className="text-[#8aa6b8] text-lg leading-relaxed">
-            Oops! The page you&apos;re looking for seems to have taken a detour.
-            Let&apos;s get you back on track.
-          </p>
-        </div>
+          <ReceiptPerforation />
 
-        <div className="p-6 bg-gradient-to-br from-[#0a1f3a] to-[#001a2e] border border-[#1a3a52] rounded-xl mb-8">
-          <div className="space-y-3">
-            <div className="flex items-start gap-3">
-              <span className="text-[#00FF41] font-mono text-sm font-semibold min-w-max">
-                Error:
-              </span>
-              <span className="text-[#8aa6b8] font-mono text-sm break-all">
-                ROUTE_NOT_FOUND | The requested resource does not exist
-              </span>
-            </div>
-            <div className="flex items-start gap-3">
-              <span className="text-[#00FF41] font-mono text-sm font-semibold min-w-max">
-                Status:
-              </span>
-              <span className="text-[#8aa6b8] font-mono text-sm">
-                HTTP 404 - Not Found
-              </span>
-            </div>
-            <div className="flex items-start gap-3">
-              <span className="text-[#00FF41] font-mono text-sm font-semibold min-w-max">
-                Action:
-              </span>
-              <span className="text-[#8aa6b8] font-mono text-sm">
-                Return to home or navigate elsewhere
-              </span>
-            </div>
+          <ReceiptRows>
+            <ReceiptRow
+              label="Requested Path"
+              value={location.pathname || "/"}
+              code
+            />
+            <ReceiptRow
+              label="Status"
+              value="HTTP 404 • Unmapped Route"
+            />
+            <ReceiptRow
+              label="Session"
+              value={isSignedIn ? "Authenticated" : "Guest"}
+              accent={isSignedIn}
+            />
+          </ReceiptRows>
+
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <Button asChild className="flex-1 h-11 rounded-pill font-bold">
+              <Link to={primaryHref}>
+                {isMerchant ? (
+                  <Store className="w-4 h-4" />
+                ) : (
+                  <Home className="w-4 h-4" />
+                )}
+                <span>{primaryLabel}</span>
+              </Link>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => navigate(-1)}
+              className="flex-1 h-11 rounded-pill font-semibold"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Go Back</span>
+            </Button>
           </div>
-        </div>
 
-        <div className="flex gap-4 justify-center">
-          <Link
-            to="/"
-            className="flex-1 px-6 py-3 bg-[#00FF41] text-[#001a2e] rounded-lg font-semibold hover:bg-[#00cc33] transition-all flex items-center justify-center gap-2 group"
-          >
-            <Home className="w-4 h-4" />
-            Back to Home
-          </Link>
-          <button
-            onClick={() => navigate(-1)}
-            className="flex-1 px-6 py-3 bg-[#1a3a52] text-[#e8f0f8] rounded-lg font-semibold border border-[#2a4a62] hover:border-[#00FF41] hover:text-[#00FF41] transition-all flex items-center justify-center gap-2"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            Go Back
-          </button>
-        </div>
-
-        <div className="mt-12 pt-8 border-t border-[#1a3a52]">
-          <p className="text-[#8aa6b8] text-sm text-center mb-4">
-            Need help? Try these:
-          </p>
-          <div className="grid grid-cols-2 gap-3">
-            <Link
-              to="/features"
-              className="px-4 py-2 bg-[#0a1f3a] border border-[#1a3a52] rounded-lg text-[#8aa6b8] text-sm hover:border-[#00FF41] hover:text-[#00FF41] transition-colors text-center"
-            >
-              Features
-            </Link>
-            <Link
-              to="/how-it-works"
-              className="px-4 py-2 bg-[#0a1f3a] border border-[#1a3a52] rounded-lg text-[#8aa6b8] text-sm hover:border-[#00FF41] hover:text-[#00FF41] transition-colors text-center"
-            >
-              How it Works
-            </Link>
-            <Link
-              to="/pricing"
-              className="px-4 py-2 bg-[#0a1f3a] border border-[#1a3a52] rounded-lg text-[#8aa6b8] text-sm hover:border-[#00FF41] hover:text-[#00FF41] transition-colors text-center"
-            >
-              Pricing
-            </Link>
-            <Link
-              to="/contact"
-              className="px-4 py-2 bg-[#0a1f3a] border border-[#1a3a52] rounded-lg text-[#8aa6b8] text-sm hover:border-[#00FF41] hover:text-[#00FF41] transition-colors text-center"
-            >
-              Contact
-            </Link>
+          <div className="pt-3 border-t border-border/70 space-y-2.5">
+            <span className="pw-label block text-center">Quick Destinations</span>
+            <div className="grid grid-cols-2 gap-2.5">
+              {quickLinks.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    className="pw-pressable pw-panel px-3 py-2.5 flex items-center gap-2.5 hover:border-brand-400/40 transition-colors"
+                  >
+                    <span className="pw-tile h-8 w-8 shrink-0">
+                      <Icon className="h-4 w-4" />
+                    </span>
+                    <span className="text-xs font-bold text-foreground truncate">
+                      {item.label}
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>

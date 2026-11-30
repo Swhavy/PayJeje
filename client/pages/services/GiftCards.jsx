@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
+import { useSelector } from "react-redux";
 import DashboardLayout from "@/components/DashboardLayout";
 import {
   Card,
@@ -11,7 +12,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ReceiptStatusPill } from "@/components/receipts/ReceiptParts";
+import { useLedgerStats } from "@/components/hooks/useLedgerStats";
 import { formatPlanPrice, formatPoints } from "@/lib/format";
+import { parseTxDate } from "@/lib/ledgerStats";
 import { cn } from "@/lib/utils";
 import {
   Gift,
@@ -36,6 +39,9 @@ const brandIcons = {
 };
 
 export default function GiftCardsPage() {
+  const user = useSelector((state) => state.user?.user) || {};
+  const availablePoints = Math.max(0, Number(user?.points || 0));
+  const { transactions } = useLedgerStats(user?.uid);
   const [selectedCard, setSelectedCard] = useState(null);
   const [selectedAmount, setSelectedAmount] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -123,32 +129,28 @@ export default function GiftCardsPage() {
     return matchesSearch && matchesCategory;
   });
 
-  const recentPurchases = [
-    {
-      id: 1,
-      card: "Amazon",
-      amount: "₦5,000",
-      points: "5,000",
-      status: "Delivered",
-      time: "2 hours ago",
-    },
-    {
-      id: 2,
-      card: "Netflix",
-      amount: "₦2,500",
-      points: "2,750",
-      status: "Delivered",
-      time: "1 day ago",
-    },
-    {
-      id: 3,
-      card: "Google Play",
-      amount: "₦1,000",
-      points: "1,000",
-      status: "Processing",
-      time: "2 days ago",
-    },
-  ];
+  const recentPurchases = useMemo(() => {
+    return (transactions || [])
+      .filter((tx) => {
+        const cat = String(tx?.category || "").toLowerCase();
+        const type = String(tx?.transactionType || "").toLowerCase();
+        return cat.includes("gift") || type.includes("gift");
+      })
+      .slice(0, 5)
+      .map((tx) => {
+        const dt = parseTxDate(tx);
+        const statusRaw = String(tx?.status || "completed").toLowerCase();
+        const isDelivered = statusRaw === "completed" || statusRaw === "successful" || statusRaw === "success";
+        return {
+          id: tx.id || tx.reference || tx.tx_ref,
+          card: tx.title || tx.cardName || "Gift Card",
+          amount: formatPlanPrice(tx.amount || 0),
+          points: Number(tx.pointsSpent || tx.amount || 0).toLocaleString("en-NG"),
+          status: isDelivered ? "Delivered" : "Processing",
+          time: dt ? dt.toLocaleDateString("en-NG", { dateStyle: "medium" }) : "Recent",
+        };
+      });
+  }, [transactions]);
 
   const handlePurchase = async () => {
     if (!selectedCard || !selectedAmount) return;
@@ -157,10 +159,13 @@ export default function GiftCardsPage() {
       setIsLoading(false);
       setSelectedCard(null);
       setSelectedAmount("");
-    }, 2000);
+    }, 1000);
   };
 
   const selectedCardData = giftCards.find((card) => card.id === selectedCard);
+  const requiredPoints = selectedAmount
+    ? Number.parseInt(selectedAmount, 10) * (selectedCardData?.pointsRate || 1)
+    : 0;
 
   return (
     <DashboardLayout>
@@ -181,10 +186,10 @@ export default function GiftCardsPage() {
                 AVAILABLE POINTS
               </span>
               <div className="pw-num text-3xl sm:text-4xl font-extrabold text-white">
-                {formatPoints(2450)}
+                {formatPoints(availablePoints)}
               </div>
               <p className="text-caption text-white/95 pt-0.5">
-                ≈ {formatPlanPrice(2450)} gift card value
+                ≈ {formatPlanPrice(availablePoints)} gift card value
               </p>
             </div>
             <div className="relative z-10 h-14 w-14 rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 inline-flex items-center justify-center text-white shrink-0">
@@ -364,11 +369,7 @@ export default function GiftCardsPage() {
                       <div className="flex justify-between pt-2 border-t border-border/60">
                         <span className="text-muted-foreground">Remaining</span>
                         <span className="pw-num font-bold text-brand-400">
-                          {(
-                            2450 -
-                            Number.parseInt(selectedAmount) *
-                              (selectedCardData?.pointsRate || 1)
-                          ).toLocaleString("en-NG")}
+                          {Math.max(0, availablePoints - requiredPoints).toLocaleString("en-NG")}
                         </span>
                       </div>
                     </div>
@@ -380,9 +381,7 @@ export default function GiftCardsPage() {
                     disabled={
                       !selectedAmount ||
                       isLoading ||
-                      Number.parseInt(selectedAmount) *
-                        (selectedCardData?.pointsRate || 1) >
-                        2450
+                      requiredPoints > availablePoints
                     }
                     className="w-full"
                   >
@@ -415,31 +414,37 @@ export default function GiftCardsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2.5">
-                {recentPurchases.map((purchase) => (
-                  <div
-                    key={purchase.id}
-                    className="pw-panel flex items-center justify-between gap-2 p-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-foreground truncate">
-                        {purchase.card}
+                {recentPurchases.length === 0 ? (
+                  <p className="text-caption text-muted-foreground py-3 text-center">
+                    No gift card redemptions yet.
+                  </p>
+                ) : (
+                  recentPurchases.map((purchase) => (
+                    <div
+                      key={purchase.id}
+                      className="pw-panel flex items-center justify-between gap-2 p-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-foreground truncate">
+                          {purchase.card}
+                        </div>
+                        <div className="pw-num text-caption text-muted-foreground">
+                          {purchase.amount} · {purchase.time}
+                        </div>
                       </div>
-                      <div className="pw-num text-caption text-muted-foreground">
-                        {purchase.amount} · {purchase.time}
+                      <div className="text-right shrink-0 space-y-1">
+                        <div className="pw-num text-xs font-bold text-brand-400">
+                          -{purchase.points} pts
+                        </div>
+                        <ReceiptStatusPill
+                          status={purchase.status === "Delivered" ? "success" : "pending"}
+                          label={purchase.status.toUpperCase()}
+                          className="text-[9px] px-2 py-0.5"
+                        />
                       </div>
                     </div>
-                    <div className="text-right shrink-0 space-y-1">
-                      <div className="pw-num text-xs font-bold text-brand-400">
-                        -{purchase.points} pts
-                      </div>
-                      <ReceiptStatusPill
-                        status={purchase.status === "Delivered" ? "success" : "pending"}
-                        label={purchase.status.toUpperCase()}
-                        className="text-[9px] px-2 py-0.5"
-                      />
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </CardContent>
             </Card>
           </div>

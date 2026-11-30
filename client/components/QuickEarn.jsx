@@ -7,6 +7,7 @@ import CheckInCalendar from "./CheckinModal";
 import { toast } from "sonner";
 import { useSelector } from "react-redux";
 import { useNavigate } from "react-router";
+import { copyToClipboard } from "@/lib/clipboard";
 
 const quickActions = [
   {
@@ -20,7 +21,7 @@ const quickActions = [
   {
     icon: Users,
     title: "Refer & Earn",
-    description: "Invite friends and earn ₦50 per referral.",
+    description: "Invite friends and earn 20 points per referral.",
     buttonText: "Refer Now",
     action: "refer",
     neutral: true,
@@ -53,10 +54,10 @@ const QuickEarnModal = ({ isOpen, onClose }) => {
   const referralLink = `${origin}/auth/register/${referralCode}`;
 
   const copyReferralLink = async () => {
-    try {
-      await navigator.clipboard.writeText(referralLink);
+    const { ok } = await copyToClipboard(referralLink);
+    if (ok) {
       toast.success("Referral link copied to clipboard!");
-    } catch {
+    } else {
       toast.error("Unable to copy referral link");
     }
   };

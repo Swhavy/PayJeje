@@ -291,7 +291,7 @@ export default function BillHistory() {
                     id="tx-status"
                     value={filters.status}
                     onChange={(e) => handleFilterChange("status", e.target.value)}
-                    className="pw-input h-11 px-3 text-base"
+                    className="pw-input h-11 px-3 text-[13px] sm:text-sm"
                   >
                     <option value="all">All Statuses</option>
                     <option value="completed">Completed</option>
@@ -309,7 +309,7 @@ export default function BillHistory() {
                     id="tx-category"
                     value={filters.category}
                     onChange={(e) => handleFilterChange("category", e.target.value)}
-                    className="pw-input h-11 px-3 text-base"
+                    className="pw-input h-11 px-3 text-[13px] sm:text-sm"
                   >
                     <option value="all">All Categories</option>
                     <option value="AIRTIME">Airtime</option>

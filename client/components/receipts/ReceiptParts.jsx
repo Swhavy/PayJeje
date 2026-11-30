@@ -126,6 +126,8 @@ export function ReceiptPerforation({ className = "" }) {
   );
 }
 
+import { copyToClipboard } from "@/lib/clipboard";
+
 /**
  * Copy button with instant feedback and 44x44px touch target friendliness.
  */
@@ -135,12 +137,12 @@ export function ReceiptCopyButton({ value, label = "Value", className = "" }) {
 
   const handleCopy = async (e) => {
     e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(String(value));
+    const { ok } = await copyToClipboard(String(value));
+    if (ok) {
       setCopied(true);
       toast.success(`${label} copied`);
       setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } else {
       toast.error("Unable to copy");
     }
   };

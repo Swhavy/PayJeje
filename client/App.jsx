@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useParams } from "react-router-dom";
 import { Provider } from "react-redux";
 import store, { persistor } from "@/Features/store.js";
 import { PersistGate } from "redux-persist/integration/react";
@@ -20,18 +20,24 @@ import PaymentSuccessAnimation from "@/pages/animate.jsx";
 // Components
 import { AuthProvider } from "@/components/AuthProvider";
 import { ThemeProvider } from "@/components/ThemeProvider";
+import { NetworkStatusProvider } from "@/components/NetworkStatusProvider";
+import AppErrorBoundary from "@/components/AppErrorBoundary";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import DashboardLayout from "@/components/DashboardLayout";
 import SpinnerProvider from "@/components/SpinnerProvider";
-import Transactions from "@/Components/Transactions";
-import useTransactionFetch from "@/Components/useTransactionFetch";
+import PaywakaLoader from "@/components/ui/PaywakaLoader";
+import { FEATURES } from "@/lib/featureFlags";
+import Transactions from "@/components/Transactions";
+import useTransactionFetch from "@/components/useTransactionFetch";
 
 // Pages
-import HomePage from "./pages/index";
+import HomePage from "./pages/Index";
 import NotFound from "./pages/NotFound";
 import Login from "./pages/auth/Login";
-import Register from "./pages/auth/Register";
+import ForgotPassword from "./pages/auth/ForgotPassword";
+import ResetPassword from "./pages/auth/ResetPassword";
 import SignupFlow from "./pages/auth/pegister";
+import LegalPage from "./pages/LegalPage";
 import Dashboard from "./pages/Dashboard";
 import PaymentConfirmation from "./pages/PaymentConfirmation";
 import Wallet from "./pages/Wallet";
@@ -62,8 +68,20 @@ import MerchantRoute from "./components/MerchantRoute";
 import AdminRoute from "./components/AdminRoute";
 import AdminDataPricing from "./pages/admin/AdminDataPricing";
 import AdminDashboard from "./pages/admin/AdminDashboard";
+import PadiDisputes from "./pages/PadiDisputes";
+import AdminDisputes from "./pages/admin/AdminDisputes";
 
 const queryClient = new QueryClient();
+
+const LegacySignupRedirect = () => {
+  const { referredBy } = useParams();
+  return (
+    <Navigate
+      to={referredBy ? `/auth/register/${referredBy}` : "/auth/register"}
+      replace
+    />
+  );
+};
 
 const NumberInputWheelGuard = () => {
   useEffect(() => {
@@ -80,42 +98,41 @@ const NumberInputWheelGuard = () => {
 };
 
 const App = () => (
-  <BrowserRouter>
-    <NumberInputWheelGuard />
-    <Provider store={store}>
-      <PersistGate
-        loading={
-          <div className="fixed inset-0 z-30 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
-            <div className="pw-card px-6 py-5 flex flex-col items-center gap-3 max-w-xs w-full text-center">
-              <div className="w-10 h-10 rounded-full border-2 border-border border-t-brand-500 animate-spin" />
-              <span className="text-sm font-medium text-foreground">
-                Loading PayWaka...
-              </span>
-            </div>
-          </div>
-        }
-        persistor={persistor}
-      >
-        <SpinnerProvider>
-          <QueryClientProvider client={queryClient}>
-            <TooltipProvider>
-              <ThemeProvider>
-                <Toaster />
-                <Sonner />
-                <AuthProvider>
-                  <Routes>
-                    {/* Public Routes */}
-                    <Route path="/" element={<HomePage />} />
-                    <Route path="/auth/login" element={<Login />} />
-                    <Route path="/merchant/login" element={<MerchantLogin />} />
+  <ThemeProvider>
+    <AppErrorBoundary>
+      <NetworkStatusProvider>
+        <BrowserRouter>
+          <NumberInputWheelGuard />
+          <Provider store={store}>
+            <PersistGate
+              loading={<PaywakaLoader variant="overlay" label="Loading PayWaka..." />}
+              persistor={persistor}
+            >
+              <SpinnerProvider>
+                <QueryClientProvider client={queryClient}>
+                  <TooltipProvider>
+                    <Toaster />
+                    <Sonner />
+                    <AuthProvider>
+                      <Routes>
+                        {/* Public Routes */}
+                        <Route path="/" element={<HomePage />} />
+                        <Route path="/auth/login" element={<Login />} />
+                        <Route path="/auth/forgot-password" element={<ForgotPassword />} />
+                        <Route path="/auth/reset-password" element={<ResetPassword />} />
+                        <Route path="/auth/action" element={<ResetPassword />} />
+                        <Route path="/__/auth/action" element={<ResetPassword />} />
+                        <Route path="/merchant/login" element={<MerchantLogin />} />
                     <Route
                       path="/auth/signUp/:referredBy?"
-                      element={<Register />}
+                      element={<LegacySignupRedirect />}
                     />
                     <Route
                       path="/auth/register/:referredBy?"
                       element={<SignupFlow />}
                     />
+                    <Route path="/terms" element={<LegalPage initialTab="terms" />} />
+                    <Route path="/privacy" element={<LegalPage initialTab="privacy" />} />
                     <Route path="pitch" element={<ProposalDocument />} />
                     {/* Protected Routes */}
                     <Route
@@ -162,23 +179,47 @@ const App = () => (
                     <Route
                       path="/admin"
                       element={
-                        <ProtectedRoute>
+                        <AdminRoute>
                           <AdminDashboard />
-                        </ProtectedRoute>
+                        </AdminRoute>
                       }
                     />
                     <Route
                       path="/admin/data-pricing"
                       element={
-                        <ProtectedRoute>
+                        <AdminRoute requiredPermission="pricing:read">
                           <AdminDataPricing />
+                        </AdminRoute>
+                      }
+                    />
+                    <Route
+                      path="/support/disputes"
+                      element={
+                        <ProtectedRoute>
+                          <PadiDisputes />
                         </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/admin/disputes"
+                      element={
+                        <AdminRoute requiredPermission="disputes:read">
+                          <AdminDisputes />
+                        </AdminRoute>
                       }
                     />
                     <Route
                       path="/admin/merchants/provision"
                       element={
-                        <AdminRoute>
+                        <AdminRoute requiredPermission="merchants:read">
+                          <AdminMerchantProvisioning />
+                        </AdminRoute>
+                      }
+                    />
+                    <Route
+                      path="/admin/merchants"
+                      element={
+                        <AdminRoute requiredPermission="merchants:read">
                           <AdminMerchantProvisioning />
                         </AdminRoute>
                       }
@@ -194,9 +235,13 @@ const App = () => (
                     <Route
                       path="/services/giftcards"
                       element={
-                        <ProtectedRoute>
-                          <GiftCards />
-                        </ProtectedRoute>
+                        FEATURES.GIFT_CARDS ? (
+                          <ProtectedRoute>
+                            <GiftCards />
+                          </ProtectedRoute>
+                        ) : (
+                          <Navigate to="/dashboard" replace />
+                        )
                       }
                     />
                     <Route
@@ -373,13 +418,15 @@ const App = () => (
                     <Route path="*" element={<NotFound />} />
                   </Routes>
                 </AuthProvider>
-              </ThemeProvider>
-            </TooltipProvider>
-          </QueryClientProvider>
-        </SpinnerProvider>
-      </PersistGate>
-    </Provider>
-  </BrowserRouter>
+              </TooltipProvider>
+            </QueryClientProvider>
+          </SpinnerProvider>
+        </PersistGate>
+      </Provider>
+    </BrowserRouter>
+  </NetworkStatusProvider>
+</AppErrorBoundary>
+</ThemeProvider>
 );
 
 createRoot(document.getElementById("root")).render(<App />);

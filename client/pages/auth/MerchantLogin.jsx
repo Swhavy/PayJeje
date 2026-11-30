@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import { useDispatch } from "react-redux";
 import {
-  Store,
   Lock,
   Mail,
   Eye,
@@ -12,6 +11,8 @@ import {
   Loader2,
   AlertCircle,
   Building,
+  Sun,
+  Moon,
 } from "lucide-react";
 import { auth, db } from "@/firebaseConfig";
 import { doc, getDoc } from "firebase/firestore";
@@ -21,18 +22,23 @@ import {
   browserLocalPersistence,
 } from "firebase/auth";
 import { addUserCred } from "@/Features/userSlice";
+import { useTheme } from "@/components/ThemeProvider";
 import { toast } from "sonner";
 
 export default function MerchantLogin() {
   const navigate = useNavigate();
   const location = useLocation();
   const dispatch = useDispatch();
+  const { theme, setTheme } = useTheme();
 
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(location.state?.prefillEmail || "");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
+  const [resetBanner, setResetBanner] = useState(
+    Boolean(location.state?.passwordResetSuccess),
+  );
 
   const fromLocation = location.state?.from?.pathname || null;
 
@@ -51,11 +57,10 @@ export default function MerchantLogin() {
       const userCredential = await signInWithEmailAndPassword(
         auth,
         email.trim().toLowerCase(),
-        password
+        password,
       );
       const user = userCredential.user;
 
-      // Authoritative verification against users/{uid}
       const userDocRef = doc(db, "users", user.uid);
       const userSnap = await getDoc(userDocRef);
 
@@ -65,12 +70,13 @@ export default function MerchantLogin() {
       }
 
       const userData = userSnap.data() || {};
-      const isVendor = userData.role === "vendor";
+      const isVendor = userData.role === "vendor" || userData.isVendor === true;
       const isAdmin = userData.role === "admin" || userData.isAdmin === true;
 
       if (!isVendor && !isAdmin) {
         await auth.signOut();
-        const msg = "Access Restricted: This account does not possess merchant privileges. Customer accounts cannot access merchant operations.";
+        const msg =
+          "Access Restricted: This account does not possess merchant privileges. Customer accounts cannot access merchant operations.";
         setErrorMsg(msg);
         toast.error(msg);
         setIsLoading(false);
@@ -79,9 +85,9 @@ export default function MerchantLogin() {
 
       const effectiveRole = userData.vendorRole || (isAdmin ? "owner" : "cashier");
       const branchName = userData.vendorBranch || "Main Branch";
-      const cashierName = userData.cashierName || userData.userName || user.displayName || "Operator";
+      const cashierName =
+        userData.cashierName || userData.userName || user.displayName || "Operator";
 
-      // Dispatch to Redux
       dispatch(
         addUserCred({
           uid: user.uid,
@@ -89,18 +95,18 @@ export default function MerchantLogin() {
           userName: userData.userName || cashierName,
           cashierName,
           role: userData.role || (isAdmin ? "admin" : "vendor"),
+          isVendor: true,
           vendorId: userData.vendorId || null,
           vendorRole: effectiveRole,
           vendorBranch: branchName,
           isAdmin,
-        })
+        }),
       );
 
       toast.success(`Welcome, ${cashierName}!`, {
         description: `Logged in as ${effectiveRole.toUpperCase()} • ${branchName}`,
       });
 
-      // Role-based routing: Cashiers prioritize the POS terminal
       if (fromLocation && fromLocation !== "/merchant/login") {
         navigate(fromLocation, { replace: true });
       } else if (effectiveRole === "cashier") {
@@ -128,77 +134,99 @@ export default function MerchantLogin() {
   };
 
   return (
-    <div className="min-h-screen bg-[#090b10] text-[#f1f1f4] flex flex-col justify-between font-sans selection:bg-emerald-500/30 selection:text-emerald-200">
-      {/* Background radial ambient glow */}
-      <div className="fixed inset-0 pointer-events-none bg-[radial-gradient(ellipse_80%_60%_at_50%_-20%,rgba(16,185,129,0.12),rgba(255,255,255,0))]" />
-
-      {/* Top Simple Header */}
-      <header className="relative z-10 px-6 py-5 flex items-center justify-between border-b border-[#1b202e]/60 bg-[#0c0e15]/60 backdrop-blur-md">
+    <div className="min-h-screen pw-app-canvas text-foreground flex flex-col justify-between font-sans selection:bg-brand-500/30">
+      {/* Top On-Brand Header */}
+      <header className="relative z-10 px-4 sm:px-6 py-4 flex items-center justify-between border-b border-border/70 bg-background/80 backdrop-blur-2xl pt-safe">
         <div className="flex items-center gap-3">
-          <Link to="/" className="flex items-center flex-shrink-0">
+          <Link to="/" className="flex items-center gap-2 shrink-0">
             <img
               src="/logo.png"
-              alt="PayWaka Logo"
-              className="w-24 sm:w-28 h-auto object-contain"
+              alt="PayWaka"
+              className="h-8 w-8 sm:h-9 sm:w-9 object-contain shrink-0"
             />
+            <span className="text-lg font-extrabold tracking-tight text-foreground">
+              Pay<span className="text-brand-400">waka</span>
+            </span>
           </Link>
-          <div className="h-7 w-px bg-[#1f2536] hidden sm:block flex-shrink-0" />
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                Merchant Portal
-              </span>
-            </div>
-            <p className="text-[11px] text-zinc-400 mt-0.5">Cashier POS & Merchant Management</p>
+          <div className="h-7 w-px bg-border hidden sm:block shrink-0" />
+          <div className="hidden sm:block">
+            <span className="pw-chip-brand text-[10px] font-black uppercase tracking-wider">
+              Merchant Portal
+            </span>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              Cashier POS &amp; Merchant Management
+            </p>
           </div>
         </div>
 
-        <Link
-          to="/services/meals"
-          className="text-xs font-semibold text-zinc-400 hover:text-white flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] transition"
-        >
-          <span>Customer App</span>
-          <ArrowRight className="w-3.5 h-3.5 text-zinc-500" />
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            className="p-2 rounded-panel pw-panel hover:bg-muted/80 text-muted-foreground hover:text-foreground transition"
+            title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            aria-label="Toggle theme"
+          >
+            {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          <Link
+            to="/services/meals"
+            className="text-xs font-semibold text-foreground flex items-center gap-1.5 px-3 py-2 rounded-panel pw-panel hover:bg-muted/80 transition"
+          >
+            <span>Customer App</span>
+            <ArrowRight className="w-3.5 h-3.5 text-brand-400" />
+          </Link>
+        </div>
       </header>
 
       {/* Main Login Card Area */}
       <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-6">
-        <div className="w-full max-w-md bg-[#0e111a]/90 backdrop-blur-xl border border-[#202738] rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
-          {/* Header Title & Badge */}
+        <div className="w-full max-w-md pw-glass-hero p-6 sm:p-8 space-y-6">
           <div className="text-center space-y-2">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-bold">
+            <div className="pw-chip-brand mx-auto">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Authorized Operators Only</span>
             </div>
-            <h1 className="text-2xl font-black text-white tracking-tight">
-              Merchant & POS Sign-In
+            <h1 className="pw-page-title text-foreground">
+              Merchant &amp; POS Sign-In
             </h1>
-            <p className="text-xs text-zinc-400">
+            <p className="text-xs text-muted-foreground">
               Access your counter checkout terminal and meal marketing dashboard.
             </p>
           </div>
 
-          {/* Error Alert */}
+          {resetBanner && (
+            <div className="p-3 rounded-panel bg-brand-tint border border-brand-400/30 flex items-center justify-between gap-2 text-xs text-brand-400">
+              <span className="font-semibold">
+                Password updated. Sign in to your terminal with your new password.
+              </span>
+              <button
+                type="button"
+                onClick={() => setResetBanner(false)}
+                className="text-muted-foreground hover:text-foreground font-bold"
+                aria-label="Dismiss"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div
               data-testid="merchant-login-error"
-              className="p-3.5 rounded-2xl bg-red-950/40 border border-red-500/30 flex items-start gap-2.5 text-xs text-red-200 animate-fadeIn"
+              className="p-3.5 rounded-panel bg-destructive/10 border border-destructive/30 flex items-start gap-2.5 text-xs text-destructive animate-fadeIn"
             >
-              <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="flex-1 leading-relaxed">{errorMsg}</div>
             </div>
           )}
 
-          {/* Form */}
           <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Email Field */}
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-zinc-300 block">
-                Staff Email Address
-              </label>
+              <label className="pw-label block">Staff Email Address</label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Mail className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="email"
                   value={email}
@@ -207,20 +235,28 @@ export default function MerchantLogin() {
                   autoComplete="email"
                   required
                   disabled={isLoading}
-                  className="w-full pl-10 pr-4 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs font-medium text-white placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500 transition"
+                  className="pw-input pl-10 pr-4"
                 />
               </div>
             </div>
 
-            {/* Password Field */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-zinc-300 block">
-                  Password
-                </label>
+                <label className="pw-label block">Password</label>
+                <Link
+                  to={
+                    email.trim()
+                      ? `/auth/forgot-password?portal=merchant&email=${encodeURIComponent(email.trim())}`
+                      : "/auth/forgot-password?portal=merchant"
+                  }
+                  state={{ email: email.trim(), portal: "merchant" }}
+                  className="text-[11px] font-semibold text-brand-400 hover:underline"
+                >
+                  Forgot password?
+                </Link>
               </div>
               <div className="relative">
-                <Lock className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Lock className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type={showPassword ? "text" : "password"}
                   value={password}
@@ -229,12 +265,12 @@ export default function MerchantLogin() {
                   autoComplete="current-password"
                   required
                   disabled={isLoading}
-                  className="w-full pl-10 pr-10 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs font-medium text-white placeholder:text-zinc-600 focus:outline-none focus:border-emerald-500 transition"
+                  className="pw-input pl-10 pr-10"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 transition"
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition"
                   tabIndex={-1}
                   aria-label={showPassword ? "Hide password" : "Show password"}
                 >
@@ -243,11 +279,10 @@ export default function MerchantLogin() {
               </div>
             </div>
 
-            {/* Submit Button */}
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition shadow-lg shadow-emerald-950/40 active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
+              className="w-full py-3 rounded-pill bg-brand-500 hover:brightness-110 text-brand-500-foreground font-black text-xs transition shadow-sm active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
             >
               {isLoading ? (
                 <>
@@ -263,20 +298,20 @@ export default function MerchantLogin() {
             </button>
           </form>
 
-          {/* Provisioning Notice Card */}
-          <div className="p-3.5 rounded-2xl bg-[#141824] border border-[#23293a] flex items-start gap-3">
-            <Building className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-            <div className="text-[11px] text-zinc-400 leading-relaxed">
-              <strong className="text-zinc-200 block font-semibold">Account Provisioning Notice</strong>
-              Merchant and cashier credentials are provided by PayWaka Administration. If you need new login credentials, contact your store owner or account manager.
+          <div className="p-3.5 pw-panel flex items-start gap-3">
+            <Building className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
+            <div className="text-[11px] text-muted-foreground leading-relaxed">
+              <strong className="text-foreground block font-semibold">
+                Account Provisioning Notice
+              </strong>
+              Merchant and cashier credentials are provisioned by PayWaka Administration. Existing PayWaka users can sign in with their regular account password once granted merchant access.
             </div>
           </div>
         </div>
       </main>
 
-      {/* Footer */}
-      <footer className="relative z-10 py-4 text-center text-xs text-zinc-600 border-t border-[#1b202e]/40">
-        PayWaka Merchant POS & Marketing Infrastructure &copy; {new Date().getFullYear()}
+      <footer className="relative z-10 py-4 text-center text-xs text-muted-foreground border-t border-border/60">
+        PayWaka Merchant POS &amp; Marketing Infrastructure &copy; {new Date().getFullYear()}
       </footer>
     </div>
   );

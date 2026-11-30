@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -73,6 +73,7 @@ import {
   isInboundTransaction,
 } from "@/lib/receiptUtils";
 import { formatNaira, formatPlanPrice, formatSignedNaira } from "@/lib/format";
+import { useLedgerStats } from "@/components/hooks/useLedgerStats";
 
 const Wallet = () => {
   const bankz = useSelector((state) => state.user.transactions) || {};
@@ -115,6 +116,7 @@ const Wallet = () => {
     amount: "",
   });
   const [accountName, setAccountName] = useState(null);
+  const withdrawIdempotencyKeyRef = useRef(null);
 
   const [withdrawalMode, setWithdrawalMode] = useState("bank");
   const [p2pDetails, setP2pDetails] = useState({
@@ -176,12 +178,12 @@ const Wallet = () => {
 
   const confirmAccountDetails = httpsCallable(functions, "confirmAccountDetails");
 
+  const {
+    totalEarned,
+    totalSpent,
+    pending,
+  } = useLedgerStats(user?.uid);
   const totalBalance = Number(walletBalance || 0);
-  const totalEarned = userDetails?.monthlyEarnings
-    ? userDetails.monthlyEarnings * 3.6
-    : 45000;
-  const totalSpent = 32500;
-  const pending = 0;
 
   useEffect(() => {
     if (search !== "") {
@@ -285,6 +287,10 @@ const Wallet = () => {
       }
     }
 
+    withdrawIdempotencyKeyRef.current =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `pwkwd_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     setIsConfirmModalOpen(true);
   };
 
@@ -310,7 +316,7 @@ const Wallet = () => {
           bankName: selectedValue,
           accountHolder: accountName,
           amount: numericAmount,
-          debit_subaccount: accountReference,
+          idempotencyKey: withdrawIdempotencyKeyRef.current,
           narration: `Withdrawal to ${selectedValue} - ${accountDetails.accountNumber}`,
           pin,
         });
@@ -726,9 +732,9 @@ const Wallet = () => {
           <TabsContent value="withdraw" className="mt-0">
             <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,560px)_1fr] gap-5 items-start">
               <Card>
-                <CardHeader>
+                <CardHeader className="pb-3">
                   <CardTitle>Transfer & Withdraw</CardTitle>
-                  <CardDescription>
+                  <CardDescription className="text-xs sm:text-sm">
                     Send funds to any Nigerian bank or another PayWaka user
                   </CardDescription>
                 </CardHeader>
@@ -798,7 +804,7 @@ const Wallet = () => {
                           inputMode="numeric"
                           maxLength={10}
                           placeholder="10-digit account number"
-                          className="pw-code text-[13px] sm:text-sm h-11"
+                          className="pw-num text-[13px] sm:text-sm font-medium placeholder:font-sans placeholder:font-normal h-11"
                         />
                       </div>
 
@@ -821,7 +827,7 @@ const Wallet = () => {
                               variant="outline"
                               role="combobox"
                               aria-expanded={open}
-                              className="w-full h-11 justify-between font-normal text-sm"
+                              className="w-full h-11 justify-between font-normal text-[13px] sm:text-sm"
                             >
                               <div className="flex items-center gap-2 min-w-0">
                                 <Building2 className="h-4 w-4 text-muted-foreground shrink-0" />
@@ -912,7 +918,7 @@ const Wallet = () => {
                               }))
                             }
                             placeholder="15-digit Barter ID or @username"
-                            className="flex-1 pw-code text-[13px] sm:text-sm h-11"
+                            className="flex-1 pw-num text-[13px] sm:text-sm font-medium placeholder:font-sans placeholder:font-normal h-11"
                           />
                           <Button
                             type="button"
@@ -968,7 +974,7 @@ const Wallet = () => {
                           }
                           placeholder="Add a note"
                           maxLength={60}
-                          className="h-11 text-sm"
+                          className="h-11 text-[13px] sm:text-sm"
                         />
                       </div>
                     </div>
@@ -984,7 +990,7 @@ const Wallet = () => {
                         (!accountDetails.accountNumber || !accountName || !selectedValue)) ||
                       (withdrawalMode === "p2p" && !p2pDetails.resolvedRecipient)
                     }
-                    className="w-full h-11 text-sm"
+                    className="w-full h-11 text-[13px] sm:text-sm"
                   >
                     {numericAmount < 100
                       ? "Minimum Transfer is ₦100"

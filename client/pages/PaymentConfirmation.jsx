@@ -154,6 +154,7 @@ export default function PaymentConfirmation({
   const [error, setError] = useState(null);
 
   const pinRefs = [useRef(null), useRef(null), useRef(null), useRef(null)];
+  const idempotencyKeyRef = useRef(null);
 
   const walletBalanceNaira = Number(user?.walletBalance || 0);
   const cashbackBalanceNaira = Number(user?.cashbackBalance || 0);
@@ -236,6 +237,10 @@ export default function PaymentConfirmation({
 
   useEffect(() => {
     if (isOpen) {
+      idempotencyKeyRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `pwk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       setStep("review");
       setPin(["", "", "", ""]);
       setPinError("");
@@ -352,6 +357,7 @@ export default function PaymentConfirmation({
         feeCharged: pricingPreview?.feeCharged || 0,
         totalPayable: pricingPreview?.totalPayable || 0,
         cashbackToEarn: pricingPreview?.cashbackGiven || 0,
+        idempotencyKey: idempotencyKeyRef.current,
       };
 
       if (onConfirm) {

@@ -9,6 +9,9 @@ import {
   normalizeClubKonnectCableCode,
   rebuildMaterializedBillCatalogCore,
   DEFAULT_CLUBKONNECT_SYNC_INTERVAL_HOURS,
+  getLagosDateParts,
+  computeCheckinOutcome,
+  awardQualifiedReferralBonusCore,
 } from "./index.js";
 
 /**
@@ -137,6 +140,11 @@ function createMemoryFirestore(initialDocs = {}) {
         },
         set(ref, data, opts) {
           const next = applyPatch(store.get(ref.path), data, Boolean(opts?.merge));
+          store.set(ref.path, next);
+        },
+        create(ref, data) {
+          if (store.has(ref.path)) throw new Error(`Doc ${ref.path} already exists`);
+          const next = applyPatch(null, data, false);
           store.set(ref.path, next);
         },
         update(ref, data) {
@@ -755,4 +763,205 @@ test("rebuildMaterializedBillCatalogCore builds single-doc 3h snapshot and refle
   assert.equal(snap2.dataPlansByNetwork.MTN[0].amount, 590);
   const stored = memDb.store.get("system_cache/bill_catalog_v1");
   assert.equal(stored.dataPlansByNetwork.MTN[0].amount, 590);
+});
+
+
+test("getLagosDateParts uses Africa/Lagos (UTC+1) across UTC midnight boundary", () => {
+  // 2026-11-25T23:30:00Z is already 2026-11-26 00:30:00 in Africa/Lagos (UTC+1)
+  const parts = getLagosDateParts(new Date("2026-11-25T23:30:00.000Z"));
+  assert.equal(parts.dateKey, "2026-11-26");
+  assert.equal(parts.yesterdayKey, "2026-11-25");
+  assert.equal(parts.year, 2026);
+  assert.equal(parts.month, 11);
+  assert.equal(parts.day, 26);
+});
+
+test("computeCheckinOutcome: 3 pts/day, continuous cross-month streak, one-time-ever 200-pt 20-day milestone", () => {
+  // Month boundary: Nov 30 -> Dec 1 keeps streak incrementing
+  const crossMonth = computeCheckinOutcome({
+    userData: { streak: 5, lastCheckinDate: "2026-11-30", longestStreak: 5 },
+    dateKey: "2026-12-01",
+    yesterdayKey: "2026-11-30",
+  });
+  assert.equal(crossMonth.nextStreak, 6);
+  assert.equal(crossMonth.dailyPoints, 3);
+  assert.equal(crossMonth.milestoneBonus, 0);
+  assert.equal(crossMonth.totalPointsAwarded, 3);
+
+  // Day 20 unlocks 200-pt milestone once + 3 daily pts = 203 pts
+  const day20 = computeCheckinOutcome({
+    userData: { streak: 19, lastCheckinDate: "2026-12-14", longestStreak: 19 },
+    dateKey: "2026-12-15",
+    yesterdayKey: "2026-12-14",
+  });
+  assert.equal(day20.nextStreak, 20);
+  assert.equal(day20.milestoneBonus, 200);
+  assert.equal(day20.totalPointsAwarded, 203);
+  assert.equal(day20.milestoneUnlockedNow, true);
+
+  // Day 21 gives only 3 pts
+  const day21 = computeCheckinOutcome({
+    userData: {
+      streak: 20,
+      lastCheckinDate: "2026-12-15",
+      longestStreak: 20,
+      streak20MilestoneAwarded: true,
+    },
+    milestoneDocExists: true,
+    dateKey: "2026-12-16",
+    yesterdayKey: "2026-12-15",
+  });
+  assert.equal(day21.nextStreak, 21);
+  assert.equal(day21.milestoneBonus, 0);
+  assert.equal(day21.totalPointsAwarded, 3);
+
+  // Even if streak breaks and user hits 20 days again, milestone is NEVER awarded twice
+  const secondCycleDay20 = computeCheckinOutcome({
+    userData: {
+      streak: 19,
+      lastCheckinDate: "2027-01-20",
+      longestStreak: 21,
+      streak20MilestoneAwarded: true,
+    },
+    milestoneDocExists: true,
+    dateKey: "2027-01-21",
+    yesterdayKey: "2027-01-20",
+  });
+  assert.equal(secondCycleDay20.nextStreak, 20);
+  assert.equal(secondCycleDay20.milestoneBonus, 0);
+  assert.equal(secondCycleDay20.totalPointsAwarded, 3);
+
+  // Same-day duplicate check-in rejected
+  const dup = computeCheckinOutcome({
+    alreadyCheckedInToday: true,
+    dateKey: "2026-12-15",
+    yesterdayKey: "2026-12-14",
+  });
+  assert.equal(dup.alreadyCheckedIn, true);
+});
+
+test("awardQualifiedReferralBonusCore awards 20 pts once on first >= ₦1,000 wallet-funded bill", async () => {
+  const memDb = createMemoryFirestore({
+    "users/referrer_1": { points: 10, refferalsCount: 0 },
+    "users/referred_1": { points: 0, referredByUid: "referrer_1" },
+    "referrals/referred_1": {
+      referrerId: "referrer_1",
+      referredId: "referred_1",
+      status: "pending_first_bill",
+      points: 0,
+      targetPoints: 20,
+      minBillAmountNaira: 1000,
+    },
+    "users/referrer_1/referrals/referred_1": {
+      status: "pending_first_bill",
+      points: 0,
+    },
+  });
+
+  // Below ₦1,000 -> skipped
+  const underThreshold = await awardQualifiedReferralBonusCore({
+    referredUid: "referred_1",
+    requestId: "tx_small",
+    faceAmountNaira: 500,
+    walletContributionNaira: 500,
+    dbOverride: memDb,
+    notifyFn: async () => {},
+  });
+  assert.equal(underThreshold.rewarded, false);
+
+  // 100% cashback funded (walletContribution = 0) -> skipped
+  const zeroWallet = await awardQualifiedReferralBonusCore({
+    referredUid: "referred_1",
+    requestId: "tx_cb_only",
+    faceAmountNaira: 1500,
+    walletContributionNaira: 0,
+    dbOverride: memDb,
+    notifyFn: async () => {},
+  });
+  assert.equal(zeroWallet.rewarded, false);
+
+  // First qualified ₦1,000+ wallet-funded bill -> awards 20 pts once
+  const awarded = await awardQualifiedReferralBonusCore({
+    referredUid: "referred_1",
+    requestId: "tx_qual_1",
+    faceAmountNaira: 1000,
+    walletContributionNaira: 1000,
+    dbOverride: memDb,
+    notifyFn: async () => {},
+  });
+  assert.equal(awarded.rewarded, true);
+  assert.equal(awarded.points, 20);
+  assert.equal(memDb.store.get("users/referrer_1").points, 30);
+  assert.equal(memDb.store.get("users/referrer_1").refferalsCount, 1);
+  assert.equal(memDb.store.get("referrals/referred_1").status, "rewarded");
+  assert.equal(memDb.store.get("users/referrer_1/points/referral_referred_1").points, 20);
+
+  // Replay / second bill -> idempotent no-op
+  const replay = await awardQualifiedReferralBonusCore({
+    referredUid: "referred_1",
+    requestId: "tx_qual_2",
+    faceAmountNaira: 2000,
+    walletContributionNaira: 2000,
+    dbOverride: memDb,
+    notifyFn: async () => {},
+  });
+  assert.equal(replay.rewarded, false);
+  assert.equal(memDb.store.get("users/referrer_1").points, 30);
+});
+
+test("reconcileClubKonnectOrderCore updates admin_pending_clubkonnect_orders to FAILED_REFUNDED on failure", async () => {
+  const { db, service } = buildTestHarness(
+    {
+      "users/u_ref": { walletBalance: 0, walletBalanceKobo: 0, cashbackBalance: 0, cashbackBalanceKobo: 0 },
+      "users/u_ref/Transactions/pwk_fail_1": {
+        tx_ref: "pwk_fail_1",
+        uid: "u_ref",
+        userId: "u_ref",
+        category: "Airtime",
+        amount: 500,
+        amountKobo: 50000,
+        totalPayable: 500,
+        totalPayableKobo: 50000,
+        walletContribution: 500,
+        walletContributionKobo: 50000,
+        cashbackApplied: 0,
+        cashbackAppliedKobo: 0,
+        status: "pending",
+        orderId: "CK_ORD_99",
+      },
+      "Transactions/pwk_fail_1": {
+        tx_ref: "pwk_fail_1",
+        uid: "u_ref",
+        userId: "u_ref",
+        category: "Airtime",
+        amount: 500,
+        status: "pending",
+        orderId: "CK_ORD_99",
+      },
+      "admin_pending_clubkonnect_orders/pwk_fail_1": {
+        tx_ref: "pwk_fail_1",
+        requestId: "pwk_fail_1",
+        orderId: "CK_ORD_99",
+        status: "NETWORK_TIMEOUT_PENDING_REQUERY",
+      },
+    },
+    async () => ({
+      checked: true,
+      isSuccess: false,
+      isPending: false,
+      isFailed: true,
+      needsCancel: false,
+      reason: "Order failed on operator",
+      data: { status: "FAILED", statuscode: "500" },
+    }),
+  );
+
+  const res = await service.reconcileClubKonnectOrderCore({
+    requestId: "pwk_fail_1",
+    orderId: "CK_ORD_99",
+  });
+  assert.equal(res.status, "failed");
+  assert.equal(res.refunded, true);
+  assert.equal(db.store.get("users/u_ref").walletBalance, 500);
+  assert.equal(db.store.get("admin_pending_clubkonnect_orders/pwk_fail_1").status, "FAILED_REFUNDED");
 });

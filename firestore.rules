@@ -1,94 +1,241 @@
 rules_version = '2';
 
+// ============================================================================
+// Assumed Data Model
+// ============================================================================
+//
+// Collection: users/{userId}
+//   - Owner-readable (and platform-admin-readable).
+//   - Create: owner only, strictly allowlisted registration/recovery fields;
+//     initial counters (points, streak, refferalsCount) must be 0 if present,
+//     and twoFactor must be false if present.
+//   - Update: owner only, strictly allowlisted profile/preference fields via
+//     affectedKeys(); canonicalEmail may only be set once if missing or empty.
+//     All wallet, cashback, PSA/bank, email, role/admin, vendor, PIN, 2FA,
+//     points, streak, and referral reward fields are immutable from client SDKs.
+//   - Delete: forbidden.
+//
+// User Subcollections under users/{userId}:
+//   - private_security/{docId}: server-only (deny read, write).
+//   - notifications/{notifId}: owner read/delete; owner update limited to
+//     boolean read/dismissed flags; create forbidden.
+//   - Transactions/{txId}, transactions/{txId}, points/{ledgerId},
+//     cashback_ledger/{ledgerId}, mealClaims/{offerId}, referrals/{refId},
+//     utility/{docId}, cable/{docId}: owner read-only (write forbidden).
+//   - preferences/{docId}, notificationSettings/{docId}, fcmTokens/{tokenId},
+//     lastLogin/{docId}: owner read/write.
+//   - achievements/{docId}: owner read; owner create limited to zero-initialized
+//     ['firstSurvey', 'pointsEarned', 'billPayer', 'referralMaster'];
+//     update/delete forbidden.
+//   - Unlisted subcollections: default deny (no catch-all rule).
+//
+// Top-Level Collections:
+//   - transactions/{txId}, Transactions/{txId}: owner/participant/admin read-only.
+//   - disputes/{disputeId} & disputes/{disputeId}/events/{eventId}: owner or
+//     platform-admin read-only; all writes strictly server-only (Cloud Functions).
+//   - dispute_stats/{weekId}, feedback/{feedbackId}, feedback_stats/{weekId}:
+//     platform-admin read-only; all writes strictly server-only.
+//   - Phase 3 Meal Rewards & Admin Collections: preserved as configured.
+//   - Server-only operational, PSA, settlement, idempotency, rate-limit
+//     (including dispute_rate_limits, feedback_rate_limits), and referral
+//     collections: explicit deny read/write for all client SDKs.
+//
+// Note on users/{userId}: withdrawalsLocked and lastFeedbackPromptAt are
+// strictly server-only fields and MUST NOT be added to client create/update allowlists.
+//
+// ============================================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isPlatformAdmin() {
-      return request.auth != null && (
-        request.auth.token.get('role', '') == 'admin' ||
-        request.auth.token.get('admin', false) == true ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin' ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true
-        ))
-      );
+    // =========================================================================
+    // Helper Functions & Domain Validators
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
     }
 
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isPlatformAdmin() {
+      return isAuthenticated() &&
+        (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', '') != 'Suspended'
+        ) && (
+          request.auth.token.get('role', '') == 'admin' ||
+          request.auth.token.get('admin', false) == true ||
+          request.auth.token.get('adminRole', '') in [
+            'super_admin',
+            'finance_admin',
+            'support_admin',
+            'merchant_ops',
+            'readonly_auditor'
+          ] ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin' ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('adminRole', '') in [
+              'super_admin',
+              'finance_admin',
+              'support_admin',
+              'merchant_ops',
+              'readonly_auditor'
+            ]
+          ))
+        );
+    }
+
+    function isValidUserCreate(data) {
+      return data.keys().hasOnly([
+        'firstName', 'lastName', 'userName', 'userEmail', 'canonicalEmail',
+        'userPhoto', 'DP', 'userPhone', 'phonenumber', 'phoneNumber',
+        'userGender', 'dob', 'dateOfBirth', 'referredBy', 'authProviders',
+        'marketingOptIn', 'notificationsEnabled', 'termsAccepted', 'termsAcceptedAt',
+        'privacyAccepted', 'privacyAcceptedAt', 'legalPolicyVersion',
+        'createdAt', 'lastLogin', 'updatedAt', 'theme', 'twoFactor',
+        'points', 'streak', 'refferalsCount'
+      ])
+      && (!('points' in data.keys()) || (data.points is int && data.points == 0))
+      && (!('streak' in data.keys()) || (data.streak is int && data.streak == 0))
+      && (!('refferalsCount' in data.keys()) || (data.refferalsCount is int && data.refferalsCount == 0))
+      && (!('twoFactor' in data.keys()) || data.twoFactor == false);
+    }
+
+    function isValidUserUpdate(newData, oldData) {
+      let affected = newData.diff(oldData).affectedKeys();
+      return affected.hasOnly([
+        'firstName', 'lastName', 'userName', 'userPhoto', 'DP',
+        'userPhone', 'phonenumber', 'phoneNumber', 'userGender',
+        'dob', 'dateOfBirth', 'lastLogin', 'marketingOptIn',
+        'notificationsEnabled', 'theme', 'updatedAt', 'authProviders',
+        'canonicalEmail'
+      ])
+      && (!('canonicalEmail' in affected) || (
+        !('canonicalEmail' in oldData) || oldData.canonicalEmail == ''
+      ));
+    }
+
+    function isValidNotificationUpdate(newData, oldData) {
+      let affected = newData.diff(oldData).affectedKeys();
+      return affected.hasOnly(['read', 'dismissed'])
+        && (!('read' in affected) || ('read' in newData && newData.read is bool))
+        && (!('dismissed' in affected) || ('dismissed' in newData && newData.dismissed is bool));
+    }
+
+    function isValidInitialAchievements(data) {
+      return data.keys().hasOnly([
+        'firstSurvey', 'pointsEarned', 'billPayer', 'referralMaster'
+      ])
+      && data.firstSurvey == 0
+      && data.pointsEarned == 0
+      && data.billPayer == 0
+      && data.referralMaster == 0;
+    }
+
+    // =========================================================================
     // Users Collection
+    // =========================================================================
     match /users/{userId} {
-      allow read: if request.auth != null && (request.auth.uid == userId || isPlatformAdmin());
+      allow read: if isOwner(userId) || isPlatformAdmin();
 
-      // Allow creation if authenticated user owns the document and doesn't inject protected fields
-      allow create: if request.auth != null && request.auth.uid == userId
-        && !('walletBalance' in request.resource.data.keys())
-        && !('walletBalanceKobo' in request.resource.data.keys())
-        && !('cashbackBalance' in request.resource.data.keys())
-        && !('cashbackBalanceKobo' in request.resource.data.keys())
-        && !('account_reference' in request.resource.data.keys())
-        && !('accountReference' in request.resource.data.keys())
-        && !('barter_id' in request.resource.data.keys())
-        && !('cashbackAccountReference' in request.resource.data.keys())
-        && !('cashbackBarterId' in request.resource.data.keys())
-        && !('role' in request.resource.data.keys())
-        && !('isAdmin' in request.resource.data.keys())
-        && !('vendorId' in request.resource.data.keys())
-        && !('vendorRole' in request.resource.data.keys())
-        && !('vendorBranch' in request.resource.data.keys())
-        && !('cashierName' in request.resource.data.keys())
-        && !('hasTransactionPin' in request.resource.data.keys())
-        && (!('points' in request.resource.data.keys()) || (request.resource.data.points is int && request.resource.data.points == 0));
+      // Strict allowlist & initial counter/2FA constraints on registration/recovery
+      allow create: if isOwner(userId) && isValidUserCreate(request.resource.data);
 
-      // Allow updates if authenticated user owns document and does not modify protected fields (points, wallet, role, admin, vendor, pin, cashback)
-      allow update: if request.auth != null && request.auth.uid == userId
+      // Strict allowlist on affectedKeys(); blocks wallet, cashback, PSA/bank,
+      // email, role/admin, vendor, PIN, 2FA, points, streak, and referral tampering.
+      // canonicalEmail is one-time backfill only (when missing or empty).
+      allow update: if isOwner(userId)
         && resource != null
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'walletBalance', 'walletBalanceKobo', 'cashbackBalance', 'cashbackBalanceKobo',
-          'account_reference', 'accountReference', 'barter_id', 'cashbackAccountReference', 'cashbackBarterId',
-          'role', 'isAdmin', 'vendorId', 'vendorRole', 'vendorBranch', 'cashierName', 'hasTransactionPin', 'points'
-        ]);
+        && isValidUserUpdate(request.resource.data, resource.data);
 
       allow delete: if false;
 
-      // Private Security Subcollection (Strictly forbidden for client SDKs)
+      // Private Security Subcollection (Strictly forbidden for client SDKs: PIN credentials, TOTP secrets, etc.)
       match /private_security/{docId} {
         allow read, write: if false;
       }
 
-      // Transactions Subcollection (Read-only for owner, writes strictly forbidden for client SDKs)
+      // Notifications Subcollection (Owner can read, update read/dismissed flags, or delete; creation is strictly server-only)
+      match /notifications/{notifId} {
+        allow read: if isOwner(userId);
+        allow create: if false;
+        allow update: if isOwner(userId)
+          && resource != null
+          && isValidNotificationUpdate(request.resource.data, resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      // Server-Only Read-Only Subcollections for Owner
       match /Transactions/{txId} {
-        allow read: if request.auth != null && request.auth.uid == userId;
+        allow read: if isOwner(userId);
         allow write: if false;
       }
 
-      // Points Ledger Subcollection (Read-only for owner, writes strictly forbidden for client SDKs)
+      match /transactions/{txId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
       match /points/{ledgerId} {
-        allow read: if request.auth != null && request.auth.uid == userId;
+        allow read: if isOwner(userId);
         allow write: if false;
       }
 
-      // Cashback Ledger Subcollection (Read-only for owner, writes strictly forbidden for client SDKs)
       match /cashback_ledger/{ledgerId} {
-        allow read: if request.auth != null && request.auth.uid == userId;
+        allow read: if isOwner(userId);
         allow write: if false;
       }
 
-      // Meal Claims & Lifetime Tracking Subcollection (Read-only for owner, writes strictly forbidden for client SDKs)
       match /mealClaims/{offerId} {
-        allow read: if request.auth != null && request.auth.uid == userId;
+        allow read: if isOwner(userId);
         allow write: if false;
       }
 
-      // Allow other user non-sensitive subcollections (KYC, Achievements, notificationSettings, referrals, etc.)
-      match /{collection}/{docId} {
-        allow read: if request.auth != null && request.auth.uid == userId
-          && !(collection in ['private_security']);
-        allow write: if request.auth != null && request.auth.uid == userId
-          && !(collection in ['private_security', 'Transactions', 'transactions', 'points', 'mealClaims', 'cashback_ledger']);
+      match /referrals/{refId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /utility/{docId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      match /cable/{docId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      // Owner-Writable Non-Sensitive Subcollections
+      match /preferences/{docId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /notificationSettings/{docId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /fcmTokens/{tokenId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /lastLogin/{docId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /achievements/{docId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidInitialAchievements(request.resource.data);
+        allow update, delete: if false;
       }
     }
 
     // Top-Level Transactions Collections (Read-only for owner/participants/admin, writes strictly forbidden for client SDKs)
     match /transactions/{txId} {
-      allow read: if request.auth != null && (
+      allow read: if isAuthenticated() && (
         resource.data.userId == request.auth.uid ||
         resource.data.uid == request.auth.uid ||
         resource.data.senderUid == request.auth.uid ||
@@ -100,7 +247,7 @@ service cloud.firestore {
     }
 
     match /Transactions/{txId} {
-      allow read: if request.auth != null && (
+      allow read: if isAuthenticated() && (
         resource.data.userId == request.auth.uid ||
         resource.data.uid == request.auth.uid ||
         resource.data.senderUid == request.auth.uid ||
@@ -207,6 +354,115 @@ service cloud.firestore {
     }
 
     match /meal_idempotency_records/{docId} {
+      allow read, write: if false;
+    }
+
+    match /password_reset_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /unique_emails/{docId} {
+      allow read, write: if false;
+    }
+
+    match /email_verification_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /psa_accounts/{docId} {
+      allow read, write: if false;
+    }
+
+    match /settlement_runs/{docId} {
+      allow read, write: if false;
+    }
+
+    match /purchase_idempotency/{docId} {
+      allow read, write: if false;
+    }
+
+    match /referrals/{docId} {
+      allow read, write: if false;
+    }
+
+    match /admin_pending_clubkonnect_orders/{docId} {
+      allow read, write: if false;
+    }
+
+    match /admin_pending_settlements/{docId} {
+      allow read, write: if false;
+    }
+
+    match /admin_daily_sweep_batches/{docId} {
+      allow read, write: if false;
+    }
+
+    match /admin_settlement_sweeps/{docId} {
+      allow read, write: if false;
+    }
+
+    match /admin_failed_sweeps/{docId} {
+      allow read, write: if false;
+    }
+
+    // Admin Notification Campaigns Collection (Read-only for verified platform admins; writes strictly Admin SDK / Cloud Functions only)
+    match /admin_notification_campaigns/{campaignId} {
+      allow read: if isPlatformAdmin();
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // PADI DISPUTE TRIAGE & PRODUCT FEEDBACK COLLECTIONS
+    // =========================================================================
+
+    // Disputes Collection (Owner or platform admin read-only; all mutations via Cloud Functions only)
+    match /disputes/{disputeId} {
+      allow read: if isAuthenticated() && (resource.data.uid == request.auth.uid || isPlatformAdmin());
+      allow write: if false;
+
+      // Dispute Audit Events Subcollection (Owner of parent dispute or platform admin read-only; writes server-only)
+      match /events/{eventId} {
+        allow read: if isAuthenticated() && (
+          (exists(/databases/$(database)/documents/disputes/$(disputeId)) &&
+            get(/databases/$(database)/documents/disputes/$(disputeId)).data.uid == request.auth.uid) ||
+          isPlatformAdmin()
+        );
+        allow write: if false;
+      }
+    }
+
+    // Weekly Dispute Stats Collection (Platform admin read-only; writes strictly server-only)
+    match /dispute_stats/{weekId} {
+      allow read: if isPlatformAdmin();
+      allow write: if false;
+    }
+
+    // Product Feedback Collection (Platform admin read-only; users create only via submitFeedback callable)
+    match /feedback/{feedbackId} {
+      allow read: if isPlatformAdmin();
+      allow write: if false;
+    }
+
+    // Weekly Feedback Stats Collection (Platform admin read-only; writes strictly server-only)
+    match /feedback_stats/{weekId} {
+      allow read: if isPlatformAdmin();
+      allow write: if false;
+    }
+
+    // Padi Rate-Limit Collections (Strictly server-only; direct client reads and writes forbidden)
+    match /dispute_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /feedback_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /padi_chat_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    match /padi_dispute_cooldowns/{docId} {
       allow read, write: if false;
     }
   }

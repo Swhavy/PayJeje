@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import { useDispatch } from "react-redux";
 import {
   Card,
@@ -8,21 +8,25 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { useSpinner } from "@/components/SpinnerProvider";
+import { useAuth } from "@/components/AuthProvider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Eye, EyeOff, Mail, Lock } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { db } from "@/firebaseConfig";
+import { markTotpVerified, isTotpVerifiedForSession, clearTotpSession } from "@/lib/totpSession";
 import {
   signInWithEmailAndPassword,
   onAuthStateChanged,
   setPersistence,
   browserLocalPersistence,
+  browserSessionPersistence,
   signInWithPopup,
+  signInWithCustomToken,
+  linkWithCredential,
   GoogleAuthProvider,
-  FacebookAuthProvider,
   getMultiFactorResolver,
   TotpMultiFactorGenerator,
   sendEmailVerification,
@@ -46,6 +50,8 @@ import { auth } from "@/firebaseConfig";
 import { toast } from "sonner";
 import useCloudfunc from "@/components/useCloudfunc";
 import Navbar from "../../components/Navbar";
+import { useNetworkStatus } from "@/components/NetworkStatusProvider";
+import { validateAndCanonicalizeEmail } from "@shared/emailCanonicalizer";
 
 const GoogleIcon = () => (
   <svg className="w-5 h-5" viewBox="0 0 24 24">
@@ -68,25 +74,40 @@ const GoogleIcon = () => (
   </svg>
 );
 
-const FacebookIcon = () => (
-  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="#1877F2">
-    <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-  </svg>
-);
-
-const XIcon = () => (
-  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-  </svg>
-);
-
 export default function LoginPage() {
-  const [mfaResolver, setMfaResolver] = useState(null); // holds the resolver between steps
+  const [mfaResolver, setMfaResolver] = useState(null); // legacy Firebase GCIP MFA resolver
+  const [serverMfaPending, setServerMfaPending] = useState(null); // server-side RFC 6238 TOTP session
   const [otpCode, setOtpCode] = useState("");
+  const [rememberMe, setRememberMe] = useState(() => {
+    try {
+      return localStorage.getItem("paywaka_remember_me") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { isOnline, reportNetworkError } = useNetworkStatus();
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [passwordResetBanner, setPasswordResetBanner] = useState(
+    Boolean(location.state?.passwordResetSuccess),
+  );
   //Login credentials of user
-  const [field, setField] = useState({
-    email: "",
-    password: "",
+  const [field, setField] = useState(() => {
+    let savedEmail = location.state?.prefillEmail || "";
+    if (!savedEmail) {
+      try {
+        if (localStorage.getItem("paywaka_remember_me") !== "false") {
+          savedEmail = localStorage.getItem("paywaka_remembered_email") || "";
+        }
+      } catch {
+        savedEmail = "";
+      }
+    }
+    return {
+      email: savedEmail,
+      password: "",
+    };
   });
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -94,9 +115,135 @@ export default function LoginPage() {
   const [mfaError, setMfaError] = useState(null);
   const [mfaVerifying, setMfaVerifying] = useState(false);
   const { setAppContext, appContext } = useSpinner();
-  const navigate = useNavigate();
+  const {
+    user: activeAuthUser,
+    authReady,
+    twoFactorEnabled,
+    twoFactorVerified,
+    refreshTotpVerification,
+    markSessionTotpVerified,
+  } = useAuth();
   const dispatch = useDispatch();
-  const { getWalletBalance } = useCloudfunc();
+  const {
+    getWalletBalance,
+    verifyTotpLoginCode,
+    checkCanonicalEmailAvailability,
+    reconcileGoogleOAuthAccount,
+  } = useCloudfunc();
+  const [pendingGoogleCred, setPendingGoogleCred] = useState(null);
+  const [unverifiedNotice, setUnverifiedNotice] = useState(null);
+  const [resendingVerification, setResendingVerification] = useState(false);
+  const [verifyCooldown, setVerifyCooldown] = useState(0);
+
+  useEffect(() => {
+    if (verifyCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setVerifyCooldown((c) => (c <= 1 ? 0 : c - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [verifyCooldown]);
+
+  const handleResendVerificationFromLogin = async () => {
+    if (resendingVerification || verifyCooldown > 0) return;
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      toast.error("Please enter your email and password and click Sign In to resend the verification link.");
+      return;
+    }
+    setResendingVerification(true);
+    try {
+      await currentUser.reload();
+      if (currentUser.emailVerified) {
+        toast.success("Your email is already verified! You can sign in now.");
+        setUnverifiedNotice(null);
+        return;
+      }
+      await sendEmailVerification(currentUser);
+      setVerifyCooldown(45);
+      toast.success(`Verification email sent to ${currentUser.email || unverifiedNotice?.email}! Please check your inbox.`);
+    } catch (err) {
+      toast.error(
+        err?.code === "auth/too-many-requests"
+          ? "Too many verification requests. Please wait a moment and try again."
+          : err?.message?.replace(/^FirebaseError:\s*/i, "") ||
+              "Could not resend verification email right now.",
+      );
+    } finally {
+      setResendingVerification(false);
+    }
+  };
+
+  const applyAuthPersistence = useCallback(
+    async (shouldRemember, emailValue = "") => {
+      try {
+        await setPersistence(
+          auth,
+          shouldRemember ? browserLocalPersistence : browserSessionPersistence,
+        );
+      } catch (err) {
+        console.warn("[Auth] Failed to set Firebase persistence:", err?.message || err);
+      }
+      try {
+        localStorage.setItem("paywaka_remember_me", String(Boolean(shouldRemember)));
+        if (shouldRemember && emailValue) {
+          localStorage.setItem("paywaka_remembered_email", String(emailValue).trim());
+        } else if (!shouldRemember) {
+          localStorage.removeItem("paywaka_remembered_email");
+        }
+        sessionStorage.setItem("paywaka_session_active", "1");
+      } catch {
+        // Storage unavailable
+      }
+    },
+    [],
+  );
+
+  // Handle redirected 2FA challenge (`?mfa=1`) or already-authenticated session
+  useEffect(() => {
+    if (!authReady || !activeAuthUser || !activeAuthUser.emailVerified || isLoading || oauthLoading) {
+      return;
+    }
+
+    if (twoFactorEnabled && !twoFactorVerified) {
+      if (!serverMfaPending) {
+        activeAuthUser
+          .getIdTokenResult()
+          .then((res) => {
+            setServerMfaPending({
+              uid: activeAuthUser.uid,
+              authTime: res?.claims?.auth_time ?? null,
+              userRef: doc(db, "users", activeAuthUser.uid),
+              photoUrl: activeAuthUser.photoURL || null,
+            });
+          })
+          .catch(() => {
+            setServerMfaPending({
+              uid: activeAuthUser.uid,
+              authTime: null,
+              userRef: doc(db, "users", activeAuthUser.uid),
+              photoUrl: activeAuthUser.photoURL || null,
+            });
+          });
+      }
+      return;
+    }
+
+    const params = new URLSearchParams(location.search);
+    if (!mfaResolver && !serverMfaPending && !params.get("mfa")) {
+      navigate("/dashboard", { replace: true });
+    }
+  }, [
+    authReady,
+    activeAuthUser,
+    twoFactorEnabled,
+    twoFactorVerified,
+    isLoading,
+    oauthLoading,
+    mfaResolver,
+    serverMfaPending,
+    location.search,
+    navigate,
+  ]);
 
   const controlledInput = (e) => {
     const enter = { ...field, [e.target.id]: e.target.value };
@@ -199,13 +346,19 @@ export default function LoginPage() {
   //function that logs into a user account
   const handleSubmit = async (e) => {
     setIsLoading(true);
+    setUnverifiedNotice(null);
     setAppContext({ ...appContext, spinner: true });
     console.log("loginnng in...");
     e.preventDefault();
-    const email = field.email;
+    if (!isOnline) {
+      setIsLoading(false);
+      setAppContext({ ...appContext, spinner: false });
+      return toast.error("You're offline. Please check your internet connection and try again.");
+    }
+    const email = field.email.trim();
     const password = field.password;
     try {
-      await setPersistence(auth, browserLocalPersistence);
+      await applyAuthPersistence(rememberMe, email);
       const userCredential = await signInWithEmailAndPassword(
         auth,
         email,
@@ -213,10 +366,45 @@ export default function LoginPage() {
       );
       const user = userCredential.user;
 
+      if (pendingGoogleCred) {
+        try {
+          await linkWithCredential(user, pendingGoogleCred);
+          toast.success("Google Sign-In is now linked to your PayWaka account.");
+        } catch (linkErr) {
+          console.warn("[Auth] Could not link Google credential on sign-in:", linkErr?.message || linkErr);
+        } finally {
+          setPendingGoogleCred(null);
+        }
+      }
+
       const { uid, userRef, docRef } = await fetchAndDispatchUserData(user);
       //if the user has profile pic, dispatch it to the state if not dispatch null to the userPhoto state
       if (docRef?.userPhoto) {
         dispatch(changeUserPhoto({ userPhoto: docRef.userPhoto || null }));
+      }
+
+      const emailVerified = await userEmailVerified();
+      if (!emailVerified) {
+        setIsLoading(false);
+        setAppContext({ ...appContext, spinner: false });
+        return;
+      }
+
+      const tokenRes = await user.getIdTokenResult().catch(() => null);
+      const authTime = tokenRes?.claims?.auth_time ?? null;
+
+      if (docRef?.twoFactorEnabled && !isTotpVerifiedForSession(uid, authTime)) {
+        setOtpCode("");
+        setMfaError(null);
+        setServerMfaPending({
+          uid,
+          authTime,
+          userRef,
+          docRef,
+        });
+        setIsLoading(false);
+        setAppContext({ ...appContext, spinner: false });
+        return;
       }
 
       await setDoc(
@@ -229,10 +417,7 @@ export default function LoginPage() {
         { lastLogin: Timestamp.fromDate(new Date()) },
         { merge: true },
       );
-      const emailVerified = await userEmailVerified();
-      if (emailVerified) {
-        navigate("/dashboard");
-      }
+      navigate("/dashboard");
       setIsLoading(false);
       setAppContext({ ...appContext, spinner: false });
     } catch (error) {
@@ -241,16 +426,20 @@ export default function LoginPage() {
       console.log("there's an error:", error);
       if (error.code === "auth/multi-factor-auth-required") {
         // Store resolver in state — show OTP input to user
+        setOtpCode("");
+        setMfaError(null);
         return setMfaResolver(getMultiFactorResolver(auth, error));
       } else if (error.code === "auth/user-not-found") {
         return toast.error(
           "No user found with this email. Please check and try again.",
         );
       } else if (error.code === "auth/network-request-failed") {
-        return toast.error("Seem's you might be having a network issue");
+        reportNetworkError();
+        return toast.error("Connection interrupted. Please check your internet connection and try again.");
       } else if (error.code === "auth/wrong-password" || error.code === "auth/invalid-credential") {
+        setFailedAttempts((c) => c + 1);
         return toast.error(
-          "Hmmm.. we don't think that's the right password please recheck an then try again.",
+          "Incorrect email or password. Please recheck and try again.",
         );
       } else if (error.message && error.message.includes("profile")) {
         return toast.error(error.message);
@@ -260,16 +449,67 @@ export default function LoginPage() {
       );
     }
   };
-  //2FA verification handler
+  // 2FA verification handler (supports both Server-Side RFC 6238 TOTP & legacy GCIP MFA)
   const handleMfaVerify = async () => {
-    if (!mfaResolver || otpCode.length !== 6) return;
+    const cleanInput = String(otpCode || "").trim();
+    if (!cleanInput) return;
+
+    if (serverMfaPending) {
+      setMfaVerifying(true);
+      setMfaError(null);
+      try {
+        await applyAuthPersistence(rememberMe, field.email);
+        const res = await verifyTotpLoginCode({ code: cleanInput });
+        const { uid, authTime, userRef } = serverMfaPending;
+        markTotpVerified(uid, res?.verifiedAuthTime ?? authTime, rememberMe);
+        markSessionTotpVerified?.(uid, res?.verifiedAuthTime ?? authTime, rememberMe);
+        refreshTotpVerification();
+
+        await Promise.all([
+          setDoc(
+            userRef,
+            { lastLogin: Timestamp.fromDate(new Date()) },
+            { merge: true },
+          ),
+          setDoc(
+            doc(db, "users", uid, "lastLogin", "details01"),
+            { lastLogin: Timestamp.fromDate(new Date()) },
+            { merge: true },
+          ),
+        ]);
+
+        if (res?.usedRecoveryCode) {
+          toast.info(
+            `Signed in with recovery code. ${res.remainingRecoveryCodes} recovery code(s) remaining.`,
+          );
+        }
+        setServerMfaPending(null);
+        setOtpCode("");
+        navigate("/dashboard", { replace: true });
+      } catch (err) {
+        const msg = String(err?.message || "").replace(/^FirebaseError:\s*/i, "");
+        setMfaError(
+          msg || "Incorrect code. Check your authenticator app or recovery code and try again.",
+        );
+      } finally {
+        setMfaVerifying(false);
+      }
+      return;
+    }
+
+    if (!mfaResolver || cleanInput.length !== 6) return;
     setMfaVerifying(true);
     setMfaError(null);
 
     try {
+      await applyAuthPersistence(rememberMe, field.email);
+      const totpHint =
+        mfaResolver.hints.find(
+          (hint) => hint.factorId === TotpMultiFactorGenerator.FACTOR_ID,
+        ) || mfaResolver.hints[0];
       const assertion = TotpMultiFactorGenerator.assertionForSignIn(
-        mfaResolver.hints[0].uid,
-        otpCode,
+        totpHint.uid,
+        cleanInput,
       );
 
       const userCredential = await mfaResolver.resolveSignIn(assertion);
@@ -335,10 +575,11 @@ export default function LoginPage() {
               //   setAppContext({ ...appContext, spinner: true });
               // }
             } else {
-              console.log("user", user.emailVerified)
-              auth.signOut();
-              toast.error("Please verify your email before logging in.");
-              navigate("/auth/login");
+              console.log("user email not verified:", user.emailVerified);
+              setUnverifiedNotice({
+                email: user.email || field.email.trim(),
+              });
+              toast.error("Please verify your email before signing in. You can resend the verification link below.");
               resolve(false);
             }
           }
@@ -356,113 +597,210 @@ export default function LoginPage() {
     });
   }, []);
 
-  const handleOAuthLogin = async (provider, providerName) => {
-    setOauthLoading(provider);
+  const handleOAuthLogin = async (provider, providerName = "Google") => {
+    setOauthLoading(providerName);
+    setUnverifiedNotice(null);
+    if (!isOnline) {
+      setOauthLoading(null);
+      return toast.error("You're offline. Please check your internet connection and try again.");
+    }
     try {
-      await setPersistence(auth, browserLocalPersistence);
-      const user = await signInWithPopup(auth, provider);
-      console.log(`${providerName} OAuth login successful`, user);
-      const uid = user.user?.uid;
+      await applyAuthPersistence(rememberMe, field.email);
+      const authProvider = provider || new GoogleAuthProvider();
+      if (authProvider instanceof GoogleAuthProvider) {
+        authProvider.setCustomParameters({ prompt: "select_account" });
+      }
+      const user = await signInWithPopup(auth, authProvider);
+      let activeUser = user.user;
+      const uid = activeUser?.uid;
       const userRef = doc(db, "users", uid);
-      const achievements = doc(db, "users", uid, "achievements", "stats");
-
-      // "userPersonalizations",
-      //   "userSettings",
-
       const docSnap = await getDoc(userRef);
-      const emailVerified = await userEmailVerified();
-      //if the user does not exist in the database create a new user
+
+      // Case 1: Transient UID or brand-new Google user without an existing Firestore doc
       if (!docSnap.exists()) {
-        const userData = {
-          userName: user.user.displayName,
-          userEmail: user.user.email,
-          userPhoto: user.user.photoURL,
-          streak: 0,
-          points: 0,
-        };
-        const achievements = doc(db, "users", uid, "achievements", "stats");
-        const achievementsData = {
-          firstSurvey: 0,
-          pointsEarned: 0,
-          billPayer: 0,
-          referralMaster: 0,
-        };
-        dispatch(addUserCred({ ...userData, uid }));
-        dispatch(updateAchievement(achievementsData));
-        dispatch(changeUserPhoto({ userPhoto: user.user.photoURL }));
-        setDoc(userRef, userData);
-        setDoc(achievements, achievementsData);
-        //userEmailVerified();
-        await sendEmailVerification(auth.currentUser);
-        toast.success(
-          `A verification email has been sent to ${user.user.email}. Please verify your email before logging in.`,
-        );
-        // navigate("/auth/verify-email");
-        //navigate("/useraccount");
+        const emailCheck = validateAndCanonicalizeEmail(activeUser?.email || "");
+        if (!emailCheck.valid) {
+          await auth.signOut().catch(() => {});
+          setOauthLoading(null);
+          toast.error(emailCheck.message);
+          return;
+        }
+
+        let recon = null;
+        try {
+          recon = await reconcileGoogleOAuthAccount({ email: emailCheck.normalizedEmail });
+        } catch (reconErr) {
+          await auth.signOut().catch(() => {});
+          setOauthLoading(null);
+          toast.error(
+            reconErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
+              "Could not complete Google sign-in. Please try again.",
+          );
+          return;
+        }
+
+        if (recon?.status === "reconciled_existing" && recon?.customToken) {
+          const customCred = await signInWithCustomToken(auth, recon.customToken);
+          activeUser = customCred.user;
+          toast.success("Signed in and linked to your existing PayWaka account.");
+        } else if (recon?.status !== "existing_same_uid") {
+          const displayName = String(
+            activeUser.displayName || emailCheck.normalizedEmail.split("@")[0] || "PayWaka User",
+          ).trim();
+          const nameParts = displayName.split(/\s+/).filter(Boolean);
+          const firstName = nameParts[0] || "PayWaka";
+          const lastName = nameParts.slice(1).join(" ") || "Member";
+
+          const newUserRef = doc(db, "users", activeUser.uid);
+          const achievementsRef = doc(db, "users", activeUser.uid, "achievements", "stats");
+          const userData = {
+            firstName,
+            lastName,
+            userName: displayName,
+            userEmail: emailCheck.normalizedEmail,
+            canonicalEmail: emailCheck.canonicalEmail,
+            userPhoto: activeUser.photoURL || null,
+            userPhone: activeUser.phoneNumber || "",
+            refferalsCount: 0,
+            streak: 0,
+            points: 0,
+            authProviders: ["google.com"],
+          };
+          const achievementsData = {
+            firstSurvey: 0,
+            pointsEarned: 0,
+            billPayer: 0,
+            referralMaster: 0,
+          };
+          await setDoc(newUserRef, userData, { merge: true });
+          await setDoc(achievementsRef, achievementsData, { merge: true });
+          dispatch(addUserCred({ ...userData, uid: activeUser.uid }));
+          dispatch(updateAchievement(achievementsData));
+          if (activeUser.photoURL) {
+            dispatch(changeUserPhoto({ userPhoto: activeUser.photoURL }));
+          }
+          await setDoc(
+            newUserRef,
+            { lastLogin: Timestamp.fromDate(new Date()) },
+            { merge: true },
+          );
+          await setDoc(
+            doc(db, "users", activeUser.uid, "lastLogin", "details01"),
+            { lastLogin: Timestamp.fromDate(new Date()) },
+            { merge: true },
+          );
+          setOauthLoading(null);
+          if (!activeUser.emailVerified) {
+            await sendEmailVerification(activeUser).catch(() => {});
+            setUnverifiedNotice({ email: emailCheck.normalizedEmail });
+            toast.success(
+              `A verification email has been sent to ${emailCheck.normalizedEmail}. Please verify your email before signing in.`,
+            );
+          } else {
+            navigate("/dashboard");
+          }
+          return;
+        }
+      } else {
+        // Case 2: Existing PayWaka account (including email/password users) signing in with Google
+        const existingData = docSnap.data() || {};
+        const backfill = {};
+        if (!existingData.userPhoto && activeUser.photoURL) backfill.userPhoto = activeUser.photoURL;
+        const nameParts = String(activeUser.displayName || "").trim().split(/\s+/).filter(Boolean);
+        if (!existingData.firstName && nameParts[0]) backfill.firstName = nameParts[0];
+        if (!existingData.lastName && nameParts.length > 1) backfill.lastName = nameParts.slice(1).join(" ");
+        if (!existingData.canonicalEmail && activeUser.email) {
+          const check = validateAndCanonicalizeEmail(activeUser.email, { allowPlusInCanonicalLookup: true });
+          if (check.valid) backfill.canonicalEmail = check.canonicalEmail;
+        }
+        if (Object.keys(backfill).length > 0) {
+          await setDoc(userRef, backfill, { merge: true }).catch(() => {});
+        }
       }
-      //if the user exists in the database login the user
-      else {
-        const prefRef = doc(db, "users", uid, "preferences", uid);
-        const userAchievements = await getDoc(achievements);
-        const prefDoc = await getDoc(prefRef);
-        const userData = docSnap.data();
-        const prefData = prefDoc.data();
-        const payload = {
-          firstName: userData?.firstName,
-          lastName: userData?.lastName,
-          userName: userData?.userName,
-          userEmail: userData?.userEmail,
-          userState: userData?.userState,
-          userCountry: userData?.userCountry,
-          userGender: userData?.userGender,
-          userPhone: userData?.userPhone,
-          userPhoto: userData?.userPhoto,
-          accountReference: userData?.accountReference,
-          accountNumber: userData?.accountNumber,
-          bankName: userData?.bankName,
-          barterID: userData?.barter_id,
-          referralCode: userData?.referralCode,
-          refferalsCount: userData?.refferalsCount,
-          streak: userData?.streak,
-          hasTransactionPin: !!userData?.hasTransactionPin,
-          points: 0,
-        };
-        dispatch(addUserCred({ ...payload, ...prefData, uid }));
-        dispatch(updateAchievement(userAchievements.data()));
-        console.log("pinpoint", userData);
+
+      const {
+        uid: resolvedUid,
+        userRef: resolvedUserRef,
+        docRef: resolvedDocRef,
+      } = await fetchAndDispatchUserData(activeUser);
+
+      if (resolvedDocRef?.userPhoto || activeUser.photoURL) {
+        dispatch(changeUserPhoto({ userPhoto: resolvedDocRef?.userPhoto || activeUser.photoURL || null }));
+      }
+
+      await Promise.allSettled([
+        setDoc(
+          resolvedUserRef,
+          { lastLogin: Timestamp.fromDate(new Date()) },
+          { merge: true },
+        ),
+        setDoc(
+          doc(db, "users", resolvedUid, "lastLogin", "details01"),
+          { lastLogin: Timestamp.fromDate(new Date()) },
+          { merge: true },
+        ),
+      ]);
+
+      await activeUser.reload().catch(() => {});
+      if (!activeUser.emailVerified) {
+        setUnverifiedNotice({ email: activeUser.email || field.email.trim() });
+        toast.error("Please verify your email before signing in. You can resend the verification link below.");
         setOauthLoading(null);
-        //set Last Login
-        await setDoc(
-          userRef,
-          { lastLogin: Timestamp.fromDate(new Date()) },
-          { merge: true },
-        );
-        await setDoc(
-          doc(db, "users", uid, "lastLogin", "details01"),
-          { lastLogin: Timestamp.fromDate(new Date()) },
-          { merge: true },
-        );
-        console.log("email verification status", emailVerified);
-        emailVerified && navigate("/dashboard");
+        return;
       }
+
+      const oauthTokenRes = await activeUser.getIdTokenResult().catch(() => null);
+      const oauthAuthTime = oauthTokenRes?.claims?.auth_time ?? null;
+      if (resolvedDocRef?.twoFactorEnabled && !isTotpVerifiedForSession(resolvedUid, oauthAuthTime)) {
+        setOtpCode("");
+        setMfaError(null);
+        setServerMfaPending({
+          uid: resolvedUid,
+          authTime: oauthAuthTime,
+          userRef: resolvedUserRef,
+          docRef: resolvedDocRef,
+        });
+        setOauthLoading(null);
+        return;
+      }
+
+      setOauthLoading(null);
+      navigate("/dashboard");
     } catch (error) {
       setOauthLoading(null);
-      console.log(
-        `error occurred while logging in with ${providerName}`,
-        error,
-      );
+      console.log(`error occurred while logging in with ${providerName}`, error);
+      if (error.code === "auth/popup-closed-by-user" || error.code === "auth/cancelled-popup-request") {
+        return;
+      }
+      if (error.code === "auth/account-exists-with-different-credential") {
+        const cred = GoogleAuthProvider.credentialFromError(error);
+        const existingEmail = error.customData?.email || field.email;
+        if (cred) setPendingGoogleCred(cred);
+        if (existingEmail) {
+          setField((prev) => ({ ...prev, email: existingEmail }));
+        }
+        toast.info(
+          "An account already exists with this email. Enter your password once to sign in and link Google Sign-In.",
+        );
+        return;
+      }
       if (error.code === "auth/network-request-failed") {
-        return toast.error("Seem's you might be having a network issue");
+        reportNetworkError();
+        return toast.error("Connection interrupted. Please check your internet connection and try again.");
       }
       if (error.code === "auth/multi-factor-auth-required") {
-        // Store resolver in state — show OTP input to user
+        setOtpCode("");
+        setMfaError(null);
         return setMfaResolver(getMultiFactorResolver(auth, error));
       }
-      toast.error(`An error occurred while logging in with ${providerName}`);
+      toast.error(`An error occurred while logging in with ${providerName}.`);
     }
   };
 
-  if (mfaResolver) {
+  if (mfaResolver || serverMfaPending) {
+    const cleanOtpLen = otpCode.replace(/[^A-Za-z0-9]/g, "").length;
+    const isCodeReady = serverMfaPending ? cleanOtpLen >= 6 : otpCode.replace(/\D/g, "").length === 6;
+
     return (
       <div className="fixed inset-0 bg-black/65 backdrop-blur-md flex items-center justify-center p-4 z-50">
         <div className="pw-glass-hero p-6 sm:p-8 max-w-sm w-full shadow-2xl space-y-5">
@@ -479,20 +817,28 @@ export default function LoginPage() {
               Two-Factor Authentication
             </h2>
             <p className="text-caption text-muted-foreground">
-              Enter the 6-digit code from your authenticator app to continue
+              {serverMfaPending
+                ? "Enter your 6-digit authenticator code (or a backup recovery code) to continue"
+                : "Enter the 6-digit code from your authenticator app to continue"}
             </p>
           </div>
 
           {/* OTP Input */}
           <input
             type="text"
-            inputMode="numeric"
-            maxLength={6}
+            inputMode={serverMfaPending ? "text" : "numeric"}
+            maxLength={9}
             placeholder="000000"
-            aria-label="6-digit authentication code"
+            aria-label="Two-factor authentication code"
             value={otpCode}
-            onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
-            className="pw-input pw-code h-14 text-center text-2xl sm:text-3xl tracking-[0.45em]"
+            onChange={(e) => {
+              const v = serverMfaPending
+                ? e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 9)
+                : e.target.value.replace(/\D/g, "").slice(0, 6);
+              setOtpCode(v);
+              setMfaError(null);
+            }}
+            className="pw-input pw-code h-14 text-center text-xl sm:text-2xl tracking-[0.3em]"
             autoFocus
           />
 
@@ -507,7 +853,7 @@ export default function LoginPage() {
           <Button
             type="button"
             onClick={handleMfaVerify}
-            disabled={otpCode.length !== 6 || mfaVerifying}
+            disabled={!isCodeReady || mfaVerifying}
             className="w-full h-12"
           >
             {mfaVerifying ? (
@@ -524,7 +870,14 @@ export default function LoginPage() {
           <Button
             type="button"
             variant="ghost"
-            onClick={() => setMfaResolver(null)}
+            onClick={() => {
+              setMfaResolver(null);
+              if (serverMfaPending) {
+                setServerMfaPending(null);
+                clearTotpSession();
+                auth.signOut().catch(() => { });
+              }
+            }}
             className="w-full text-muted-foreground"
           >
             ← Back to sign in
@@ -548,15 +901,94 @@ export default function LoginPage() {
             </p>
           </div>
 
+          {passwordResetBanner && (
+            <div className="pw-panel border-brand-400/30 bg-brand-tint/70 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-brand-400">
+                Password updated successfully. Sign in with your new password.
+              </span>
+              <button
+                type="button"
+                onClick={() => setPasswordResetBanner(false)}
+                className="text-muted-foreground hover:text-foreground font-bold shrink-0"
+                aria-label="Dismiss notice"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {unverifiedNotice && (
+            <div className="pw-panel border-amber-500/35 bg-amber-500/10 px-4 py-3 space-y-2.5 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-amber-300">Email Verification Required</p>
+                  <p className="text-muted-foreground leading-relaxed">
+                    Please verify{" "}
+                    <span className="font-semibold text-foreground">{unverifiedNotice.email}</span>{" "}
+                    before accessing your wallet.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnverifiedNotice(null);
+                    auth.signOut().catch(() => {});
+                  }}
+                  className="text-muted-foreground hover:text-foreground font-bold shrink-0"
+                  aria-label="Dismiss verification notice"
+                >
+                  ×
+                </button>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={resendingVerification || verifyCooldown > 0}
+                onClick={handleResendVerificationFromLogin}
+                className="w-full h-9 text-xs font-bold border-amber-500/40 text-amber-200 hover:bg-amber-500/15"
+              >
+                {resendingVerification
+                  ? "Sending Verification Email..."
+                  : verifyCooldown > 0
+                    ? `Resend Verification Email (${verifyCooldown}s)`
+                    : "Resend Verification Email"}
+              </Button>
+            </div>
+          )}
+
+          {pendingGoogleCred && (
+            <div className="pw-panel border-brand-400/35 bg-brand-tint/60 px-4 py-3 flex items-start justify-between gap-2 text-xs">
+              <div className="space-y-0.5">
+                <p className="font-bold text-brand-400">Link Your Google Account</p>
+                <p className="text-muted-foreground leading-relaxed">
+                  An account for{" "}
+                  <span className="font-semibold text-foreground">{field.email}</span>{" "}
+                  already exists. Sign in with your password once to enable 1-click Google Sign-In.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingGoogleCred(null)}
+                className="text-muted-foreground hover:text-foreground font-bold shrink-0"
+                aria-label="Cancel Google link"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           <div className="space-y-5">
             <div className="space-y-2.5">
               <Button
                 type="button"
                 variant="outline"
-                className="w-full h-10 text-sm"
-                onClick={() =>
-                  handleOAuthLogin(new GoogleAuthProvider(), "Google")
-                }
+                className="w-full h-11 text-sm font-semibold"
+                onClick={() => {
+                  const provider = new GoogleAuthProvider();
+                  provider.setCustomParameters({ prompt: "select_account" });
+                  handleOAuthLogin(provider, "Google");
+                }}
                 disabled={oauthLoading !== null}
               >
                 {oauthLoading === "Google" ? (
@@ -565,36 +997,6 @@ export default function LoginPage() {
                   <GoogleIcon />
                 )}
                 <span className="ml-2">Continue with Google</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full h-10 text-sm"
-                onClick={() =>
-                  handleOAuthLogin(new FacebookAuthProvider(), "Facebook")
-                }
-                disabled={oauthLoading !== null}
-              >
-                {oauthLoading === "Facebook" ? (
-                  <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <FacebookIcon />
-                )}
-                <span className="ml-2">Continue with Facebook</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full h-10 text-sm"
-                onClick={() => handleOAuthLogin("twitter")}
-                disabled={oauthLoading !== null}
-              >
-                {oauthLoading === "twitter" ? (
-                  <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <XIcon />
-                )}
-                <span className="ml-2">Continue with X</span>
               </Button>
             </div>
 
@@ -665,7 +1067,20 @@ export default function LoginPage() {
                   <input
                     id="remember"
                     type="checkbox"
-                    className="h-4 w-4 rounded border-border accent-brand-500"
+                    checked={rememberMe}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setRememberMe(next);
+                      try {
+                        localStorage.setItem("paywaka_remember_me", String(next));
+                        if (!next) {
+                          localStorage.removeItem("paywaka_remembered_email");
+                        }
+                      } catch {
+                        // Storage unavailable
+                      }
+                    }}
+                    className="h-4 w-4 rounded border-border accent-brand-500 cursor-pointer"
                   />
                   <Label
                     htmlFor="remember"
@@ -675,12 +1090,36 @@ export default function LoginPage() {
                   </Label>
                 </div>
                 <Link
-                  to="/auth/forgot-password"
+                  to={
+                    field.email?.trim()
+                      ? `/auth/forgot-password?email=${encodeURIComponent(field.email.trim())}`
+                      : "/auth/forgot-password"
+                  }
+                  state={{ email: field.email?.trim() || "" }}
                   className="text-caption font-semibold text-brand-400 hover:underline"
                 >
                   Forgot password?
                 </Link>
               </div>
+
+              {failedAttempts >= 2 && (
+                <div className="pw-panel border-warning/30 bg-warning/10 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-foreground/90 font-medium">
+                    Trouble signing in?
+                  </span>
+                  <Link
+                    to={
+                      field.email?.trim()
+                        ? `/auth/forgot-password?email=${encodeURIComponent(field.email.trim())}`
+                        : "/auth/forgot-password"
+                    }
+                    state={{ email: field.email?.trim() || "" }}
+                    className="font-bold text-brand-400 hover:underline shrink-0"
+                  >
+                    Reset password &rarr;
+                  </Link>
+                </div>
+              )}
 
               <Button
                 type="submit"

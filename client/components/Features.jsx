@@ -53,14 +53,14 @@ export default function Features() {
         {/* Section Header */}
         <div className="text-center max-w-3xl mx-auto mb-20 flex flex-col items-center">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-400/25 text-xs font-bold tracking-wider text-emerald-400 uppercase mb-4 backdrop-blur-md">
-            <Zap className="w-3 h-3 animate-pulse" /> WHAT WE OFFER
+            <Zap className="w-3 h-3 animate-pulse" /> PRELAUNCH CAPABILITIES
           </div>
           <h2 className="font-display font-extrabold text-3xl sm:text-4xl md:text-5xl tracking-tight text-white mb-4">
-            Everything you need, <br />
-            <span className="text-emerald-400">nothing you don't.</span>
+            Everything built so far, <br />
+            <span className="text-emerald-400">zero paywalls.</span>
           </h2>
           <p className="text-slate-400 text-base sm:text-lg leading-relaxed max-w-xl">
-            We built a streamlined transactional layer with rewarding mechanics to turn boring bills into instant earnings.
+            Streamlined Nigerian bill payments paired with an automatic Cashback Vault and PayWaka Points — open to early testers for free.
           </p>
 
           {/* Animated Gradient Accent Line */}
@@ -72,7 +72,7 @@ export default function Features() {
         {/* Asymmetric Bento Grid */}
         <div className="grid grid-cols-1 md:grid-cols-6 gap-6">
           
-          {/* Card 1: Earn While You Pay (Large, spans 4 cols) */}
+          {/* Card 1: Cashback Vault & Points (Large, spans 4 cols) */}
           <ScrollFadeUp className="md:col-span-4" delay={50}>
             <div
               onMouseMove={handleMouseMove}
@@ -85,10 +85,10 @@ export default function Features() {
                     <Award className="w-6 h-6" />
                   </div>
                   <h3 className="font-display font-extrabold text-2xl text-white mb-3">
-                    Earn While You Pay
+                    Cashback Vault &amp; Points
                   </h3>
                   <p className="text-slate-300 text-sm md:text-base leading-relaxed max-w-md">
-                    Every bill payment earns you active points. Watch your points stack up in real-time, then cash them out or use them for future discounts.
+                    Eligible airtime, data, cable TV, and electricity purchases credit your Cashback Vault automatically. Apply cashback at checkout or move ₦1,000+ to your main wallet anytime.
                   </p>
                 </div>
 
@@ -113,22 +113,22 @@ export default function Features() {
                 <div className="absolute right-0 top-0 bottom-0 w-2/3 bg-gradient-to-l from-emerald-500/10 to-transparent pointer-events-none" />
                 
                 <div className="flex flex-col">
-                  <span className="text-xs font-bold tracking-wider text-slate-400 uppercase mb-1">YOUR WAKA POINTS</span>
-                  <span className="font-sans tabular-nums text-3xl font-extrabold text-emerald-400 tracking-tight transition-all">
+                  <span className="text-xs font-bold tracking-wider text-slate-400 uppercase mb-1">CASHBACK &amp; POINTS LOOP</span>
+                  <span className="font-sans tabular-nums text-2xl sm:text-3xl font-extrabold text-emerald-400 tracking-tight transition-all">
                     {points.toLocaleString()} <span className="text-xs text-slate-400">pts</span>
                   </span>
                 </div>
                 
                 <div className="flex items-center gap-2">
-                  <div className="px-3 py-1.5 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-xs font-bold text-emerald-300 animate-pulse">
-                    +10 PTS EARNED
+                  <div className="px-3 py-1.5 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-xs font-bold text-emerald-300 whitespace-nowrap">
+                    +₦ Cashback &amp; Points
                   </div>
                 </div>
               </div>
             </div>
           </ScrollFadeUp>
 
-          {/* Card 2: Instant Bill Payments */}
+          {/* Card 2: Airtime, Data & Bills */}
           <ScrollFadeUp className="md:col-span-2" delay={150}>
             <div
               onMouseMove={handleMouseMove}
@@ -144,22 +144,22 @@ export default function Features() {
                   </div>
                 </div>
                 <h3 className="font-display font-extrabold text-2xl text-white mb-3">
-                  Instant Bills
+                  Airtime, Data &amp; Bills
                 </h3>
                 <p className="text-slate-400 text-sm leading-relaxed">
-                  Fast, zero-fee utility payments, internet, DSTV, and airtime top-ups in just one click. No convenience fee, ever.
+                  ₦0 convenience fee on MTN, Airtel, Glo &amp; 9mobile airtime/data and Cable TV (DStv, GOtv, StarTimes), plus transparent low fees with instant cashback on electricity.
                 </p>
               </div>
 
               <div className="mt-8 flex gap-2 overflow-hidden justify-center py-2.5 pw-panel">
-                <span className="text-[10px] font-mono text-emerald-300 tracking-tight animate-pulse px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-400/20">
-                  ⚡ ZERO_FEE_PIPELINE
+                <span className="text-[10px] font-mono text-emerald-300 tracking-tight px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-400/20">
+                  ⚡ INSTANT DELIVERY
                 </span>
               </div>
             </div>
           </ScrollFadeUp>
 
-          {/* Card 3: Secure Transactions */}
+          {/* Card 3: Wallet & Security */}
           <ScrollFadeUp className="md:col-span-2" delay={100}>
             <div
               onMouseMove={handleMouseMove}
@@ -172,21 +172,21 @@ export default function Features() {
                   <Shield className="w-5 h-5 relative z-10" />
                 </div>
                 <h3 className="font-display font-extrabold text-2xl text-white mb-3">
-                  Secured
+                  Wallet &amp; Security
                 </h3>
                 <p className="text-slate-400 text-sm leading-relaxed">
-                  Bank-grade encryptions, 2FA, and CBN-compliant licensing protect your money on every transaction, leaving nothing to chance.
+                  Dedicated Wema Bank virtual account funding, ₦0-fee PayWaka P2P transfers, NIP bank withdrawals, verifiable Dark/Print receipts with QR codes, PIN protection, and optional 2FA.
                 </p>
               </div>
 
               <div className="mt-8 py-2.5 px-3 pw-panel flex items-center justify-center gap-2">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                <span className="font-mono text-[9px] text-slate-300 tracking-widest uppercase">PCI-DSS COMPLIANT</span>
+                <span className="font-mono text-[9px] text-slate-300 tracking-widest uppercase">PIN + 2FA PROTECTED</span>
               </div>
             </div>
           </ScrollFadeUp>
 
-          {/* Card 4: Gift Card Rewards */}
+          {/* Card 4: Meal Vouchers & Rewards */}
           <ScrollFadeUp className="md:col-span-2" delay={200}>
             <div
               onMouseMove={handleMouseMove}
@@ -198,26 +198,26 @@ export default function Features() {
                   <Gift className="w-5 h-5" />
                 </div>
                 <h4 className="font-display font-extrabold text-2xl text-white mb-3">
-                  Gift Rewards
+                  Meal Vouchers &amp; Rewards
                 </h4>
                 <p className="text-slate-400 text-sm leading-relaxed">
-                  Redeem points for premium global gift cards (Amazon, Netflix, Spotify) or fuel vouchers at local filling stations.
+                  Turn PayWaka Points into instant meal discount vouchers at participating partner restaurants, alongside an expanding digital rewards catalog.
                 </p>
               </div>
 
-              {/* Shimmering virtual gift card mockup */}
+              {/* Shimmering virtual voucher mockup */}
               <div className="mt-8 relative h-20 bg-gradient-to-r from-amber-500/12 to-emerald-500/12 rounded-xl border border-amber-400/25 overflow-hidden flex flex-col justify-between p-3 backdrop-blur-md">
                 <div className="absolute inset-y-0 w-8 bg-white/10 skew-x-12 animate-shimmer" />
                 <div className="flex justify-between items-start">
-                  <span className="text-[9px] font-mono font-bold tracking-widest text-amber-400 uppercase">WAKA CARD</span>
-                  <span className="text-[10px] font-bold text-amber-400 tabular-nums">₦10,000</span>
+                  <span className="text-[9px] font-mono font-bold tracking-widest text-amber-400 uppercase">MEAL VOUCHER</span>
+                  <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider">POINTS REWARD</span>
                 </div>
-                <div className="font-mono text-[8px] text-amber-300/75 text-left">•••• •••• •••• 9924</div>
+                <div className="font-mono text-[9px] text-amber-300/80 text-left">REDEEM AT PARTNER KITCHENS</div>
               </div>
             </div>
           </ScrollFadeUp>
 
-          {/* Card 5: Refer & Earn */}
+          {/* Card 5: Refer & Daily Check-In */}
           <ScrollFadeUp className="md:col-span-2" delay={250}>
             <div
               onMouseMove={handleMouseMove}
@@ -229,10 +229,10 @@ export default function Features() {
                   <Share2 className="w-5 h-5 animate-pulse" />
                 </div>
                 <h3 className="font-display font-extrabold text-2xl text-white mb-3">
-                  Refer & Earn
+                  Refer &amp; Daily Check-In
                 </h3>
                 <p className="text-slate-400 text-sm leading-relaxed">
-                  Share the love. Get ₦500 bonus cashback when your referee makes their first bill payment. Passive income, unlocked.
+                  Invite friends with your personal referral link to earn 20 PayWaka Points per signup, and build daily check-in streaks as our prelaunch community grows.
                 </p>
               </div>
 

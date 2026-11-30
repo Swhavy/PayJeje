@@ -119,7 +119,7 @@ export default function FormattedAmountInput({
       )}
 
       <div className="relative flex items-center">
-        <span className="absolute left-3.5 z-10 text-sm font-mono font-bold text-muted-foreground pointer-events-none select-none">
+        <span className="absolute left-3.5 z-10 text-[13px] sm:text-sm pw-num font-semibold text-muted-foreground pointer-events-none select-none">
           ₦
         </span>
         <input
@@ -135,7 +135,7 @@ export default function FormattedAmountInput({
           onChange={handleChange}
           onFocus={() => setIsFocused(true)}
           onBlur={() => setIsFocused(false)}
-          className={`pw-input h-11 pl-8 pr-3.5 text-sm font-mono tabular-nums font-bold ${className}`}
+          className={`pw-input h-11 pl-8 pr-3.5 text-[13px] sm:text-sm pw-num font-semibold placeholder:font-sans placeholder:font-normal ${className}`}
         />
       </div>
     </div>

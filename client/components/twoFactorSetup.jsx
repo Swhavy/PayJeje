@@ -1,10 +1,23 @@
 import { useState, useRef } from "react";
 import { QRCodeCanvas } from "qrcode.react";
 import { useTOTP } from "./hooks/useTOTP";
-import { X, Loader2, CheckCircle, AlertCircle, ShieldCheck } from "lucide-react";
+import {
+  X,
+  Loader2,
+  CheckCircle,
+  AlertCircle,
+  ShieldCheck,
+  Copy,
+  Check,
+  Lock,
+  MailCheck,
+} from "lucide-react";
 import ModalPortal from "@/components/ui/ModalPortal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { copyToClipboard } from "@/lib/clipboard";
+import { toast } from "sonner";
+import { auth } from "@/firebaseConfig";
 
 export default function TwoFactorSetupModal({
   isOpen,
@@ -18,20 +31,35 @@ export default function TwoFactorSetupModal({
 }) {
   const [otpInput, setOtpInput] = useState("");
   const [showManualKey, setShowManualKey] = useState(false);
+  const [keyCopied, setKeyCopied] = useState(false);
+  const [codesCopied, setCodesCopied] = useState(false);
+  const [reauthPassword, setReauthPassword] = useState("");
   const inputRef = useRef(null);
 
   const {
     phase,
     qrUri,
     manualKey,
+    recoveryCodes,
     error,
     isEnrolled,
+    needsEmailVerification,
     startEnrollment,
     verifyAndEnroll,
     unenroll,
+    reauthenticateAndRetry,
+    resendVerificationEmail,
     reset,
     clearError,
   } = useTOTP(user);
+
+  const activeAuthUser = auth.currentUser || user;
+  const usesPasswordProvider = activeAuthUser?.providerData?.some(
+    (p) => p.providerId === "password",
+  );
+  const usesGoogleOnly =
+    !usesPasswordProvider &&
+    activeAuthUser?.providerData?.some((p) => p.providerId === "google.com");
 
   const handleVerify = async () => {
     if (otpInput.length !== 6) return;
@@ -49,6 +77,26 @@ export default function TwoFactorSetupModal({
     success ? onUnenrolled?.() : onError?.();
   };
 
+  const handleCopyManualKey = async () => {
+    if (!manualKey) return;
+    const { ok } = await copyToClipboard(manualKey);
+    if (ok) {
+      setKeyCopied(true);
+      toast.success("Setup key copied to clipboard");
+      setTimeout(() => setKeyCopied(false), 1800);
+    } else {
+      toast.error("Unable to copy setup key");
+    }
+  };
+
+  const handleReauthSubmit = async (e) => {
+    e?.preventDefault?.();
+    const ok = await reauthenticateAndRetry({ password: reauthPassword });
+    if (ok) {
+      setReauthPassword("");
+    }
+  };
+
   const handleOtpChange = (e) => {
     const val = e.target.value.replace(/\D/g, "").slice(0, 6);
     setOtpInput(val);
@@ -60,6 +108,8 @@ export default function TwoFactorSetupModal({
     if (didNotComplete) {
       onCancelled?.();
     }
+    setReauthPassword("");
+    setOtpInput("");
     reset();
     onClose();
   };
@@ -81,7 +131,64 @@ export default function TwoFactorSetupModal({
           <X className="w-5 h-5" />
         </button>
 
-        {isEnrolled && phase !== "idle" ? (
+        {phase === "enrolled" ? (
+          <div className="text-center space-y-4">
+            <div className="pw-tile mx-auto w-14 h-14 rounded-pill">
+              <CheckCircle className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-section-title text-foreground">2FA Enabled</h3>
+              <p className="text-sm text-muted-foreground">
+                Your account is protected. You&apos;ll need your authenticator code when signing in.
+              </p>
+            </div>
+            {Array.isArray(recoveryCodes) && recoveryCodes.length > 0 && (
+              <div className="pw-panel p-3.5 text-left space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="pw-label">ONE-TIME RECOVERY CODES</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const { ok } = await copyToClipboard(recoveryCodes.join("\n"));
+                      if (ok) {
+                        setCodesCopied(true);
+                        toast.success("Recovery codes copied!");
+                        setTimeout(() => setCodesCopied(false), 2000);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-brand-400 hover:underline px-2 py-1"
+                  >
+                    {codesCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{codesCopied ? "Copied" : "Copy all"}</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Save these backup codes securely. Each code works once if you lose access to your authenticator app.
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {recoveryCodes.map((code) => (
+                    <code
+                      key={code}
+                      className="pw-num text-xs text-center py-1.5 px-2 rounded-lg bg-background/70 border border-border text-foreground font-semibold"
+                    >
+                      {code}
+                    </code>
+                  ))}
+                </div>
+              </div>
+            )}
+            <Button
+              type="button"
+              className="w-full"
+              onClick={() => {
+                reset();
+                onClose();
+              }}
+            >
+              Done
+            </Button>
+          </div>
+        ) : isEnrolled && phase === "idle" ? (
           <div className="text-center space-y-4">
             <div className="pw-tile mx-auto w-12 h-12 rounded-pill">
               <CheckCircle className="w-6 h-6" />
@@ -130,6 +237,52 @@ export default function TwoFactorSetupModal({
             <Loader2 className="w-8 h-8 text-brand-400 animate-spin" />
             <p className="text-sm text-muted-foreground">Setting up your 2FA...</p>
           </div>
+        ) : phase === "reauth" ? (
+          <form onSubmit={handleReauthSubmit} className="space-y-4">
+            <div className="text-center space-y-1.5">
+              <div className="pw-tile-gold mx-auto w-12 h-12 rounded-pill">
+                <Lock className="w-5 h-5" />
+              </div>
+              <h3 className="text-section-title text-foreground pt-1">
+                Confirm Your Identity
+              </h3>
+              <p className="text-sm text-muted-foreground">
+                {error ||
+                  "For your security, please re-authenticate before configuring 2FA."}
+              </p>
+            </div>
+
+            {!usesGoogleOnly ? (
+              <div className="space-y-1.5">
+                <Input
+                  type="password"
+                  value={reauthPassword}
+                  onChange={(e) => setReauthPassword(e.target.value)}
+                  placeholder="Enter your current password"
+                  autoFocus
+                  required
+                />
+              </div>
+            ) : null}
+
+            <div className="flex gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleClose}
+                className="flex-1"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={!usesGoogleOnly && !reauthPassword}
+                className="flex-1"
+              >
+                {usesGoogleOnly ? "Verify with Google" : "Continue"}
+              </Button>
+            </div>
+          </form>
         ) : phase === "ready" || phase === "verifying" ? (
           <div className="space-y-4">
             <h3 className="text-section-title text-foreground text-center pr-6">
@@ -158,8 +311,27 @@ export default function TwoFactorSetupModal({
             </Button>
 
             {showManualKey && (
-              <div className="pw-panel p-3.5 space-y-1">
-                <span className="pw-label block">MANUAL ENTRY KEY</span>
+              <div className="pw-panel p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="pw-label block">MANUAL ENTRY KEY</span>
+                  <button
+                    type="button"
+                    onClick={handleCopyManualKey}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-brand-400 hover:underline min-h-8 px-2"
+                  >
+                    {keyCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy key</span>
+                      </>
+                    )}
+                  </button>
+                </div>
                 <code className="text-brand-400 pw-num text-sm break-all block">
                   {manualKey}
                 </code>
@@ -216,29 +388,6 @@ export default function TwoFactorSetupModal({
               </Button>
             </div>
           </div>
-        ) : phase === "enrolled" ? (
-          <div className="text-center space-y-4">
-            <div className="pw-tile mx-auto w-14 h-14 rounded-pill">
-              <CheckCircle className="w-7 h-7" />
-            </div>
-            <div className="space-y-1.5">
-              <h3 className="text-section-title text-foreground">2FA Enabled</h3>
-              <p className="text-sm text-muted-foreground">
-                Your account is protected. You&apos;ll need your authenticator code when signing in.
-              </p>
-            </div>
-            <Button
-              type="button"
-              className="w-full"
-              onClick={() => {
-                reset();
-                onEnrolled?.();
-                handleClose();
-              }}
-            >
-              Done
-            </Button>
-          </div>
         ) : phase === "error" ? (
           <div className="text-center space-y-4">
             <div className="mx-auto w-14 h-14 bg-destructive/10 border border-destructive/25 rounded-pill flex items-center justify-center text-destructive">
@@ -248,6 +397,17 @@ export default function TwoFactorSetupModal({
               <h3 className="text-section-title text-foreground">Setup Failed</h3>
               <p className="text-sm text-muted-foreground">{error}</p>
             </div>
+            {needsEmailVerification && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={resendVerificationEmail}
+                className="w-full"
+              >
+                <MailCheck className="w-4 h-4" />
+                <span>Resend Verification Email</span>
+              </Button>
+            )}
             <div className="flex gap-3">
               <Button type="button" variant="outline" onClick={handleClose} className="flex-1">
                 Close

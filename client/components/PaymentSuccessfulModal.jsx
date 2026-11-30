@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useSelector } from "react-redux";
+import { collection, getDocs, limit, query, where } from "firebase/firestore";
+import { db } from "@/firebaseConfig";
 import ModalPortal from "@/components/ui/ModalPortal";
 import TransactionsModal from "@/components/TransactionsModal";
+import PadiFeedbackBar from "@/components/padi/PadiFeedbackBar";
+import { canShowAutoFeedbackPrompt } from "@/lib/padiConfig";
 import { Button } from "@/components/ui/button";
 import { Share2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -24,7 +29,9 @@ export default function PaymentSuccessfulModal({
   data = {},
 }) {
   const navigate = useNavigate();
+  const reduxUser = useSelector((state) => state.user?.user || {});
   const [isShareReceiptOpen, setIsShareReceiptOpen] = useState(false);
+  const [hasOpenDispute, setHasOpenDispute] = useState(false);
 
   const {
     category = "Transaction",
@@ -46,6 +53,19 @@ export default function PaymentSuccessfulModal({
   useEffect(() => {
     if (!isOpen) return;
     setIsShareReceiptOpen(false);
+    setHasOpenDispute(false);
+    if (reduxUser?.uid) {
+      getDocs(
+        query(
+          collection(db, "disputes"),
+          where("uid", "==", reduxUser.uid),
+          where("status", "in", ["open", "awaiting_provider", "escalated"]),
+          limit(1),
+        ),
+      )
+        .then((snap) => setHasOpenDispute(!snap.empty))
+        .catch(() => setHasOpenDispute(false));
+    }
     try {
       const reduced =
         typeof window !== "undefined" &&
@@ -211,6 +231,19 @@ export default function PaymentSuccessfulModal({
               copyLabel="Reference"
             />
           </ReceiptRows>
+
+          {canShowAutoFeedbackPrompt({
+            lastFeedbackPromptAt: reduxUser?.lastFeedbackPromptAt,
+            hasOpenDispute,
+          }) && (
+            <PadiFeedbackBar
+              mode="post_txn"
+              txnId={tx_ref}
+              serviceCategory={category}
+              transactionForSheet={normalizedTxForReceipt}
+              className="mt-4"
+            />
+          )}
         </div>
 
         {/* Actions */}

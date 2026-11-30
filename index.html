@@ -6,26 +6,42 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta
-      name="theme-color"
-      content="#F8FAFC"
-      media="(prefers-color-scheme: light)"
-    />
-    <meta
-      name="theme-color"
-      content="#050A08"
-      media="(prefers-color-scheme: dark)"
-    />
+    <meta id="pw-theme-color" name="theme-color" content="#040806" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta
       name="apple-mobile-web-app-status-bar-style"
       content="black-translucent"
     />
     <meta name="apple-mobile-web-app-title" content="PayWaka" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <title>PayWaka - Your All-in-One Fintech Platform</title>
     <link rel="icon" href="/logo.png" type="image/png" />
     <link rel="apple-touch-icon" href="/logo.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("paywaka-theme");
+          var theme =
+            stored === "light" || stored === "dark"
+              ? stored
+              : window.matchMedia &&
+                  window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "dark";
+          var root = document.documentElement;
+          root.classList.remove("light", "dark");
+          root.classList.add(theme);
+          var bg = theme === "dark" ? "#040806" : "#F2F6F4";
+          root.style.backgroundColor = bg;
+          var meta = document.getElementById("pw-theme-color");
+          if (meta) meta.setAttribute("content", bg);
+        } catch (_) {
+          document.documentElement.classList.add("dark");
+          document.documentElement.style.backgroundColor = "#040806";
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -36,11 +52,66 @@
       type="module"
       src="https://unpkg.com/@splinetool/viewer@1.9.82/build/spline-viewer.js"
     ></script>
+    <style>
+      #pw-boot-splash {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 24px;
+        font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+      }
+      .pw-boot-emblem {
+        width: 72px;
+        height: 72px;
+        border-radius: 20px;
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(52, 211, 153, 0.3);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 18px 40px -12px rgba(4, 120, 87, 0.45);
+        animation: pwBootPulse 1.4s ease-in-out infinite;
+      }
+      .pw-boot-emblem img {
+        width: 44px;
+        height: 44px;
+        object-fit: contain;
+      }
+      .pw-boot-label {
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        color: #10b981;
+      }
+      @keyframes pwBootPulse {
+        0%, 100% { transform: scale(0.96); opacity: 0.88; }
+        50% { transform: scale(1.03); opacity: 1; }
+      }
+    </style>
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="pw-boot-splash" aria-label="Loading PayWaka">
+        <div class="pw-boot-emblem">
+          <img src="/logo.png" alt="PayWaka" />
+        </div>
+        <div class="pw-boot-label">Loading PayWaka...</div>
+      </div>
+    </div>
 
     <script type="module" src="/client/App.jsx"></script>
+    <script>
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function () {
+          navigator.serviceWorker
+            .register("/sw.js", { scope: "/" })
+            .catch(function () {});
+        });
+      }
+    </script>
   </body>
 </html>

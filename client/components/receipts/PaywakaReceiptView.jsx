@@ -19,12 +19,11 @@ import {
   Lock,
   Sparkles,
   Receipt as ReceiptIcon,
-  MessageCircle,
-  Send,
-  Mail,
-  ExternalLink,
   X,
+  AlertCircle,
 } from "lucide-react";
+import PadiReportSheet from "@/components/padi/PadiReportSheet";
+import { ASSISTANT_NAME } from "@/lib/padiConfig";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -46,8 +45,10 @@ import {
   formatNairaAmount,
   computeReceiptChecksum,
   exportReceiptAsFile,
-  generateReceiptShareAssets,
+  generatePreparedReceiptBundle,
   triggerReceiptDownload,
+  canShareReceiptFile,
+  shareReceiptFileNatively,
 } from "@/lib/receiptUtils";
 
 /**
@@ -1088,22 +1089,33 @@ function ExportReceiptSettingsModal({
 }
 
 /**
- * Interactive Multi-Platform Share Modal (Portaled to document.body above all stacking contexts).
- * Pre-renders a crisp preview and lets users share PNG Images or PDF Documents to
- * WhatsApp, Telegram, X, Email, Clipboard, or the device's Native Share Sheet.
+ * Pre-Rendered File-Only Share Modal:
+ * Sends strictly `{ files: [File] }` (PNG or PDF) prepared & stored before clicking Share —
+ * never transmits accompanying text, links, or titles.
  */
 function ShareReceiptModal({
   isOpen,
   onClose,
   transaction,
-  theme,
-  exportCardRef,
+  preparedReceipt,
+  onRetryPrepare,
   initialFormat = "png",
 }) {
   const [shareFormat, setShareFormat] = useState(initialFormat);
-  const [loading, setLoading] = useState(false);
-  const [assets, setAssets] = useState(null);
+  const [isSharing, setIsSharing] = useState(false);
   const [copiedImage, setCopiedImage] = useState(false);
+  const [showFileFallback, setShowFileFallback] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setShareFormat(initialFormat);
+      setShowFileFallback(false);
+    }
+  }, [isOpen, initialFormat]);
+
+  useEffect(() => {
+    setShowFileFallback(false);
+  }, [shareFormat]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1114,142 +1126,113 @@ function ShareReceiptModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, onClose]);
 
-  useEffect(() => {
-    if (!isOpen || !transaction) return;
-    let cancelled = false;
-    setLoading(true);
-    generateReceiptShareAssets({
-      element: exportCardRef?.current,
-      tx: transaction,
-      format: shareFormat,
-      theme,
-    })
-      .then((res) => {
-        if (!cancelled) setAssets(res);
-      })
-      .catch((err) => {
-        console.error("Failed to prepare share assets:", err);
-        if (!cancelled) toast.error("Could not prepare receipt for sharing.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, transaction, shareFormat, theme, exportCardRef]);
-
   if (!isOpen || typeof document === "undefined") return null;
 
-  const canNativeFileShare =
-    typeof navigator !== "undefined" &&
-    !!navigator.share &&
-    !!navigator.canShare &&
-    !!assets?.file &&
-    navigator.canShare({ files: [assets.file] });
+  const isPreparing = preparedReceipt?.status === "preparing";
+  const hasError = preparedReceipt?.status === "error";
+  const bundle = preparedReceipt?.bundle || null;
+  const activeAsset = bundle ? (shareFormat === "pdf" ? bundle.pdf : bundle.png) : null;
+  const isReady = Boolean(preparedReceipt?.status === "ready" && activeAsset?.file && activeAsset.file.size > 0);
 
-  const handleCopyImageOrSummary = async () => {
-    if (!assets) return;
-    try {
-      if (
-        shareFormat === "png" &&
-        assets.pngBlob &&
-        typeof ClipboardItem !== "undefined" &&
-        navigator.clipboard?.write
-      ) {
-        await navigator.clipboard.write([
-          new ClipboardItem({ "image/png": assets.pngBlob }),
-        ]);
-        setCopiedImage(true);
-        toast.success("Receipt image copied! Paste (Ctrl+V) into any chat.");
-        setTimeout(() => setCopiedImage(false), 2000);
-        return;
-      }
-      await navigator.clipboard?.writeText(assets.summary);
-      toast.success("Receipt verification summary copied to clipboard!");
-    } catch {
-      await navigator.clipboard?.writeText(assets.summary).catch(() => {});
-      toast.info("Receipt details copied to clipboard.");
+  const isSecureContext =
+    typeof window === "undefined" ? true : Boolean(window.isSecureContext);
+  const canNativeFileShare =
+    Boolean(activeAsset?.file) && canShareReceiptFile(activeAsset.file);
+
+  const copyReceiptImageSilently = async () => {
+    if (
+      !activeAsset?.pngBlob ||
+      typeof ClipboardItem === "undefined" ||
+      !navigator.clipboard?.write
+    ) {
+      return false;
     }
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": activeAsset.pngBlob }),
+      ]);
+      setCopiedImage(true);
+      setTimeout(() => setCopiedImage(false), 2000);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleSaveFile = (targetFormat = shareFormat) => {
+    const asset = bundle ? (targetFormat === "pdf" ? bundle.pdf : bundle.png) : null;
+    if (!asset?.blob) return;
+    triggerReceiptDownload(asset.blob, asset.filename);
+    toast.success(`Saved ${asset.filename} — attach it directly in your chosen app.`);
+  };
+
+  const handleCopyImageOrSave = async () => {
+    if (!activeAsset) return;
+    if (shareFormat === "pdf") {
+      handleSaveFile("pdf");
+      return;
+    }
+    const copied = await copyReceiptImageSilently();
+    if (copied) {
+      toast.success("Receipt image copied — paste into any messaging app!");
+      return;
+    }
+    handleSaveFile("png");
   };
 
   const handleNativeShare = async () => {
-    if (!assets) return;
+    if (!isReady || !activeAsset?.file || isSharing) return;
+
+    if (!canNativeFileShare) {
+      setShowFileFallback(true);
+      if (shareFormat === "png") {
+        const copied = await copyReceiptImageSilently();
+        if (copied) {
+          toast.info("Direct file share unavailable in this browser — receipt PNG copied & ready to save below.");
+          return;
+        }
+      }
+      toast.info(
+        !isSecureContext
+          ? "File sharing requires HTTPS or localhost — save the receipt file below."
+          : "This browser doesn't support native file attachments — save the receipt file below to attach directly.",
+      );
+      return;
+    }
+
+    // Invoke navigator.share({ files: [file] }) synchronously on the exact click tick
+    const sharePromise = shareReceiptFileNatively(activeAsset.file);
+    setIsSharing(true);
     try {
-      if (canNativeFileShare) {
-        await navigator.share({
-          title: `PayWaka Receipt - ${assets.title}`,
-          text: assets.summary,
-          files: [assets.file],
-        });
-        toast.success("Receipt shared!");
+      const res = await sharePromise;
+      if (res.confirmedByOs) {
+        toast.success(`Receipt ${shareFormat.toUpperCase()} shared!`);
         onClose();
         return;
       }
-      if (navigator.share) {
-        await navigator.share({
-          title: `PayWaka Receipt - ${assets.title}`,
-          text: assets.summary,
-          url: assets.verifyUrl,
-        });
-        toast.success("Receipt shared!");
-        onClose();
+      if (res.handedOffToOs || res.cancelled) {
         return;
       }
-      triggerReceiptDownload(assets.blob, assets.filename);
-      await navigator.clipboard?.writeText(assets.summary).catch(() => {});
-      toast.success(`Saved ${assets.filename} so you can attach it anywhere!`);
+      if (res.silentFailure || res.unsupported) {
+        setShowFileFallback(true);
+        if (shareFormat === "png") {
+          await copyReceiptImageSilently();
+        }
+        toast.info(
+          `Your OS suppressed direct file sharing — save the ${shareFormat.toUpperCase()} file below to send it directly.`,
+        );
+      }
     } catch (err) {
-      if (err?.name !== "AbortError") {
-        toast.error("Unable to invoke system share dialog.");
+      if (err?.name === "AbortError") return;
+      if (err?.name === "InvalidStateError") {
+        toast.info("A share dialog is already open. Complete or close it first.");
+        return;
       }
+      setShowFileFallback(true);
+      toast.info("Unable to open OS file picker — save the receipt file below to attach directly.");
+    } finally {
+      setIsSharing(false);
     }
-  };
-
-  const handlePlatformShare = async (platform) => {
-    if (!assets) return;
-    // Try native file share directly only on touch/mobile OS where navigator.canShare works cleanly;
-    // on desktop web open the social channel URL while placing PNG in clipboard / saving PDF locally.
-    let preparedNote = "";
-    if (
-      shareFormat === "png" &&
-      assets.pngBlob &&
-      typeof ClipboardItem !== "undefined" &&
-      navigator.clipboard?.write
-    ) {
-      try {
-        await navigator.clipboard.write([
-          new ClipboardItem({ "image/png": assets.pngBlob }),
-        ]);
-        preparedNote = "Receipt image copied — paste (Ctrl+V) to attach!";
-      } catch {
-        triggerReceiptDownload(assets.blob, assets.filename);
-        preparedNote = `Saved ${assets.filename} — attach it in ${platform}!`;
-      }
-    } else {
-      triggerReceiptDownload(assets.blob, assets.filename);
-      preparedNote = `Saved ${assets.filename} — attach it in ${platform}!`;
-    }
-
-    const encodedSummary = encodeURIComponent(assets.summary);
-    const encodedUrl = encodeURIComponent(assets.verifyUrl);
-    const encodedSubject = encodeURIComponent(`PayWaka Receipt — ${assets.title}`);
-
-    let targetUrl = "";
-    if (platform === "WhatsApp") {
-      targetUrl = `https://wa.me/?text=${encodedSummary}`;
-    } else if (platform === "Telegram") {
-      targetUrl = `https://t.me/share/url?url=${encodedUrl}&text=${encodedSummary}`;
-    } else if (platform === "X") {
-      targetUrl = `https://twitter.com/intent/tweet?text=${encodedSummary}`;
-    } else if (platform === "Email") {
-      targetUrl = `mailto:?subject=${encodedSubject}&body=${encodedSummary}`;
-    }
-
-    if (targetUrl) {
-      window.open(targetUrl, "_blank", "noopener,noreferrer");
-    }
-    toast.success(preparedNote);
   };
 
   return createPortal(
@@ -1257,7 +1240,7 @@ function ShareReceiptModal({
       id="paywaka-share-receipt-portal"
       role="dialog"
       aria-modal="true"
-      aria-label="Share PayWaka Receipt"
+      aria-label="Share PayWaka Receipt File"
       style={{ pointerEvents: "auto" }}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
@@ -1277,9 +1260,9 @@ function ShareReceiptModal({
               <Share2 className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white">Share Receipt</h3>
+              <h3 className="text-base font-bold text-white">Share Receipt File</h3>
               <p className="text-[11px] text-slate-400">
-                Send crisp {shareFormat.toUpperCase()} to social apps or system sheet
+                Sends pre-rendered {shareFormat.toUpperCase()} file only (no accompanying text)
               </p>
             </div>
           </div>
@@ -1321,103 +1304,121 @@ function ShareReceiptModal({
           </button>
         </div>
 
-        {/* Rendered Receipt Thumbnail Preview */}
+        {/* Pre-Rendered Receipt Thumbnail Preview & Stored File Status */}
         <div className="rounded-2xl bg-[#0D1814] border border-white/10 p-3 flex items-center gap-3">
           <div className="w-16 h-20 rounded-xl bg-black/40 border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
-            {loading || !assets?.previewDataUrl ? (
+            {isPreparing || !activeAsset?.previewDataUrl ? (
               <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
             ) : (
               <img
-                src={assets.previewDataUrl}
-                alt="Receipt Preview"
+                src={activeAsset.previewDataUrl}
+                alt="Pre-rendered Receipt Preview"
                 className="w-full h-full object-contain"
               />
             )}
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <span className="text-xs font-bold text-white block truncate">
-              {assets?.title || getTransactionDisplayTitle(transaction)}
+              {activeAsset?.title || getTransactionDisplayTitle(transaction)}
             </span>
             <span className="text-xs font-mono text-emerald-400 font-bold block">
-              {assets?.amountText || `₦${formatNairaAmount(transaction?.amount)}`}
+              {activeAsset?.amountText || `₦${formatNairaAmount(transaction?.amount)}`}
             </span>
             <span className="text-[10px] font-mono text-slate-400 block truncate">
-              {assets?.filename || "Preparing high-res receipt..."}
+              {isReady
+                ? `${activeAsset.filename} • Ready (${Math.max(1, Math.round(activeAsset.file.size / 1024))} KB)`
+                : hasError
+                  ? "Render failed — click Retry below"
+                  : "Rendering & storing receipt file..."}
             </span>
           </div>
         </div>
 
-        {/* Social Platform Channels */}
-        <div className="space-y-2">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-            Send Directly To
-          </span>
-          <div className="grid grid-cols-2 gap-2">
+        {hasError && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <span>Unable to render receipt files.</span>
             <button
               type="button"
-              disabled={loading || !assets}
-              onClick={() => handlePlatformShare("WhatsApp")}
-              className="flex items-center gap-2.5 px-3 py-2.5 rounded-2xl bg-[#0D1814] hover:bg-emerald-500/15 border border-emerald-500/25 text-xs font-bold text-white disabled:opacity-50 transition-all"
+              onClick={onRetryPrepare}
+              className="font-bold underline hover:text-white shrink-0"
             >
-              <MessageCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>WhatsApp</span>
-            </button>
-            <button
-              type="button"
-              disabled={loading || !assets}
-              onClick={() => handlePlatformShare("Telegram")}
-              className="flex items-center gap-2.5 px-3 py-2.5 rounded-2xl bg-[#0D1814] hover:bg-sky-500/15 border border-sky-500/25 text-xs font-bold text-white disabled:opacity-50 transition-all"
-            >
-              <Send className="w-4 h-4 text-sky-400 shrink-0" />
-              <span>Telegram</span>
-            </button>
-            <button
-              type="button"
-              disabled={loading || !assets}
-              onClick={() => handlePlatformShare("X")}
-              className="flex items-center gap-2.5 px-3 py-2.5 rounded-2xl bg-[#0D1814] hover:bg-white/10 border border-white/15 text-xs font-bold text-white disabled:opacity-50 transition-all"
-            >
-              <ExternalLink className="w-4 h-4 text-slate-200 shrink-0" />
-              <span>X (Twitter)</span>
-            </button>
-            <button
-              type="button"
-              disabled={loading || !assets}
-              onClick={() => handlePlatformShare("Email")}
-              className="flex items-center gap-2.5 px-3 py-2.5 rounded-2xl bg-[#0D1814] hover:bg-amber-500/15 border border-amber-500/25 text-xs font-bold text-white disabled:opacity-50 transition-all"
-            >
-              <Mail className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>Email</span>
+              Retry Render
             </button>
           </div>
-        </div>
+        )}
 
-        {/* Copy / Native Sheet Actions */}
+        {/* File-Only Native Share Controls */}
         <div className="flex gap-2.5 pt-1">
           <Button
             type="button"
             variant="outline"
-            disabled={loading || !assets}
-            onClick={handleCopyImageOrSummary}
-            className="flex-1 h-10 bg-white/5 hover:bg-white/10 border-white/15 text-white text-xs font-bold rounded-xl"
+            disabled={!isReady}
+            onClick={handleCopyImageOrSave}
+            className="flex-1 h-11 bg-white/5 hover:bg-white/10 border-white/15 text-white text-xs font-bold rounded-xl"
           >
-            {copiedImage ? (
-              <Check className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
+            {shareFormat === "pdf" ? (
+              <>
+                <Download className="w-3.5 h-3.5 mr-1.5" />
+                Save PDF File
+              </>
+            ) : copiedImage ? (
+              <>
+                <Check className="w-3.5 h-3.5 mr-1.5 text-emerald-400" />
+                PNG Copied
+              </>
             ) : (
-              <Copy className="w-3.5 h-3.5 mr-1.5" />
+              <>
+                <Copy className="w-3.5 h-3.5 mr-1.5" />
+                Copy PNG Image
+              </>
             )}
-            {shareFormat === "png" ? "Copy Image" : "Copy Details"}
           </Button>
           <Button
             type="button"
-            disabled={loading || !assets}
+            disabled={!isReady || isSharing}
             onClick={handleNativeShare}
-            className="flex-1 h-10 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-extrabold rounded-xl"
+            className="flex-1 h-11 bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-extrabold rounded-xl"
           >
-            <Share2 className="w-3.5 h-3.5 mr-1.5" />
-            {canNativeFileShare ? "Share File" : "More Apps"}
+            {isSharing ? (
+              <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+            ) : (
+              <Share2 className="w-3.5 h-3.5 mr-1.5" />
+            )}
+            {`Send ${shareFormat.toUpperCase()} File`}
           </Button>
         </div>
+
+        {/* File-Only Fallback Panel (No text or URL payloads) */}
+        {(showFileFallback || (!isPreparing && isReady && !canNativeFileShare)) && (
+          <div
+            data-testid="file-only-share-fallback"
+            className="rounded-2xl bg-[#0D1814] border border-emerald-500/25 p-3.5 space-y-2.5"
+          >
+            <p className="text-[11px] text-slate-300 leading-snug">
+              {!isSecureContext
+                ? "OS native share requires HTTPS or localhost. Save the PNG or PDF file directly to attach in your app:"
+                : "Your browser blocks native OS file share sheets. Save the pre-rendered file directly and attach it in WhatsApp, Telegram, or Email:"}
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleSaveFile("png")}
+                className="h-9 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Save PNG</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveFile("pdf")}
+                className="h-9 rounded-xl bg-white/5 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span>Save PDF</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>,
     document.body,
@@ -1427,7 +1428,7 @@ function ShareReceiptModal({
 /**
  * Full Responsive PayWaka Receipt Experience:
  * - mode="page": 12-column Desktop Split (Telemetry Left | Receipt Right) + Tablet + Mobile Ticket
- * - mode="modal": At-a-glance Centered Receipt with full Export Settings, PDF/PNG Download & Social Share
+ * - mode="modal": At-a-glance Centered Receipt with full Export Settings, PDF/PNG Download & File-Only Share
  */
 export default function PaywakaReceiptView({
   transaction,
@@ -1442,6 +1443,7 @@ export default function PaywakaReceiptView({
   const [shareModalFormat, setShareModalFormat] = useState("png");
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
   const [busyAction, setBusyAction] = useState(null);
+  const [isPadiReportOpen, setIsPadiReportOpen] = useState(false);
   const [exportSettings, setExportSettings] = useState({
     theme: "dark",
     format: "pdf",
@@ -1449,6 +1451,53 @@ export default function PaywakaReceiptView({
     maskDigits: true,
     includeSeal: true,
   });
+  const [prepareVersion, setPrepareVersion] = useState(0);
+  const [preparedReceipt, setPreparedReceipt] = useState({
+    status: "preparing",
+    bundle: null,
+  });
+
+  // Pre-render and store validated PNG & PDF File objects before enabling Share
+  useEffect(() => {
+    if (!transaction || activeTab !== "main" || transaction.isProcessorFeeSlip) {
+      return;
+    }
+
+    let cancelled = false;
+    setPreparedReceipt({ status: "preparing", bundle: null });
+
+    const timer = setTimeout(async () => {
+      if (cancelled || !exportCardRef.current) return;
+      try {
+        const bundle = await generatePreparedReceiptBundle({
+          element: exportCardRef.current,
+          tx: transaction,
+          theme: exportSettings.theme,
+        });
+        if (!cancelled) {
+          setPreparedReceipt({ status: "ready", bundle });
+        }
+      } catch (err) {
+        console.warn("Receipt pre-render notice:", err?.message || err);
+        if (!cancelled) {
+          setPreparedReceipt({ status: "error", bundle: null });
+        }
+      }
+    }, 120);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    transaction,
+    activeTab,
+    exportSettings.theme,
+    exportSettings.includeQr,
+    exportSettings.maskDigits,
+    exportSettings.includeSeal,
+    prepareVersion,
+  ]);
 
   if (!transaction) return null;
 
@@ -1489,6 +1538,10 @@ export default function PaywakaReceiptView({
   };
 
   const handleShare = (chosenFormat = "png") => {
+    if (preparedReceipt.status !== "ready" || !preparedReceipt.bundle) {
+      toast.info("Please wait — receipt file is still rendering.");
+      return;
+    }
     setShowDownloadMenu(false);
     setShareModalFormat(chosenFormat);
     setIsShareModalOpen(true);
@@ -1585,17 +1638,31 @@ export default function PaywakaReceiptView({
             )}
           </div>
 
-          {/* Share to Social Media / Copy Image / System Share Modal */}
+          {/* Pre-Rendered File-Only Share Button (Disabled until PNG & PDF files are rendered & stored) */}
           <div className="relative flex-1 min-w-0">
             <Button
               type="button"
               variant="outline"
-              disabled={busyAction !== null}
+              disabled={busyAction !== null || preparedReceipt.status !== "ready"}
               onClick={() => handleShare("png")}
-              className="w-full h-10 bg-[#0D1814] border-emerald-500/30 hover:bg-emerald-500/10 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 px-3 whitespace-nowrap"
+              title={
+                preparedReceipt.status === "ready"
+                  ? "Share pre-rendered receipt file (PNG / PDF)"
+                  : "Rendering receipt files before sharing..."
+              }
+              className="w-full h-10 bg-[#0D1814] border-emerald-500/30 hover:bg-emerald-500/10 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 px-3 whitespace-nowrap disabled:opacity-60"
             >
-              <Share2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>Share</span>
+              {preparedReceipt.status === "preparing" ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
+                  <span>Preparing...</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Share</span>
+                </>
+              )}
             </Button>
           </div>
 
@@ -1611,6 +1678,18 @@ export default function PaywakaReceiptView({
             <SlidersHorizontal className="w-4 h-4" />
           </Button>
         </div>
+      )}
+
+      {activeTab === "main" && !transaction.isProcessorFeeSlip && (
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => setIsPadiReportOpen(true)}
+          className="w-full h-9 rounded-xl border border-border/70 bg-muted/30 hover:bg-brand-tint/40 text-xs font-semibold text-muted-foreground hover:text-brand-400 flex items-center justify-center gap-1.5"
+        >
+          <AlertCircle className="w-3.5 h-3.5 text-brand-400" />
+          <span>Report an issue to {ASSISTANT_NAME}</span>
+        </Button>
       )}
     </div>
   );
@@ -1829,14 +1908,14 @@ export default function PaywakaReceiptView({
         isExporting={busyAction !== null}
       />
 
-      {/* Full-Viewport Portal Multi-Platform Share Dialog */}
+      {/* Full-Viewport Portal File-Only Share Dialog */}
       <ShareReceiptModal
         isOpen={isShareModalOpen}
         onClose={() => setIsShareModalOpen(false)}
         transaction={transaction}
-        theme={exportSettings.theme}
+        preparedReceipt={preparedReceipt}
+        onRetryPrepare={() => setPrepareVersion((v) => v + 1)}
         initialFormat={shareModalFormat}
-        exportCardRef={exportCardRef}
       />
 
       {/* Sleek Offscreen Render Target (380px -> 1140px @ 3x scale) for seamless PNG/PDF export */}
@@ -1862,6 +1941,12 @@ export default function PaywakaReceiptView({
           isExportCanvas={true}
         />
       </div>
+
+      <PadiReportSheet
+        isOpen={isPadiReportOpen}
+        onClose={() => setIsPadiReportOpen(false)}
+        transaction={transaction}
+      />
     </div>
   );
 }

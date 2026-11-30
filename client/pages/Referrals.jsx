@@ -31,7 +31,9 @@ import { toast } from "sonner";
 import { useSelector } from "react-redux";
 import referralsSnapshot from "@/components/referralsSnapshot";
 import { ReceiptStatusPill } from "@/components/receipts/ReceiptParts";
-import { formatNaira } from "@/lib/format";
+import { formatPoints } from "@/lib/format";
+import { REFERRAL_REWARD_POINTS } from "@/lib/rewardsConfig";
+import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 
 export default function ReferralsPage() {
@@ -39,124 +41,48 @@ export default function ReferralsPage() {
   const [activeRefs, setActiveRefs] = useState(new Set());
   const [refs, setRefs] = useState(null);
   const { activeRefIds, referrals } = referralsSnapshot();
-  const ReferralLink = reflink?.referralCode ? reflink.referralCode : null;
-  const [referralLink] = useState(
-    `http://localhost:8080/auth/register/${ReferralLink}`,
-  );
+  const ReferralLink = reflink?.referralCode ? reflink.referralCode : "";
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "https://paywaka.com";
+  const referralLink = ReferralLink
+    ? `${origin}/auth/register/${ReferralLink}`
+    : `${origin}/auth/register`;
   const [emailInvite, setEmailInvite] = useState("");
-
-  console.log("details from the referral page", activeRefIds);
 
   useEffect(() => {
     setActiveRefs(new Set(activeRefIds));
     setRefs(referrals);
-    console.log("active referrals from the referral page", activeRefIds);
   }, [activeRefIds, referrals]);
 
+  const totalReferralCount = refs ? refs.length : 0;
+  const rewardedRefs = refs
+    ? refs.filter((r) => r.status === "rewarded" || (!r.status && Number(r.points || 0) > 0))
+    : [];
+  const pendingRefs = refs
+    ? refs.filter((r) => r.status === "pending_first_bill")
+    : [];
   const referralStats = {
-    totalReferrals: refs ? refs.length : 0,
+    totalReferrals: totalReferralCount,
     activeReferrals: activeRefs ? activeRefs.size : 0,
-    totalEarned: refs ? ((referrals.length * 20) / 100).toFixed(1) : 0,
-    pendingRewards: 0,
+    totalEarnedPoints: rewardedRefs.reduce(
+      (sum, r) => sum + Number(r.points || REFERRAL_REWARD_POINTS),
+      0,
+    ),
+    pendingPoints: pendingRefs.length * REFERRAL_REWARD_POINTS,
   };
 
-  const rewardTiers = [
-    {
-      tier: "Bronze",
-      referrals: "1-5",
-      bonus: "₦100",
-      perks: ["Basic rewards", "Standard support"],
-      current: false,
-    },
-    {
-      tier: "Silver",
-      referrals: "6-15",
-      bonus: "₦150",
-      perks: ["Enhanced rewards", "Priority support", "Exclusive surveys"],
-      current: true,
-    },
-    {
-      tier: "Gold",
-      referrals: "16-30",
-      bonus: "₦200",
-      perks: [
-        "Premium rewards",
-        "VIP support",
-        "Early access",
-        "Monthly bonus",
-      ],
-      current: false,
-    },
-    {
-      tier: "Platinum",
-      referrals: "31+",
-      bonus: "₦300",
-      perks: [
-        "Maximum rewards",
-        "Dedicated manager",
-        "Custom offers",
-        "Quarterly bonus",
-      ],
-      current: false,
-    },
-  ];
-
-  const referralHistory = [
-    {
-      id: 1,
-      name: "Sarah Johnson",
-      email: "sarah@email.com",
-      joinDate: "2024-01-15",
-      status: "active",
-      earned: 300,
-      avatar: "👩‍💼",
-    },
-    {
-      id: 2,
-      name: "Michael Chen",
-      email: "michael@email.com",
-      joinDate: "2024-01-12",
-      status: "active",
-      earned: 450,
-      avatar: "👨‍💻",
-    },
-    {
-      id: 3,
-      name: "Aisha Okafor",
-      email: "aisha@email.com",
-      joinDate: "2024-01-10",
-      status: "pending",
-      earned: 0,
-      avatar: "👩‍🎓",
-    },
-    {
-      id: 4,
-      name: "David Wilson",
-      email: "david@email.com",
-      joinDate: "2024-01-08",
-      status: "active",
-      earned: 600,
-      avatar: "👨‍🔬",
-    },
-    {
-      id: 5,
-      name: "Emma Davis",
-      email: "emma@email.com",
-      joinDate: "2024-01-05",
-      status: "active",
-      earned: 380,
-      avatar: "👩‍🏫",
-    },
-  ];
-
-  const copyReferralLink = () => {
-    navigator.clipboard.writeText(referralLink);
-    toast.success("Referral link copied to clipboard!");
+  const copyReferralLink = async () => {
+    const { ok } = await copyToClipboard(referralLink);
+    if (ok) {
+      toast.success("Referral link copied to clipboard!");
+    } else {
+      toast.error("Unable to copy referral link");
+    }
   };
 
   const shareViaEmail = () => {
-    const subject = "Join Paywaka and Start Earning!";
-    const body = `Hi there!\n\nI've been using Paywaka to earn money by completing surveys and paying bills. It's amazing!\n\nJoin using my referral link and we both get bonus points: ${referralLink}\n\nHappy earning!`;
+    const subject = "Join PayWaka and Earn Points!";
+    const body = `Hi there!\n\nI've been using PayWaka to pay bills, earn cashback, and collect rewards.\n\nJoin with my referral link so I earn ${REFERRAL_REWARD_POINTS} PayWaka points and you can get started right away: ${referralLink}`;
     window.open(
       `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(
         body,
@@ -165,7 +91,7 @@ export default function ReferralsPage() {
   };
 
   const shareViaWhatsApp = () => {
-    const message = `🎉 Join me on Paywaka and start earning money today!\n\n💰 Complete surveys, pay bills, and earn points\n🎁 Use my referral link for bonus points: ${referralLink}\n\nLet's earn together! 💪`;
+    const message = `Join me on PayWaka! Pay bills effortlessly, earn cashback, and collect ${REFERRAL_REWARD_POINTS} PayWaka points when friends sign up with your link: ${referralLink}`;
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`);
   };
 
@@ -188,7 +114,7 @@ export default function ReferralsPage() {
           <div>
             <h1 className="pw-page-title">Referral Program</h1>
             <p className="text-sm text-muted-foreground mt-1">
-              Invite friends and earn rewards together
+              Invite friends and earn {REFERRAL_REWARD_POINTS} PayWaka points per referral
             </p>
           </div>
           <span className="pw-chip-brand w-fit">
@@ -216,11 +142,11 @@ export default function ReferralsPage() {
           </span>
         </div>
 
-        {/* Stats Cards */}
+        {/* Stats Cards (explicit top padding overrides CardContent sm:pt-0) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <Card>
-            <CardContent className="p-4 flex items-center justify-between gap-2">
-              <div className="min-w-0 space-y-1">
+            <CardContent className="p-4 pt-4 sm:p-5 sm:pt-5 flex items-center justify-between gap-3">
+              <div className="min-w-0 space-y-1.5">
                 <p className="pw-label">Referrals</p>
                 <p className="pw-num text-xl sm:text-2xl font-extrabold text-foreground">
                   {referralStats.totalReferrals}
@@ -233,8 +159,8 @@ export default function ReferralsPage() {
           </Card>
 
           <Card>
-            <CardContent className="p-4 flex items-center justify-between gap-2">
-              <div className="min-w-0 space-y-1">
+            <CardContent className="p-4 pt-4 sm:p-5 sm:pt-5 flex items-center justify-between gap-3">
+              <div className="min-w-0 space-y-1.5">
                 <p className="pw-label">Active</p>
                 <p className="pw-num text-xl sm:text-2xl font-extrabold text-foreground">
                   {referralStats.activeReferrals}
@@ -247,11 +173,11 @@ export default function ReferralsPage() {
           </Card>
 
           <Card>
-            <CardContent className="p-4 flex items-center justify-between gap-2">
-              <div className="min-w-0 space-y-1">
+            <CardContent className="p-4 pt-4 sm:p-5 sm:pt-5 flex items-center justify-between gap-3">
+              <div className="min-w-0 space-y-1.5">
                 <p className="pw-label">Earned</p>
-                <p className="pw-num text-xl sm:text-2xl font-extrabold text-foreground truncate">
-                  {formatNaira(referralStats.totalEarned)}
+                <p className="pw-num text-xl sm:text-2xl font-extrabold text-brand-400 truncate">
+                  {formatPoints(referralStats.totalEarnedPoints)}
                 </p>
               </div>
               <div className="pw-tile-gold h-10 w-10 shrink-0">
@@ -261,11 +187,11 @@ export default function ReferralsPage() {
           </Card>
 
           <Card>
-            <CardContent className="p-4 flex items-center justify-between gap-2">
-              <div className="min-w-0 space-y-1">
+            <CardContent className="p-4 pt-4 sm:p-5 sm:pt-5 flex items-center justify-between gap-3">
+              <div className="min-w-0 space-y-1.5">
                 <p className="pw-label">Pending</p>
                 <p className="pw-num text-xl sm:text-2xl font-extrabold text-foreground truncate">
-                  {formatNaira(referralStats.pendingRewards)}
+                  {formatPoints(referralStats.pendingPoints)}
                 </p>
               </div>
               <div className="pw-tile-neutral h-10 w-10 shrink-0">
@@ -417,7 +343,7 @@ export default function ReferralsPage() {
                       3. Earn Rewards
                     </h3>
                     <p className="text-caption text-muted-foreground">
-                      Both you and your friend receive bonus points
+                      You earn {REFERRAL_REWARD_POINTS} PayWaka points when your friend completes a bill of ₦1,000+
                     </p>
                   </div>
                 </div>
@@ -437,7 +363,13 @@ export default function ReferralsPage() {
               <CardContent className="space-y-3">
                 {refs && refs.length > 0 ? (
                   refs.map((referral) => {
+                    const isRewarded =
+                      referral.status === "rewarded" ||
+                      (!referral.status && Number(referral.points || 0) > 0);
                     const isRefActive = activeRefs.has(referral.id);
+                    const displayPts = isRewarded
+                      ? Number(referral.points || REFERRAL_REWARD_POINTS)
+                      : 0;
                     return (
                       <div
                         key={referral.id}
@@ -473,11 +405,11 @@ export default function ReferralsPage() {
                         </div>
                         <div className="text-right shrink-0 space-y-1">
                           <p className="pw-num text-sm font-extrabold text-brand-400">
-                            {formatNaira(referral.points || 0)}
+                            {isRewarded ? `+${displayPts} pts` : `Pending ₦1k bill`}
                           </p>
                           <ReceiptStatusPill
-                            status={isRefActive ? "success" : "pending"}
-                            label={isRefActive ? "ACTIVE" : "PENDING"}
+                            status={isRewarded ? "success" : isRefActive ? "info" : "pending"}
+                            label={isRewarded ? "REWARDED" : "PENDING"}
                             className="text-[9px] px-2 py-0.5"
                           />
                         </div>

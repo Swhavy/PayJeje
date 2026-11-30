@@ -1,9 +1,18 @@
-import { onAuthStateChanged } from "firebase/auth";
-import { createContext, useContext, useState, useEffect } from "react";
+import { multiFactor, onAuthStateChanged, onIdTokenChanged } from "firebase/auth";
+import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { auth, db } from "@/firebaseConfig";
-import { doc, onSnapshot, setDoc } from "firebase/firestore";
+import { doc, getDoc, onSnapshot, setDoc } from "firebase/firestore";
 import { useDispatch } from "react-redux";
-import { addUserCred } from "@/Features/userSlice";
+import {
+  addUserCred,
+  clearState,
+  updateAchievement,
+} from "@/Features/userSlice";
+import {
+  clearTotpSession,
+  isTotpVerifiedForSession,
+  markTotpVerified,
+} from "@/lib/totpSession";
 
 const AuthContext = createContext(null);
 
@@ -17,14 +26,98 @@ export const useAuth = () => {
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+  const [authTime, setAuthTime] = useState(null);
+  const [totpCheckTick, setTotpCheckTick] = useState(0);
+  const [totpEnrollmentInProgress, setTotpEnrollmentInProgress] = useState(false);
+  const [sessionTotpVerifiedUid, setSessionTotpVerifiedUid] = useState(null);
   const dispatch = useDispatch();
+
+  const refreshTotpVerification = useCallback(() => {
+    setTotpCheckTick((t) => t + 1);
+  }, []);
+
+  const markSessionTotpVerified = useCallback(
+    (uid, verifiedAuthTime = null, rememberMe = true) => {
+      if (!uid) return;
+      const effectiveAuthTime =
+        verifiedAuthTime !== null && verifiedAuthTime !== undefined
+          ? Number(verifiedAuthTime)
+          : authTime;
+      markTotpVerified(uid, effectiveAuthTime, rememberMe);
+      if (effectiveAuthTime !== null && effectiveAuthTime !== undefined) {
+        setAuthTime((prev) =>
+          prev === null || Number(effectiveAuthTime) >= Number(prev)
+            ? Number(effectiveAuthTime)
+            : prev,
+        );
+      }
+      setSessionTotpVerifiedUid(String(uid));
+      setTotpCheckTick((t) => t + 1);
+    },
+    [authTime],
+  );
+
+  useEffect(() => {
+    const unsubscribeToken = onIdTokenChanged(auth, (firebaseUser) => {
+      if (!firebaseUser) {
+        setAuthTime(null);
+        return;
+      }
+      firebaseUser
+        .getIdTokenResult()
+        .then((res) => {
+          const parsedAuthTime = res?.claims?.auth_time ?? null;
+          setAuthTime(parsedAuthTime !== null ? Number(parsedAuthTime) : null);
+        })
+        .catch(() => {});
+    });
+    return () => unsubscribeToken();
+  }, []);
 
   useEffect(() => {
     let unSubDoc = null;
 
-    const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser) => {
+    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
         setUser(firebaseUser);
+        firebaseUser
+          .getIdTokenResult()
+          .then((res) => {
+            const parsedAuthTime = res?.claims?.auth_time ?? null;
+            setAuthTime(parsedAuthTime);
+          })
+          .catch(() => { });
+
+        // Hydrate preferences & achievements alongside real-time user doc so
+        // restored "Remember me" sessions come back with complete Redux state.
+        const prefRef = doc(db, "users", firebaseUser.uid, "preferences", firebaseUser.uid);
+        const achRef = doc(db, "users", firebaseUser.uid, "achievements", "stats");
+        Promise.allSettled([getDoc(prefRef), getDoc(achRef)]).then(([prefRes, achRes]) => {
+          let mfaEnrolled = false;
+          try {
+            mfaEnrolled = (multiFactor(firebaseUser)?.enrolledFactors?.length || 0) > 0;
+          } catch {
+            mfaEnrolled = false;
+          }
+
+          if (prefRes.status === "fulfilled" && prefRes.value.exists()) {
+            const p = prefRes.value.data() || {};
+            dispatch(
+              addUserCred({
+                ...p,
+                twoFactor: mfaEnrolled || Boolean(p.twoFactor),
+              }),
+            );
+          } else if (mfaEnrolled) {
+            dispatch(addUserCred({ twoFactor: true }));
+          }
+
+          if (achRes.status === "fulfilled" && achRes.value.exists()) {
+            dispatch(updateAchievement(achRes.value.data() || {}));
+          }
+        });
 
         // Attach real-time listener to user's Firestore document
         const userDocRef = doc(db, "users", firebaseUser.uid);
@@ -35,6 +128,7 @@ export const AuthProvider = ({ children }) => {
           (snapshot) => {
             if (snapshot.exists()) {
               const data = snapshot.data();
+              setTwoFactorEnabled(Boolean(data?.twoFactorEnabled));
               // Convert Firestore Timestamps to ISO strings so Redux state remains serializable
               const serializedData = Object.fromEntries(
                 Object.entries(data).map(([key, val]) => [
@@ -105,7 +199,7 @@ export const AuthProvider = ({ children }) => {
                     : "",
                   lastName:
                     firebaseUser.displayName &&
-                    firebaseUser.displayName.split(" ").length > 1
+                      firebaseUser.displayName.split(" ").length > 1
                       ? firebaseUser.displayName.split(" ").slice(1).join(" ")
                       : "",
                   userPhone: firebaseUser.phoneNumber || "",
@@ -132,7 +226,7 @@ export const AuthProvider = ({ children }) => {
                   pointsEarned: 0,
                   billPayer: 0,
                   referralMaster: 0,
-                }).catch(() => {});
+                }).catch(() => { });
               }
             }
           },
@@ -140,12 +234,22 @@ export const AuthProvider = ({ children }) => {
             console.error("Real-time user snapshot listener error:", error);
           }
         );
+        setAuthReady(true);
       } else {
         setUser(null);
+        setTwoFactorEnabled(false);
+        setAuthTime(null);
+        setSessionTotpVerifiedUid(null);
+        setTotpEnrollmentInProgress(false);
+        clearTotpSession();
         if (unSubDoc) {
           unSubDoc();
           unSubDoc = null;
         }
+        // Clear stale persisted Redux user state when Firebase Auth session ends
+        // (including after tab close when "Remember me" was unchecked).
+        dispatch(clearState({}));
+        setAuthReady(true);
       }
     });
 
@@ -155,9 +259,23 @@ export const AuthProvider = ({ children }) => {
     };
   }, [dispatch]);
 
+  const twoFactorVerified =
+    !twoFactorEnabled ||
+    totpEnrollmentInProgress ||
+    Boolean(user && sessionTotpVerifiedUid === user.uid) ||
+    (user ? isTotpVerifiedForSession(user.uid, authTime) : false);
+
   const value = {
     user,
+    authReady,
     isAuthenticated: !!user,
+    twoFactorEnabled,
+    twoFactorVerified,
+    authTime,
+    refreshTotpVerification,
+    markSessionTotpVerified,
+    setTotpEnrollmentInProgress,
+    totpCheckTick,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from "react";
-import DashboardLayout from "@/components/DashboardLayout";
+import AdminLayout from "@/components/admin/AdminLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,102 +22,24 @@ import {
 } from "lucide-react";
 import useCloudfunc from "@/components/useCloudfunc";
 import { toast } from "sonner";
+import {
+  DEFAULT_DATA_PRICING_CONFIG,
+  DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+  MAX_DATA_PROFIT_CASHBACK_RATE,
+  calculateDataPlanPricing,
+  clampDataProfitCashbackRate,
+  normalizeDataPricingConfig,
+} from "@shared/billPricingEngine";
 
 export function computePlanPricingClient(plan, config) {
-  const numCost = Number(plan.costPrice || 0);
-  const numComp =
-    plan.competitorPrice !== null && plan.competitorPrice !== undefined && plan.competitorPrice !== ""
-      ? Number(plan.competitorPrice)
-      : null;
-  const numCustom =
-    plan.customDisplayPrice !== null && plan.customDisplayPrice !== undefined && plan.customDisplayPrice !== ""
-      ? Number(plan.customDisplayPrice)
-      : null;
-  const overrideMode = plan.overrideMode || "AUTOMATIC";
-
-  const netUpper = String(plan.network || "MTN").toUpperCase();
-  const netKey = netUpper.includes("GLO")
-    ? "GLO"
-    : netUpper.includes("AIRTEL")
-      ? "AIRTEL"
-      : netUpper.includes("9MOB") || netUpper.includes("ETISALAT")
-        ? "9MOBILE"
-        : "MTN";
-
-  const netConfig = config?.networks?.[netKey] || { marginRate: 0.30, cashbackRate: 0.025 };
-  const undercutSpreadMin = Number(config?.undercutSpreadMin ?? 20);
-  const undercutDiscount = Number(config?.undercutDiscount ?? 10);
-  const largePlanThreshold = Number(config?.largePlanThreshold ?? 10000);
-  const heroCashbackRate = Number(config?.heroCashbackRate ?? 0.005);
-  const standardMarginRate = Number(netConfig?.marginRate ?? 0.30);
-  const standardCashbackRate = Number(netConfig?.cashbackRate ?? 0.025);
-
-  if (overrideMode === "MANUAL" && numCustom && numCustom > 0) {
-    const isHero = numComp !== null && !isNaN(numComp) && numComp > 0;
-    const cashbackRate = isHero ? heroCashbackRate : standardCashbackRate;
-    const margin = Math.max(0, numCustom - numCost);
-    const cashbackAmount = Math.round(Math.max(0, margin * cashbackRate) * 100) / 100;
-    const profit = Math.round((numCustom - numCost - cashbackAmount) * 100) / 100;
-
-    return {
-      displayPrice: numCustom,
-      costPrice: numCost,
-      competitorPrice: numComp,
-      isHero,
-      cashbackRate,
-      cashbackAmount,
-      profit,
-      ruleApplied: "MANUAL_OVERRIDE",
-    };
-  }
-
-  let displayPrice = 0;
-  let isHero = false;
-  let ruleApplied = "STANDARD_MARGIN";
-
-  if (numComp !== null && !isNaN(numComp) && numComp > 0) {
-    const spread = numComp - numCost;
-
-    if (numComp >= largePlanThreshold) {
-      displayPrice = numComp;
-      isHero = true;
-      ruleApplied = "LARGE_PLAN_MATCH";
-    } else if (spread > undercutSpreadMin) {
-      const floorTarget = Math.round((numCost * 1.01) / 10) * 10;
-      const undercutTarget = numComp - undercutDiscount;
-      displayPrice = Math.max(floorTarget, undercutTarget);
-      isHero = true;
-      ruleApplied = "COMPETITOR_UNDERCUT";
-    } else if (spread > 0) {
-      displayPrice = numComp;
-      isHero = true;
-      ruleApplied = "TIGHT_MARGIN_MATCH";
-    } else {
-      displayPrice = Math.round((numCost * (1 + standardMarginRate)) / 10) * 10;
-      isHero = false;
-      ruleApplied = "LOSS_PREVENTION_FALLBACK";
-    }
-  } else {
-    displayPrice = Math.round((numCost * (1 + standardMarginRate)) / 10) * 10;
-    isHero = false;
-    ruleApplied = "STANDARD_MARGIN";
-  }
-
-  const cashbackRate = isHero ? heroCashbackRate : standardCashbackRate;
-  const margin = Math.max(0, displayPrice - numCost);
-  const cashbackAmount = Math.round(Math.max(0, margin * cashbackRate) * 100) / 100;
-  const profit = Math.round((displayPrice - numCost - cashbackAmount) * 100) / 100;
-
-  return {
-    displayPrice,
-    costPrice: numCost,
-    competitorPrice: numComp,
-    isHero,
-    cashbackRate,
-    cashbackAmount,
-    profit,
-    ruleApplied,
-  };
+  return calculateDataPlanPricing(
+    plan.costPrice,
+    plan.network,
+    plan.competitorPrice,
+    plan.customDisplayPrice,
+    plan.overrideMode || "AUTOMATIC",
+    config,
+  );
 }
 
 export default function AdminDataPricing() {
@@ -147,22 +69,11 @@ export default function AdminDataPricing() {
     liveProviderMetadata: null,
   });
   const [cablePackages, setCablePackages] = useState([]);
-  const [config, setConfig] = useState({
-    networks: {
-      MTN: { marginRate: 0.30, cashbackRate: 0.025 },
-      GLO: { marginRate: 0.20, cashbackRate: 0.020 },
-      AIRTEL: { marginRate: 0.28, cashbackRate: 0.025 },
-      "9MOBILE": { marginRate: 0.15, cashbackRate: 0.015 },
-    },
-    undercutSpreadMin: 20,
-    undercutDiscount: 10,
-    largePlanThreshold: 10000,
-    heroCashbackRate: 0.005,
-  });
+  const [config, setConfig] = useState(DEFAULT_DATA_PRICING_CONFIG);
 
   const [plans, setPlans] = useState([]);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
-  const [editGlobalConfig, setEditGlobalConfig] = useState(config);
+  const [editGlobalConfig, setEditGlobalConfig] = useState(DEFAULT_DATA_PRICING_CONFIG);
 
   const loadPricingData = async () => {
     setLoading(true);
@@ -171,8 +82,9 @@ export default function AdminDataPricing() {
       const res = await adminGetPricingConfig();
       if (res?.status === "success") {
         if (res.config) {
-          setConfig(res.config);
-          setEditGlobalConfig(res.config);
+          const normalized = normalizeDataPricingConfig(res.config);
+          setConfig(normalized);
+          setEditGlobalConfig(normalized);
         }
         if (Array.isArray(res.plans)) {
           console.log(`✅ [AdminDataPricing] Loaded ${res.plans.length} plans successfully.`);
@@ -441,46 +353,108 @@ export default function AdminDataPricing() {
   }, [plans, activeNetwork, searchQuery]);
 
   const kpis = useMemo(() => {
-    const activeList = plans.filter((p) => p.isActive !== false);
-    const heroCount = activeList.filter((p) => p.isHero).length;
-    const totalProfit = activeList.reduce((acc, p) => acc + (Number(p.profit) || 0), 0);
-    const avgMargin = activeList.length > 0 ? (totalProfit / activeList.length).toFixed(1) : 0;
+    const computeMedian = (nums) => {
+      if (!nums.length) return 0;
+      const sorted = [...nums].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 1
+        ? sorted[mid]
+        : (sorted[mid - 1] + sorted[mid]) / 2;
+    };
+
+    if (catalogView === "cable") {
+      const scopedAll = cablePackages.filter(
+        (pkg) => String(pkg.provider || "").toUpperCase() === activeCableProvider,
+      );
+      const scopedActive = scopedAll.filter((pkg) => pkg.isActive !== false);
+      const profits = scopedActive.map((pkg) => Number(pkg.profit || 0));
+      const totalProfit = profits.reduce((acc, val) => acc + val, 0);
+      return {
+        scopeLabel: activeCableProvider,
+        totalPlans: scopedAll.length,
+        activePlans: scopedActive.length,
+        heroCount: scopedActive.length,
+        medianProfit: computeMedian(profits),
+        meanProfit: profits.length > 0 ? totalProfit / profits.length : 0,
+        globalTotalPlans: cablePackages.length,
+      };
+    }
+
+    const scopedAll = plans.filter(
+      (p) => String(p.network || "").toUpperCase() === activeNetwork,
+    );
+    const scopedActive = scopedAll.filter((p) => p.isActive !== false);
+    const heroCount = scopedActive.filter((p) =>
+      Boolean(
+        calculateDataPlanPricing(
+          p.costPrice,
+          p.network,
+          p.competitorPrice,
+          p.customDisplayPrice,
+          p.overrideMode || "AUTOMATIC",
+          config,
+        ).isHero,
+      ),
+    ).length;
+
+    const profits = scopedActive.map((p) =>
+      Number(
+        calculateDataPlanPricing(
+          p.costPrice,
+          p.network,
+          p.competitorPrice,
+          p.customDisplayPrice,
+          p.overrideMode || "AUTOMATIC",
+          config,
+        ).profit || 0,
+      ),
+    );
+    const totalProfit = profits.reduce((acc, val) => acc + val, 0);
 
     return {
-      totalPlans: plans.length,
-      activePlans: activeList.length,
+      scopeLabel: activeNetwork,
+      totalPlans: scopedAll.length,
+      activePlans: scopedActive.length,
       heroCount,
-      avgProfit: avgMargin,
+      medianProfit: computeMedian(profits),
+      meanProfit: profits.length > 0 ? totalProfit / profits.length : 0,
+      globalTotalPlans: plans.length,
     };
-  }, [plans]);
+  }, [plans, cablePackages, catalogView, activeNetwork, activeCableProvider, config]);
 
   return (
-    <DashboardLayout>
-      <div className="space-y-6 pb-12">
+    <AdminLayout
+      title="Data & Bill Pricing Engine"
+      subtitle="Wholesale margins, competitor undercuts & live ClubKonnect catalogs"
+      activeNavId="Pricing"
+      onRefresh={loadPricingData}
+      refreshing={loading}
+    >
+      <div className="space-y-6 pb-8">
         {/* Header Title Section */}
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-gradient-to-r from-orange-500/10 via-amber-500/5 to-transparent p-6 rounded-2xl border border-orange-500/20 backdrop-blur-md">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pw-glass-hero p-5 sm:p-6">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-lg bg-orange-500/20 text-orange-400">
+            <div className="flex items-center gap-2.5">
+              <span className="p-2 rounded-lg bg-brand-tint text-brand-400 border border-brand-400/25">
                 <Sliders className="w-5 h-5" />
               </span>
-              <h1 className="text-2xl font-bold text-white tracking-tight">
+              <h2 className="text-xl sm:text-2xl font-bold text-foreground tracking-tight">
                 Dynamic Data Plan Pricing Engine
-              </h1>
+              </h2>
             </div>
-            <p className="text-sm text-gray-400 mt-1">
+            <p className="text-xs sm:text-sm text-muted-foreground mt-1">
               Manage competitive pricing model, ClubKonnect wholesale margins, competitor undercuts, and manual overrides.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <Button
               onClick={handleSyncClubKonnect}
               disabled={syncing || loading}
               variant="outline"
-              className="bg-gray-900/80 border-gray-700 text-gray-200 hover:bg-gray-800 hover:text-white transition-all shadow-sm"
+              className="border-border bg-card text-foreground hover:bg-muted transition-all shadow-xs"
             >
-              <RefreshCw className={`w-4 h-4 mr-2 ${syncing ? "animate-spin text-orange-400" : ""}`} />
+              <RefreshCw className={`w-4 h-4 mr-2 ${syncing ? "animate-spin text-brand-400" : ""}`} />
               {syncing ? "Syncing All Bills..." : "Sync All ClubKonnect Bills"}
             </Button>
 
@@ -488,7 +462,7 @@ export default function AdminDataPricing() {
               onClick={handleSeedExcel}
               disabled={seeding || loading}
               variant="outline"
-              className="bg-gray-900/80 border-amber-500/30 text-amber-300 hover:bg-amber-500/10 transition-all"
+              className="border-amber-500/30 bg-amber-500/10 text-amber-500 dark:text-amber-300 hover:bg-amber-500/20 transition-all"
             >
               <Zap className={`w-4 h-4 mr-2 ${seeding ? "animate-spin" : ""}`} />
               {seeding ? "Seeding Excel..." : "Seed Excel Model"}
@@ -499,127 +473,176 @@ export default function AdminDataPricing() {
                 setEditGlobalConfig(config);
                 setIsConfigModalOpen(true);
               }}
-              className="bg-orange-500 hover:bg-orange-600 text-white font-medium shadow-lg shadow-orange-500/20 transition-all"
+              className="bg-brand-500 hover:brightness-110 text-brand-500-foreground font-semibold shadow-emerald-glow transition-all"
             >
               <Sliders className="w-4 h-4 mr-2" />
-              Global Margins & Rules
+              Global Margins &amp; Rules
             </Button>
           </div>
         </div>
 
         {/* KPI Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card className="bg-gray-900/60 border-gray-800 backdrop-blur-md">
-            <CardContent className="p-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs text-gray-400 font-medium">Total Managed Plans</p>
-                <h3 className="text-2xl font-bold text-white mt-1">{kpis.totalPlans}</h3>
-                <span className="text-xs text-emerald-400 font-semibold">{kpis.activePlans} Active</span>
+          <div className="rounded-xl border border-border bg-card p-5 flex flex-col justify-between h-full min-h-[126px]">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <p className="text-xs text-muted-foreground font-medium truncate">
+                {kpis.scopeLabel} Managed Plans
+              </p>
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-tint text-brand-400 border border-brand-400/25">
+                <Sparkles className="w-5 h-5" />
               </div>
-              <div className="p-3 rounded-xl bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                <Sparkles className="w-6 h-6" />
-              </div>
-            </CardContent>
-          </Card>
+            </div>
+            <div>
+              <h3 className="pw-num tabular-nums text-2xl font-bold text-foreground leading-tight">
+                {loading ? "—" : kpis.totalPlans.toLocaleString("en-NG")}
+              </h3>
+              <p className="text-xs text-brand-400 font-semibold mt-1 truncate">
+                {loading
+                  ? "Loading live catalog..."
+                  : `${kpis.activePlans} Active • ${kpis.globalTotalPlans} Total`}
+              </p>
+            </div>
+          </div>
 
-          <Card className="bg-gray-900/60 border-gray-800 backdrop-blur-md">
-            <CardContent className="p-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs text-gray-400 font-medium">Hero Competitive Plans</p>
-                <h3 className="text-2xl font-bold text-amber-400 mt-1">{kpis.heroCount}</h3>
-                <span className="text-xs text-gray-400">Undercutting Competitors</span>
+          <div className="rounded-xl border border-border bg-card p-5 flex flex-col justify-between h-full min-h-[126px]">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <p className="text-xs text-muted-foreground font-medium truncate">
+                {catalogView === "cable" ? "Active Bouquets" : "Hero Competitive Plans"}
+              </p>
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-500 dark:text-amber-400 border border-amber-500/20">
+                <ShieldCheck className="w-5 h-5" />
               </div>
-              <div className="p-3 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                <ShieldCheck className="w-6 h-6" />
-              </div>
-            </CardContent>
-          </Card>
+            </div>
+            <div>
+              <h3 className="pw-num tabular-nums text-2xl font-bold text-amber-500 dark:text-amber-400 leading-tight">
+                {loading ? "—" : kpis.heroCount.toLocaleString("en-NG")}
+              </h3>
+              <p className="text-xs text-muted-foreground mt-1 truncate">
+                {catalogView === "cable"
+                  ? `${kpis.scopeLabel} Live Packages`
+                  : `Undercutting Competitors (${kpis.scopeLabel})`}
+              </p>
+            </div>
+          </div>
 
-          <Card className="bg-gray-900/60 border-gray-800 backdrop-blur-md">
-            <CardContent className="p-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs text-gray-400 font-medium">Avg Net Profit / Plan</p>
-                <h3 className="text-2xl font-bold text-emerald-400 mt-1">₦{kpis.avgProfit}</h3>
-                <span className="text-xs text-emerald-400 font-semibold">After Payouts & Cashback</span>
+          <div className="rounded-xl border border-border bg-card p-5 flex flex-col justify-between h-full min-h-[126px]">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <p className="text-xs text-muted-foreground font-medium truncate">
+                Median Net Profit / Plan
+              </p>
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-500 dark:text-emerald-400 border border-emerald-500/20">
+                <TrendingUp className="w-5 h-5" />
               </div>
-              <div className="p-3 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                <TrendingUp className="w-6 h-6" />
-              </div>
-            </CardContent>
-          </Card>
+            </div>
+            <div>
+              <h3 className="pw-num tabular-nums text-2xl font-bold text-emerald-500 dark:text-emerald-400 leading-tight">
+                {loading
+                  ? "—"
+                  : `₦${Number(kpis.medianProfit || 0).toLocaleString("en-NG", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}`}
+              </h3>
+              <p className="text-xs text-emerald-500 dark:text-emerald-400 font-semibold mt-1 truncate">
+                {loading
+                  ? "Computing live profit..."
+                  : `Avg: ₦${Number(kpis.meanProfit || 0).toLocaleString("en-NG", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })} • ${kpis.scopeLabel}`}
+              </p>
+            </div>
+          </div>
 
-          <Card className="bg-gray-900/60 border-gray-800 backdrop-blur-md">
-            <CardContent className="p-4 flex items-center justify-between">
-              <div>
-                <p className="text-xs text-gray-400 font-medium">{activeNetwork} Standard Margin</p>
-                <h3 className="text-2xl font-bold text-white mt-1">
-                  {((config.networks?.[activeNetwork]?.marginRate || 0) * 100).toFixed(0)}%
-                </h3>
-                <span className="text-xs text-gray-400">
-                  Cashback: {((config.networks?.[activeNetwork]?.cashbackRate || 0) * 100).toFixed(1)}%
-                </span>
+          <div className="rounded-xl border border-border bg-card p-5 flex flex-col justify-between h-full min-h-[126px]">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <p className="text-xs text-muted-foreground font-medium truncate">
+                {catalogView === "cable"
+                  ? `${activeCableProvider} Commission`
+                  : `${activeNetwork} Standard Margin`}
+              </p>
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-tint text-brand-400 border border-brand-400/25">
+                <Percent className="w-5 h-5" />
               </div>
-              <div className="p-3 rounded-xl bg-orange-500/10 text-orange-400 border border-orange-500/20">
-                <Percent className="w-6 h-6" />
-              </div>
-            </CardContent>
-          </Card>
+            </div>
+            <div>
+              <h3 className="pw-num tabular-nums text-2xl font-bold text-foreground leading-tight">
+                {loading
+                  ? "—"
+                  : catalogView === "cable"
+                    ? `${kpis.activePlans} Live`
+                    : `${((config.networks?.[activeNetwork]?.marginRate || 0) * 100).toFixed(0)}%`}
+              </h3>
+              <p className="text-xs text-muted-foreground mt-1 truncate">
+                {loading
+                  ? "Loading live rule..."
+                  : catalogView === "cable"
+                    ? "Live ClubKonnect wholesale delta"
+                    : `Cashback: ${Math.round(
+                        (config.networks?.[activeNetwork]?.cashbackRate ??
+                          DEFAULT_DATA_PROFIT_CASHBACK_RATE) * 100,
+                      )}% of profit`}
+              </p>
+            </div>
+          </div>
         </div>
 
-        {/* 3-Hour Auto-Sync Status Banner & Catalog Switcher */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-gray-900/70 border border-emerald-500/20 rounded-xl px-4 py-3">
-          <div className="flex flex-wrap items-center gap-3 text-xs text-gray-300">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold">
+        {/* Auto-Sync Status Banner & Catalog Switcher */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-card border border-brand-400/25 rounded-xl px-4 py-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-brand-tint text-brand-400 border border-brand-400/25 font-semibold">
               <Clock className="w-3.5 h-3.5" />
-              Auto-Sync: Every {syncMeta.syncIntervalHours || 3} Hours
+              Auto-Sync: Every {syncMeta.syncIntervalHours ?? "—"} Hours
             </span>
             <span>
               Last ClubKonnect Sync:{" "}
-              <strong className="text-white">
+              <strong className="text-foreground">
                 {syncMeta.lastSyncedAtIso
                   ? new Date(syncMeta.lastSyncedAtIso).toLocaleString()
-                  : "Pending First Sync"}
+                  : loading
+                    ? "Loading..."
+                    : "Pending First Sync"}
               </strong>
             </span>
             {syncMeta.catalogVersion && (
-              <span className="text-gray-400 font-mono">
+              <span className="text-muted-foreground font-mono">
                 Snapshot v{syncMeta.catalogVersion}
               </span>
             )}
-            <span className="text-gray-400">
+            <span className="text-muted-foreground">
               • {plans.length} Data Plans • {cablePackages.length} Cable Packages •{" "}
-              {syncMeta.liveProviderMetadata?.electricityDiscos?.length || 12} Electricity Discos
+              {syncMeta.liveProviderMetadata?.electricityDiscos?.length ?? 0} Electricity Discos
             </span>
           </div>
 
-          <div className="flex items-center gap-2 bg-gray-950 p-1 rounded-lg border border-gray-800 self-start lg:self-auto">
+          <div className="flex items-center gap-2 bg-panel p-1 rounded-lg border border-border self-start lg:self-auto shrink-0">
             <button
               type="button"
               onClick={() => setCatalogView("data")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${catalogView === "data"
-                  ? "bg-orange-500 text-white shadow"
-                  : "text-gray-400 hover:text-white"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${catalogView === "data"
+                  ? "bg-brand-500 text-brand-500-foreground shadow"
+                  : "text-muted-foreground hover:text-foreground"
                 }`}
             >
-              <Wifi className="w-3.5 h-3.5" />
+              <Wifi className="w-3.5 h-3.5 shrink-0" />
               Data Bundles Catalog
             </button>
             <button
               type="button"
               onClick={() => setCatalogView("cable")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all ${catalogView === "cable"
-                  ? "bg-purple-600 text-white shadow"
-                  : "text-gray-400 hover:text-white"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${catalogView === "cable"
+                  ? "bg-brand-500 text-brand-500-foreground shadow"
+                  : "text-muted-foreground hover:text-foreground"
                 }`}
             >
-              <Tv className="w-3.5 h-3.5" />
+              <Tv className="w-3.5 h-3.5 shrink-0" />
               Cable TV Packages ({cablePackages.length})
             </button>
           </div>
         </div>
 
         {/* Network / Provider Filter Tabs & Search */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-gray-900/80 p-3 rounded-xl border border-gray-800">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-card p-3 rounded-xl border border-border">
           {catalogView === "data" ? (
             <div className="flex items-center gap-2 w-full sm:w-auto overflow-x-auto">
               {["MTN", "GLO", "AIRTEL", "9MOBILE"].map((net) => {
@@ -628,9 +651,9 @@ export default function AdminDataPricing() {
                   <button
                     key={net}
                     onClick={() => setActiveNetwork(net)}
-                    className={`px-5 py-2 rounded-lg font-semibold text-sm transition-all duration-200 ${active
-                      ? "bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md shadow-orange-500/20"
-                      : "text-gray-400 hover:text-white hover:bg-gray-800"
+                    className={`px-4 py-2 rounded-lg font-semibold text-xs sm:text-sm transition-all duration-200 ${active
+                      ? "bg-brand-500 text-brand-500-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground hover:bg-muted"
                       }`}
                   >
                     {net}
@@ -646,9 +669,9 @@ export default function AdminDataPricing() {
                   <button
                     key={prov}
                     onClick={() => setActiveCableProvider(prov)}
-                    className={`px-5 py-2 rounded-lg font-semibold text-sm transition-all duration-200 ${active
-                      ? "bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-500/20"
-                      : "text-gray-400 hover:text-white hover:bg-gray-800"
+                    className={`px-4 py-2 rounded-lg font-semibold text-xs sm:text-sm transition-all duration-200 ${active
+                      ? "bg-brand-500 text-brand-500-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground hover:bg-muted"
                       }`}
                   >
                     {prov}
@@ -659,41 +682,41 @@ export default function AdminDataPricing() {
           )}
 
           <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="text"
               placeholder={catalogView === "data" ? "Search plan name or code..." : "Search cable package or code..."}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 bg-gray-950 border-gray-800 text-white text-sm focus:border-orange-500"
+              className="pl-9 bg-background border-border text-foreground text-sm focus:border-brand-400"
             />
           </div>
         </div>
 
         {/* Interactive Pricing Grid (Data Bundles or Cable TV Packages) */}
         {catalogView === "cable" ? (
-          <Card className="bg-gray-900/80 border-gray-800 backdrop-blur-md overflow-hidden">
-            <CardHeader className="p-4 border-b border-gray-800">
-              <CardTitle className="text-lg font-semibold text-white flex items-center justify-between">
+          <Card className="bg-card border-border overflow-hidden">
+            <CardHeader className="p-4 border-b border-border">
+              <CardTitle className="text-base sm:text-lg font-semibold text-foreground flex items-center justify-between gap-2">
                 <span>{activeCableProvider} Cable TV Pricing Catalog (Live ClubKonnect Wholesale Costs)</span>
-                <span className="text-xs text-gray-400 font-normal">
+                <span className="text-xs text-muted-foreground font-normal shrink-0">
                   Showing {providerCablePackages.length} packages
                 </span>
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
               {loading ? (
-                <div className="p-12 text-center text-gray-400">
-                  <RefreshCw className="w-8 h-8 animate-spin mx-auto text-purple-500 mb-3" />
+                <div className="p-12 text-center text-muted-foreground">
+                  <RefreshCw className="w-8 h-8 animate-spin mx-auto text-brand-400 mb-3" />
                   Loading cable packages catalog...
                 </div>
               ) : providerCablePackages.length === 0 ? (
-                <div className="p-12 text-center text-gray-400">
+                <div className="p-12 text-center text-muted-foreground">
                   No packages found for {activeCableProvider}. Click "Sync All ClubKonnect Bills" above.
                 </div>
               ) : (
-                <table className="w-full text-left text-sm text-gray-300">
-                  <thead className="bg-gray-950 text-xs text-gray-400 uppercase tracking-wider border-b border-gray-800">
+                <table className="w-full text-left text-sm text-foreground">
+                  <thead className="bg-panel text-xs text-muted-foreground uppercase tracking-wider border-b border-border">
                     <tr>
                       <th className="px-4 py-3">Package Details</th>
                       <th className="px-4 py-3 text-right">ClubKonnect Cost</th>
@@ -704,17 +727,17 @@ export default function AdminDataPricing() {
                       <th className="px-4 py-3 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-800/60">
+                  <tbody className="divide-y divide-border">
                     {providerCablePackages.map((pkg) => (
-                      <tr key={pkg.id} className="hover:bg-gray-800/40 transition-colors">
+                      <tr key={pkg.id} className="hover:bg-muted/40 transition-colors">
                         <td className="px-4 py-3">
-                          <div className="font-semibold text-white">{pkg.packageName}</div>
-                          <div className="text-xs text-gray-400 mt-0.5">Code: {pkg.packageId}</div>
+                          <div className="font-semibold text-foreground">{pkg.packageName}</div>
+                          <div className="text-xs text-muted-foreground mt-0.5">Code: {pkg.packageId}</div>
                         </td>
-                        <td className="px-4 py-3 text-right font-mono text-gray-300">
+                        <td className="px-4 py-3 text-right font-mono text-muted-foreground">
                           ₦{Number(pkg.costPrice || 0).toLocaleString()}
                         </td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold text-white">
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-foreground">
                           ₦{Number(pkg.faceAmount || 0).toLocaleString()}
                         </td>
                         <td className="px-4 py-3 text-right">
@@ -724,14 +747,14 @@ export default function AdminDataPricing() {
                             placeholder="Default"
                             value={pkg.customDisplayPrice ?? ""}
                             onChange={(e) => handleCableFieldChange(pkg.id, "customDisplayPrice", e.target.value)}
-                            className="w-28 text-right bg-gray-950 border-gray-800 text-white text-xs h-8 ml-auto focus:border-purple-500"
+                            className="w-28 text-right bg-background border-border text-foreground text-xs h-8 ml-auto focus:border-brand-400"
                           />
                         </td>
                         <td className="px-4 py-3 text-right font-mono">
-                          <span className={Number(pkg.profit || 0) >= 0 ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
+                          <span className={Number(pkg.profit || 0) >= 0 ? "text-emerald-500 dark:text-emerald-400 font-bold" : "text-rose-500 dark:text-rose-400 font-bold"}>
                             ₦{Number(pkg.profit || 0).toLocaleString()}
                           </span>
-                          <div className="text-[10px] text-gray-400">
+                          <div className="text-[10px] text-muted-foreground">
                             CB: ₦{Number(pkg.cashbackAmount || 0).toLocaleString()}
                           </div>
                         </td>
@@ -739,8 +762,8 @@ export default function AdminDataPricing() {
                           <button
                             onClick={() => handleCableFieldChange(pkg.id, "isActive", pkg.isActive === false)}
                             className={`text-xs font-semibold px-2 py-1 rounded transition-all ${pkg.isActive !== false
-                                ? "text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20"
-                                : "text-gray-500 bg-gray-800 opacity-60 hover:opacity-100"
+                                ? "text-emerald-500 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20"
+                                : "text-muted-foreground bg-muted opacity-70 hover:opacity-100"
                               }`}
                           >
                             {pkg.isActive !== false ? "Active" : "Disabled"}
@@ -752,8 +775,8 @@ export default function AdminDataPricing() {
                             onClick={() => handleUpdateCablePackage(pkg)}
                             disabled={savingRowId === pkg.id}
                             className={`text-xs h-8 px-3 transition-all ${pkg._dirty
-                                ? "bg-purple-600 hover:bg-purple-500 text-white font-bold"
-                                : "bg-purple-500/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/40"
+                                ? "bg-brand-500 hover:brightness-110 text-brand-500-foreground font-bold"
+                                : "bg-brand-tint hover:bg-brand-500 text-brand-400 hover:text-brand-500-foreground border border-brand-400/30"
                               }`}
                           >
                             <Save className="w-3.5 h-3.5 mr-1" />
@@ -768,19 +791,19 @@ export default function AdminDataPricing() {
             </CardContent>
           </Card>
         ) : (
-          <Card className="bg-gray-900/80 border-gray-800 backdrop-blur-md overflow-hidden">
-            <CardHeader className="p-4 border-b border-gray-800">
-              <CardTitle className="text-lg font-semibold text-white flex items-center justify-between">
+          <Card className="bg-card border-border overflow-hidden">
+            <CardHeader className="p-4 border-b border-border">
+              <CardTitle className="text-base sm:text-lg font-semibold text-foreground flex items-center justify-between gap-2">
                 <span>{activeNetwork} Data Plan Pricing Catalog</span>
-                <span className="text-xs text-gray-400 font-normal">
+                <span className="text-xs text-muted-foreground font-normal shrink-0">
                   Showing {networkPlans.length} plans
                 </span>
               </CardTitle>
             </CardHeader>
             {networkPlans.some((p) => p.fallbackApplied) && (
-              <div className="bg-rose-500/10 border-b border-rose-500/20 px-4 py-2.5 text-xs text-rose-300 flex items-center justify-between">
+              <div className="bg-rose-500/10 border-b border-rose-500/20 px-4 py-2.5 text-xs text-rose-500 dark:text-rose-300 flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <AlertCircle className="w-4 h-4 text-rose-500 dark:text-rose-400 shrink-0" />
                   <span>
                     <strong>Sync Warning:</strong> {networkPlans.filter((p) => p.fallbackApplied).length} plans in {activeNetwork} have fallback defaults applied due to missing fields. Check logs or re-sync with ClubKonnect.
                   </span>
@@ -789,17 +812,17 @@ export default function AdminDataPricing() {
             )}
             <CardContent className="p-0 overflow-x-auto">
               {loading ? (
-                <div className="p-12 text-center text-gray-400">
-                  <RefreshCw className="w-8 h-8 animate-spin mx-auto text-orange-500 mb-3" />
+                <div className="p-12 text-center text-muted-foreground">
+                  <RefreshCw className="w-8 h-8 animate-spin mx-auto text-brand-400 mb-3" />
                   Loading pricing configuration catalog...
                 </div>
               ) : networkPlans.length === 0 ? (
-                <div className="p-12 text-center text-gray-400">
-                  No data plans found for {activeNetwork}. Click "Sync ClubKonnect Costs" above.
+                <div className="p-12 text-center text-muted-foreground">
+                  No data plans found for {activeNetwork}. Click "Sync All ClubKonnect Bills" above.
                 </div>
               ) : (
-                <table className="w-full text-left text-sm text-gray-300">
-                  <thead className="bg-gray-950 text-xs text-gray-400 uppercase tracking-wider border-b border-gray-800">
+                <table className="w-full text-left text-sm text-foreground">
+                  <thead className="bg-panel text-xs text-muted-foreground uppercase tracking-wider border-b border-border">
                     <tr>
                       <th className="px-4 py-3">Plan Details</th>
                       <th className="px-4 py-3 text-right">Wholesale Cost</th>
@@ -812,29 +835,28 @@ export default function AdminDataPricing() {
                       <th className="px-4 py-3 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-800/60">
+                  <tbody className="divide-y divide-border">
                     {networkPlans.map((plan) => {
                       const isManual = plan.overrideMode === "MANUAL";
                       const isHero = plan.isHero;
                       const profitVal = Number(plan.profit || 0);
 
                       return (
-                        <tr key={plan.id} className="hover:bg-gray-800/40 transition-colors">
-                          {/* Plan Title */}
+                        <tr key={plan.id} className="hover:bg-muted/40 transition-colors">
                           <td className="px-4 py-3">
-                            <div className="font-semibold text-white">{plan.planName}</div>
-                            <div className="text-xs text-gray-400 flex items-center gap-2 mt-0.5">
+                            <div className="font-semibold text-foreground">{plan.planName}</div>
+                            <div className="text-xs text-muted-foreground flex items-center gap-2 mt-0.5">
                               <span>Code: {plan.planId}</span>
                               <span>•</span>
                               <span>{plan.validity_period || plan.validity || "30 Days"}</span>
                               {isHero && (
-                                <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] px-1.5 py-0.5 rounded font-bold">
+                                <span className="bg-amber-500/15 text-amber-500 dark:text-amber-300 border border-amber-500/30 text-[10px] px-1.5 py-0.5 rounded font-bold">
                                   HERO
                                 </span>
                               )}
                               {plan.fallbackApplied && (
                                 <span
-                                  className="bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] px-1.5 py-0.5 rounded font-bold cursor-help"
+                                  className="bg-rose-500/15 text-rose-500 dark:text-rose-300 border border-rose-500/30 text-[10px] px-1.5 py-0.5 rounded font-bold cursor-help"
                                   title={`Fallback defaults applied: ${plan.fallbackReasons?.join("; ") || plan.fallbackFields?.join(", ")}`}
                                 >
                                   FALLBACK: {plan.fallbackFields?.join(", ")}
@@ -843,12 +865,10 @@ export default function AdminDataPricing() {
                             </div>
                           </td>
 
-                          {/* Wholesale Cost */}
-                          <td className="px-4 py-3 text-right font-mono text-gray-300">
+                          <td className="px-4 py-3 text-right font-mono text-muted-foreground">
                             ₦{(plan.costPrice || 0).toLocaleString()}
                           </td>
 
-                          {/* Competitor Price Input */}
                           <td className="px-4 py-3 text-right">
                             <Input
                               type="number"
@@ -856,27 +876,25 @@ export default function AdminDataPricing() {
                               placeholder="None"
                               value={plan.competitorPrice ?? ""}
                               onChange={(e) => handleFieldChange(plan.id, "competitorPrice", e.target.value)}
-                              className="w-24 text-right bg-gray-950 border-gray-800 text-white text-xs h-8 ml-auto focus:border-amber-500 transition-colors"
+                              className="w-24 text-right bg-background border-border text-foreground text-xs h-8 ml-auto focus:border-brand-400 transition-colors"
                             />
                           </td>
 
-                          {/* Formula Calculated Selling Price */}
                           <td className="px-4 py-3 text-right font-mono font-semibold">
-                            <div className="text-white">
+                            <div className="text-foreground">
                               ₦{(plan.displayPrice || 0).toLocaleString()}
                             </div>
                             {isManual ? (
-                              <span className="inline-block text-[9px] font-semibold px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              <span className="inline-block text-[9px] font-semibold px-1 rounded bg-amber-500/15 text-amber-500 dark:text-amber-300 border border-amber-500/30">
                                 OVERRIDE
                               </span>
                             ) : isHero ? (
-                              <span className="inline-block text-[9px] font-semibold px-1 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                              <span className="inline-block text-[9px] font-semibold px-1 rounded bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 border border-emerald-500/30">
                                 FORMULA
                               </span>
                             ) : null}
                           </td>
 
-                          {/* Custom Display Price Override */}
                           <td className="px-4 py-3 text-right">
                             <Input
                               type="number"
@@ -884,14 +902,13 @@ export default function AdminDataPricing() {
                               placeholder="Auto"
                               value={plan.customDisplayPrice ?? ""}
                               onChange={(e) => handleFieldChange(plan.id, "customDisplayPrice", e.target.value)}
-                              className={`w-28 text-right bg-gray-950 text-xs h-8 ml-auto transition-all ${isManual
-                                  ? "text-amber-300 font-bold border-amber-500/60 bg-amber-500/10 focus:border-amber-400"
-                                  : "text-gray-300 border-gray-800 hover:border-gray-700 focus:border-orange-500"
+                              className={`w-28 text-right bg-background text-xs h-8 ml-auto transition-all ${isManual
+                                  ? "text-amber-500 dark:text-amber-300 font-bold border-amber-500/60 bg-amber-500/10 focus:border-amber-400"
+                                  : "text-foreground border-border focus:border-brand-400"
                                 }`}
                             />
                           </td>
 
-                          {/* Mode Select */}
                           <td className="px-4 py-3 text-center">
                             <button
                               onClick={() =>
@@ -903,46 +920,45 @@ export default function AdminDataPricing() {
                               }
                               title={isManual ? "Click to switch back to formula pricing" : "Click to activate manual override price"}
                               className={`text-[11px] font-semibold px-2 py-1 rounded-md border transition-all ${isManual
-                                  ? "bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30"
-                                  : "bg-gray-800 text-gray-400 border-gray-700 hover:text-white hover:bg-gray-700"
+                                  ? "bg-amber-500/15 text-amber-500 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/25"
+                                  : "bg-muted text-muted-foreground border-border hover:text-foreground"
                                 }`}
                             >
                               {isManual ? "MANUAL" : "AUTO"}
                             </button>
                           </td>
 
-                          {/* Net Profit */}
                           <td className="px-4 py-3 text-right font-mono font-bold">
-                            <span className={profitVal >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                            <span className={profitVal >= 0 ? "text-emerald-500 dark:text-emerald-400" : "text-rose-500 dark:text-rose-400"}>
                               ₦{profitVal.toLocaleString()}
                             </span>
-                            <div className="text-[10px] text-gray-400 font-normal">
-                              CB: ₦{(plan.cashbackAmount || 0).toLocaleString()} ({((plan.cashbackRate || 0) * 100).toFixed(1)}%)
+                            <div className="text-[10px] text-muted-foreground font-normal">
+                              {Math.max(0, Number(plan.displayPrice || 0) - Number(plan.costPrice || 0)) <= 0
+                                ? "₦0 cashback (no profit)"
+                                : `CB: ₦${(plan.cashbackAmount || 0).toLocaleString()} (${Math.round((plan.cashbackRate || 0) * 100)}% of ₦${Math.max(0, Number(plan.displayPrice || 0) - Number(plan.costPrice || 0)).toLocaleString()} profit)`}
                             </div>
                           </td>
 
-                          {/* Active Toggle */}
                           <td className="px-4 py-3 text-center">
                             <button
                               onClick={() => handleFieldChange(plan.id, "isActive", !plan.isActive)}
                               className={`text-xs font-semibold px-2 py-1 rounded transition-all ${plan.isActive !== false
-                                ? "text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20"
-                                : "text-gray-500 bg-gray-800 opacity-60 hover:opacity-100"
+                                ? "text-emerald-500 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20"
+                                : "text-muted-foreground bg-muted opacity-70 hover:opacity-100"
                                 }`}
                             >
                               {plan.isActive !== false ? "Active" : "Disabled"}
                             </button>
                           </td>
 
-                          {/* Save Action */}
                           <td className="px-4 py-3 text-right">
                             <Button
                               size="sm"
                               onClick={() => handleUpdatePlan(plan)}
                               disabled={savingRowId === plan.id}
                               className={`text-xs h-8 px-3 transition-all ${plan._dirty
-                                  ? "bg-amber-500 hover:bg-amber-600 text-white font-bold shadow-md shadow-amber-500/25 border-transparent"
-                                  : "bg-orange-500/20 hover:bg-orange-500 text-orange-300 hover:text-white border border-orange-500/40"
+                                  ? "bg-brand-500 hover:brightness-110 text-brand-500-foreground font-bold shadow-sm border-transparent"
+                                  : "bg-brand-tint hover:bg-brand-500 text-brand-400 hover:text-brand-500-foreground border border-brand-400/30"
                                 }`}
                             >
                               <Save className="w-3.5 h-3.5 mr-1" />
@@ -961,26 +977,36 @@ export default function AdminDataPricing() {
 
         {/* Global Configuration Modal */}
         <Dialog open={isConfigModalOpen} onOpenChange={setIsConfigModalOpen}>
-          <DialogContent className="bg-gray-900 border-gray-800 text-white max-w-xl">
+          <DialogContent className="bg-card border-border text-foreground max-w-xl">
             <DialogHeader>
               <DialogTitle className="text-xl font-bold flex items-center gap-2">
-                <Sliders className="w-5 h-5 text-orange-400" />
+                <Sliders className="w-5 h-5 text-brand-400" />
                 Global Pricing Parameters
               </DialogTitle>
-              <DialogDescription className="text-gray-400 text-sm">
-                Configure default network markup rates, cashback payouts, and competitor undercut rules.
+              <DialogDescription className="text-muted-foreground text-sm">
+                Configure default network markup rates, profit-share cashback payouts (capped at{" "}
+                {Math.round(MAX_DATA_PROFIT_CASHBACK_RATE * 100)}% of profit), and competitor undercut rules.
               </DialogDescription>
             </DialogHeader>
 
             <div className="space-y-4 py-2">
+              <div className="rounded-lg border border-brand-400/25 bg-brand-tint px-3 py-2 text-[11px] text-foreground">
+                <strong className="text-brand-400">Profit-Share Guardrail:</strong>{" "}
+                Cashback is calculated strictly from platform profit (Selling Price &minus; ClubKonnect Cost), floored to whole Naira.
+                Example: ₦200 sell &minus; ₦100 cost = ₦100 profit &rarr; <strong>₦40 cashback</strong> (40%) +{" "}
+                <strong>₦60 retained profit</strong> (60%).
+              </div>
               <div className="grid grid-cols-2 gap-4">
                 {["MTN", "GLO", "AIRTEL", "9MOBILE"].map((net) => {
-                  const netConfig = editGlobalConfig.networks?.[net] || { marginRate: 0.25, cashbackRate: 0.02 };
+                  const netConfig = editGlobalConfig.networks?.[net] || {
+                    marginRate: 0.25,
+                    cashbackRate: DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+                  };
                   return (
-                    <div key={net} className="p-3 bg-gray-950 rounded-xl border border-gray-800 space-y-2">
-                      <h4 className="font-semibold text-sm text-white">{net} Settings</h4>
+                    <div key={net} className="p-3 bg-panel rounded-xl border border-border space-y-2">
+                      <h4 className="font-semibold text-sm text-foreground">{net} Settings</h4>
                       <div>
-                        <Label className="text-xs text-gray-400">Margin % (Over Cost)</Label>
+                        <Label className="text-xs text-muted-foreground">Margin % (Over Cost)</Label>
                         <Input
                           type="number"
                           onWheel={(e) => e.currentTarget.blur()}
@@ -993,20 +1019,24 @@ export default function AdminDataPricing() {
                                 ...prev.networks,
                                 [net]: {
                                   ...netConfig,
-                                  marginRate: parseFloat(e.target.value) || 0,
+                                  marginRate: Math.max(0, parseFloat(e.target.value) || 0),
                                 },
                               },
                             }))
                           }
-                          className="bg-gray-900 border-gray-800 text-white text-xs mt-1"
+                          className="bg-background border-border text-foreground text-xs mt-1"
                         />
                       </div>
                       <div>
-                        <Label className="text-xs text-gray-400">Cashback % (Of Selling Price)</Label>
+                        <Label className="text-xs text-muted-foreground">
+                          Cashback Share of Profit (0.40 = 40%, max 0.70)
+                        </Label>
                         <Input
                           type="number"
                           onWheel={(e) => e.currentTarget.blur()}
-                          step="0.001"
+                          step="0.05"
+                          min="0"
+                          max={MAX_DATA_PROFIT_CASHBACK_RATE}
                           value={netConfig.cashbackRate}
                           onChange={(e) =>
                             setEditGlobalConfig((prev) => ({
@@ -1015,12 +1045,12 @@ export default function AdminDataPricing() {
                                 ...prev.networks,
                                 [net]: {
                                   ...netConfig,
-                                  cashbackRate: parseFloat(e.target.value) || 0,
+                                  cashbackRate: clampDataProfitCashbackRate(e.target.value, 0),
                                 },
                               },
                             }))
                           }
-                          className="bg-gray-900 border-gray-800 text-white text-xs mt-1"
+                          className="bg-background border-border text-foreground text-xs mt-1"
                         />
                       </div>
                     </div>
@@ -1028,15 +1058,15 @@ export default function AdminDataPricing() {
                 })}
               </div>
 
-              <div className="p-3 bg-gray-950 rounded-xl border border-gray-800 space-y-3">
-                <h4 className="font-semibold text-sm text-amber-400 flex items-center gap-1.5">
+              <div className="p-3 bg-panel rounded-xl border border-border space-y-3">
+                <h4 className="font-semibold text-sm text-brand-400 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4" />
-                  Competitor Undercut & Hero Rules
+                  Competitor Undercut &amp; Hero Rules
                 </h4>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <Label className="text-xs text-gray-400">Undercut Spread Min (₦)</Label>
+                    <Label className="text-xs text-muted-foreground">Undercut Spread Min (₦)</Label>
                     <Input
                       type="number"
                       onWheel={(e) => e.currentTarget.blur()}
@@ -1047,12 +1077,12 @@ export default function AdminDataPricing() {
                           undercutSpreadMin: parseFloat(e.target.value) || 0,
                         }))
                       }
-                      className="bg-gray-900 border-gray-800 text-white text-xs mt-1"
+                      className="bg-background border-border text-foreground text-xs mt-1"
                     />
                   </div>
 
                   <div>
-                    <Label className="text-xs text-gray-400">Undercut Discount (₦)</Label>
+                    <Label className="text-xs text-muted-foreground">Undercut Discount (₦)</Label>
                     <Input
                       type="number"
                       onWheel={(e) => e.currentTarget.blur()}
@@ -1063,12 +1093,12 @@ export default function AdminDataPricing() {
                           undercutDiscount: parseFloat(e.target.value) || 0,
                         }))
                       }
-                      className="bg-gray-900 border-gray-800 text-white text-xs mt-1"
+                      className="bg-background border-border text-foreground text-xs mt-1"
                     />
                   </div>
 
                   <div>
-                    <Label className="text-xs text-gray-400">Large Plan Threshold (₦)</Label>
+                    <Label className="text-xs text-muted-foreground">Large Plan Threshold (₦)</Label>
                     <Input
                       type="number"
                       onWheel={(e) => e.currentTarget.blur()}
@@ -1079,42 +1109,46 @@ export default function AdminDataPricing() {
                           largePlanThreshold: parseFloat(e.target.value) || 0,
                         }))
                       }
-                      className="bg-gray-900 border-gray-800 text-white text-xs mt-1"
+                      className="bg-background border-border text-foreground text-xs mt-1"
                     />
                   </div>
 
                   <div>
-                    <Label className="text-xs text-gray-400">Hero Cashback % (0.005 = 0.5%)</Label>
+                    <Label className="text-xs text-muted-foreground">
+                      Hero Profit-Share Cashback (0.40 = 40%, max 0.70)
+                    </Label>
                     <Input
                       type="number"
                       onWheel={(e) => e.currentTarget.blur()}
-                      step="0.001"
-                      value={editGlobalConfig.heroCashbackRate ?? 0.005}
+                      step="0.05"
+                      min="0"
+                      max={MAX_DATA_PROFIT_CASHBACK_RATE}
+                      value={editGlobalConfig.heroCashbackRate ?? DEFAULT_DATA_PROFIT_CASHBACK_RATE}
                       onChange={(e) =>
                         setEditGlobalConfig((prev) => ({
                           ...prev,
-                          heroCashbackRate: parseFloat(e.target.value) || 0,
+                          heroCashbackRate: clampDataProfitCashbackRate(e.target.value, 0),
                         }))
                       }
-                      className="bg-gray-900 border-gray-800 text-white text-xs mt-1"
+                      className="bg-background border-border text-foreground text-xs mt-1"
                     />
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-3 pt-3 border-t border-gray-800">
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-border">
               <Button
                 variant="outline"
                 onClick={() => setIsConfigModalOpen(false)}
-                className="bg-gray-800 text-gray-300 border-gray-700"
+                className="bg-panel text-muted-foreground border-border"
               >
                 Cancel
               </Button>
               <Button
                 onClick={handleSaveGlobalConfig}
                 disabled={savingGlobal}
-                className="bg-orange-500 hover:bg-orange-600 text-white"
+                className="bg-brand-500 hover:brightness-110 text-brand-500-foreground font-semibold"
               >
                 {savingGlobal ? "Saving..." : "Save Global Rules"}
               </Button>
@@ -1122,6 +1156,6 @@ export default function AdminDataPricing() {
           </DialogContent>
         </Dialog>
       </div>
-    </DashboardLayout>
+    </AdminLayout>
   );
 }

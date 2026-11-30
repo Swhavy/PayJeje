@@ -23,6 +23,8 @@ import {
   RefreshCw,
   LayoutGrid,
   Building2,
+  LifeBuoy,
+  ShieldCheck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,7 +47,12 @@ import { toast } from "sonner";
 import { useFCM } from "./hooks/useFCM";
 import useCloudfunc from "./useCloudfunc";
 import { formatNaira, formatPoints } from "@/lib/format";
+import { FEATURES } from "@/lib/featureFlags";
 import { cn } from "@/lib/utils";
+import { ASSISTANT_NAME, shouldShowPadiLauncher } from "@/lib/padiConfig";
+import PadiFloatingChat from "@/components/padi/PadiFloatingChat";
+import PullToRefresh from "@/components/ui/PullToRefresh";
+import { getAdminRoleLabel, normalizeAdminRole } from "@shared/adminRoles";
 
 let sessionCatalogRefreshTriggered = false;
 
@@ -59,9 +66,12 @@ const SERVICE_ROUTES = [
   { id: "data", label: "Mobile Data", description: "Bundle plans", icon: Wifi, href: "/services/data" },
   { id: "bills", label: "Pay Bills", description: "Light & cable", icon: Zap, href: "/services/bills" },
   { id: "meals", label: "Meals", description: "Campus deals", icon: Utensils, href: "/services/meals" },
-  { id: "giftcards", label: "Gift Cards", description: "Redeem points", icon: Gift, href: "/services/giftcards" },
+  ...(FEATURES.GIFT_CARDS
+    ? [{ id: "giftcards", label: "Gift Cards", description: "Redeem points", icon: Gift, href: "/services/giftcards" }]
+    : []),
   { id: "referrals", label: "Referrals", description: "Invite & earn", icon: Users, href: "/referrals" },
   { id: "history", label: "Transactions", description: "All receipts", icon: History, href: "/billhistory" },
+  { id: "help", label: `${ASSISTANT_NAME} Help`, description: "Support & issues", icon: LifeBuoy, href: "/support/disputes" },
 ];
 
 export default function DashboardLayout({ children }) {
@@ -82,6 +92,13 @@ export default function DashboardLayout({ children }) {
     accountReference,
     accountNumber: account,
   } = user;
+
+  const isSuspendedAccount = String(user?.status || "").trim().toLowerCase() === "suspended";
+  const effectiveAdminRole = !isSuspendedAccount
+    ? normalizeAdminRole(user?.adminRole, user?.isAdmin === true || user?.role === "admin")
+    : null;
+  const isAdminUser = Boolean(effectiveAdminRole);
+  const adminRoleLabel = effectiveAdminRole ? getAdminRoleLabel(effectiveAdminRole) : null;
 
   const hasWallet = Boolean(
     account ||
@@ -192,6 +209,14 @@ export default function DashboardLayout({ children }) {
     } finally {
       setIsRefreshingBalance(false);
     }
+  };
+
+  const handlePullRefresh = async () => {
+    await refreshWalletBalance(false);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("paywaka:pull-refresh"));
+    }
+    toast.success("Account & balance refreshed");
   };
 
   useEffect(() => {
@@ -307,11 +332,14 @@ export default function DashboardLayout({ children }) {
     { id: "data", label: "Data", icon: Wifi, href: "/services/data" },
     { id: "bills", label: "Pay Bills", icon: Zap, href: "/services/bills" },
     { id: "history", label: "Transactions", icon: History, href: "/billhistory" },
-    { id: "giftcards", label: "Gift Cards", icon: Gift, href: "/services/giftcards" },
+    ...(FEATURES.GIFT_CARDS
+      ? [{ id: "giftcards", label: "Gift Cards", icon: Gift, href: "/services/giftcards" }]
+      : []),
     { id: "meals", label: "Meal Coupons", icon: Utensils, href: "/services/meals" },
     { id: "referrals", label: "Referrals", icon: Users, href: "/referrals" },
     { id: "wallet", label: "Wallet", icon: Wallet, href: "/wallet" },
     { id: "settings", label: "Settings", icon: Settings, href: "/settings" },
+    { id: "help", label: `${ASSISTANT_NAME} Help`, icon: LifeBuoy, href: "/support/disputes" },
   ];
 
   const pathnameLower = location.pathname.toLowerCase();
@@ -368,6 +396,17 @@ export default function DashboardLayout({ children }) {
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2">
+              {isAdminUser && (
+                <Link
+                  to="/admin"
+                  title={`Open Admin Console (${adminRoleLabel})`}
+                  className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-pill bg-brand-tint border border-brand-400/35 text-xs font-bold text-brand-400 hover:bg-brand-500/20 transition-colors"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>Admin</span>
+                </Link>
+              )}
+
               {/* Theme Toggle (44x44px tap target) */}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -439,6 +478,15 @@ export default function DashboardLayout({ children }) {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="bg-popover border-border rounded-panel">
+                  {isAdminUser && (
+                    <DropdownMenuItem
+                      className="min-h-11 text-brand-400 font-bold hover:bg-brand-tint focus:bg-brand-tint"
+                      onClick={() => navigate("/admin")}
+                    >
+                      <ShieldCheck className="mr-2.5 h-4 w-4 text-brand-400" />
+                      <span>Admin Console</span>
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem
                     className="min-h-11 text-popover-foreground hover:bg-muted"
                     onClick={() => navigate("/settings")}
@@ -496,6 +544,23 @@ export default function DashboardLayout({ children }) {
                 </Link>
               );
             })}
+
+            {isAdminUser && (
+              <div className="pt-2 mt-2 border-t border-border/70">
+                <Link
+                  to="/admin"
+                  className="w-full min-h-11 flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-panel text-sm font-bold bg-brand-tint/80 border border-brand-400/30 text-brand-400 hover:bg-brand-500/20 transition-all pw-pressable"
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <ShieldCheck className="h-4.5 w-4.5 shrink-0 text-brand-400" />
+                    <span className="truncate">Admin Console</span>
+                  </span>
+                  <span className="rounded-md bg-background/70 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-brand-400 border border-brand-400/25 shrink-0">
+                    {adminRoleLabel}
+                  </span>
+                </Link>
+              </div>
+            )}
           </nav>
 
           {/* Sidebar footer: Virtual Bank widget matching Wallet page */}
@@ -595,13 +660,15 @@ export default function DashboardLayout({ children }) {
 
         {/* Main Content — standardized 16px / 24px / 32px gutters, document scrolls natively */}
         <main className="flex-1 min-w-0">
-          <div className="max-w-7xl mx-auto w-full px-4 py-4 md:px-6 md:py-6 lg:px-8 lg:py-6 pb-bottom-nav-safe lg:pb-8">
-            {sessionTimeout ? (
-              <SessionGuard timeout={sessionTimeout}>{children}</SessionGuard>
-            ) : (
-              children
-            )}
-          </div>
+          <PullToRefresh onRefresh={handlePullRefresh}>
+            <div className="max-w-7xl mx-auto w-full px-4 py-4 md:px-6 md:py-6 lg:px-8 lg:py-6 pb-bottom-nav-safe lg:pb-8">
+              {sessionTimeout ? (
+                <SessionGuard timeout={sessionTimeout}>{children}</SessionGuard>
+              ) : (
+                children
+              )}
+            </div>
+          </PullToRefresh>
         </main>
       </div>
 
@@ -752,6 +819,25 @@ export default function DashboardLayout({ children }) {
               </Link>
             );
           })}
+          {isAdminUser && (
+            <Link
+              to="/admin"
+              onClick={() => setIsServicesSheetOpen(false)}
+              className="pw-pressable pw-panel p-3.5 flex items-center gap-3 border-brand-400/40 bg-brand-tint/70 col-span-2"
+            >
+              <div className="h-10 w-10 pw-tile">
+                <ShieldCheck className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <span className="block text-sm font-bold text-brand-400 truncate">
+                  Admin Console
+                </span>
+                <span className="block text-caption text-muted-foreground truncate">
+                  {adminRoleLabel || "Platform Operations"}
+                </span>
+              </div>
+            </Link>
+          )}
         </div>
       </ModalPortal>
 
@@ -764,6 +850,8 @@ export default function DashboardLayout({ children }) {
           isClose={() => setAccountPopup(false)}
         />
       )}
+
+      {shouldShowPadiLauncher(location.pathname) && <PadiFloatingChat />}
     </div>
   );
 }

@@ -37,6 +37,16 @@ export const ThemeProvider = ({ children, defaultTheme = 'dark', storageKey = 'p
     const root = window.document.documentElement;
     root.classList.remove('light', 'dark');
     root.classList.add(theme);
+    const themeBg = theme === 'dark' ? '#040806' : '#F2F6F4';
+    root.style.backgroundColor = themeBg;
+
+    const themeMeta =
+      document.getElementById('pw-theme-color') ||
+      document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', themeBg);
+    }
+
     localStorage.setItem(storageKey, theme);
   }, [theme, storageKey]);
 

@@ -27,11 +27,13 @@ import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
+  linkWithCredential,
   sendEmailVerification,
   setPersistence,
+  signInWithCustomToken,
   signInWithPopup,
 } from "firebase/auth";
-import { setDoc, doc, getDoc, collection } from "firebase/firestore";
+import { setDoc, doc, getDoc, collection, Timestamp } from "firebase/firestore";
 import {
   addUserCred,
   changeUserPhoto,
@@ -39,6 +41,8 @@ import {
 } from "@/Features/userSlice";
 import { auth, db } from "@/firebaseConfig";
 import { toast, Toaster } from "sonner";
+import useCloudfunc from "@/components/useCloudfunc";
+import { validateAndCanonicalizeEmail } from "@shared/emailCanonicalizer";
 
 // For navigation
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -66,20 +70,9 @@ const GoogleIcon = () => (
   </svg>
 );
 
-const FacebookIcon = () => (
-  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="#1877F2">
-    <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-  </svg>
-);
-
-const XIcon = () => (
-  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-  </svg>
-);
-
 export default function RegisterPage() {
   const { appContext, setAppContext } = useSpinner();
+  const { checkCanonicalEmailAvailability, reconcileGoogleOAuthAccount } = useCloudfunc();
   const controlledInput = (e) => {
     const enter = { ...field, [e.target.id]: e.target.value };
     setField(enter);
@@ -148,14 +141,19 @@ export default function RegisterPage() {
     });
   };
 
-  const handleOAuthSignup = async (provider, providerName) => {
-    setOauthLoading(provider);
+  const handleOAuthSignup = async (provider, providerName = "Google") => {
+    setOauthLoading(providerName);
     setAppContext({ ...appContext, spinner: true });
     try {
       await setPersistence(auth, browserLocalPersistence);
-      const user = await signInWithPopup(auth, provider);
+      const authProvider = provider || new GoogleAuthProvider();
+      if (authProvider instanceof GoogleAuthProvider) {
+        authProvider.setCustomParameters({ prompt: "select_account" });
+      }
+      const user = await signInWithPopup(auth, authProvider);
+      let activeUser = user.user;
 
-      const uid = user.user.uid;
+      const uid = activeUser.uid;
       const userRef = doc(db, "users", uid);
       const achievements = doc(db, "users", uid, "achievements", "stats");
       const achievementsData = {
@@ -166,54 +164,155 @@ export default function RegisterPage() {
       };
 
       const docSnap = await getDoc(userRef);
-      const achievementSnap = await getDoc(achievements);
-      //if the user does not exist in the database create a new user
       if (!docSnap.exists()) {
+        const emailCheck = validateAndCanonicalizeEmail(activeUser.email || "");
+        if (!emailCheck.valid) {
+          await auth.signOut().catch(() => {});
+          setOauthLoading(null);
+          setAppContext({ ...appContext, spinner: false });
+          toast.error(emailCheck.message);
+          return;
+        }
+
+        let recon = null;
+        try {
+          recon = await reconcileGoogleOAuthAccount({ email: emailCheck.normalizedEmail });
+        } catch (reconErr) {
+          await auth.signOut().catch(() => {});
+          setOauthLoading(null);
+          setAppContext({ ...appContext, spinner: false });
+          toast.error(
+            reconErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
+              "Could not complete Google authentication. Please try again.",
+          );
+          return;
+        }
+
+        if (recon?.status === "reconciled_existing" && recon?.customToken) {
+          const customCred = await signInWithCustomToken(auth, recon.customToken);
+          activeUser = customCred.user;
+          const existingSnap = await getDoc(doc(db, "users", activeUser.uid));
+          const existingAchSnap = await getDoc(doc(db, "users", activeUser.uid, "achievements", "stats"));
+          const existingData = existingSnap.exists() ? existingSnap.data() : {};
+          dispatch(addUserCred({ ...existingData, uid: activeUser.uid }));
+          if (existingAchSnap.exists()) {
+            dispatch(updateAchievement(existingAchSnap.data()));
+          }
+          await Promise.allSettled([
+            setDoc(
+              doc(db, "users", activeUser.uid),
+              { lastLogin: Timestamp.fromDate(new Date()) },
+              { merge: true },
+            ),
+            setDoc(
+              doc(db, "users", activeUser.uid, "lastLogin", "details01"),
+              { lastLogin: Timestamp.fromDate(new Date()) },
+              { merge: true },
+            ),
+          ]);
+          toast.success("Signed in to your existing PayWaka account.");
+          setOauthLoading(null);
+          setAppContext({ ...appContext, spinner: false });
+          navigate("/dashboard");
+          return;
+        }
+
+        const displayName = String(
+          activeUser.displayName || emailCheck.normalizedEmail.split("@")[0] || "PayWaka User",
+        ).trim();
+        const nameParts = displayName.split(/\s+/).filter(Boolean);
+        const firstName = nameParts[0] || "PayWaka";
+        const lastName = nameParts.slice(1).join(" ") || "Member";
+
         const userData = {
-          userName: user.user.displayName,
-          userEmail: user.user.email,
-          userPhoto: user.user.photoURL,
+          firstName,
+          lastName,
+          userName: displayName,
+          userEmail: emailCheck.normalizedEmail,
+          canonicalEmail: emailCheck.canonicalEmail,
+          userPhoto: activeUser.photoURL || null,
+          userPhone: activeUser.phoneNumber || "",
           refferalsCount: 0,
           streak: 0,
           points: 0,
+          authProviders: ["google.com"],
         };
-        dispatch(addUserCred(userData));
+        dispatch(addUserCred({ ...userData, uid: activeUser.uid }));
         dispatch(updateAchievement(achievementsData));
-        dispatch(changeUserPhoto({ userPhoto: user.user.photoURL }));
-        setDoc(userRef, { ...userData, referredBy: field.refLink });
-        setDoc(achievements, achievementsData);
-        await sendEmailVerification(auth.currentUser);
+        if (activeUser.photoURL) {
+          dispatch(changeUserPhoto({ userPhoto: activeUser.photoURL }));
+        }
+        await setDoc(doc(db, "users", activeUser.uid), { ...userData, referredBy: field.refLink || "" }, { merge: true });
+        await setDoc(doc(db, "users", activeUser.uid, "achievements", "stats"), achievementsData, { merge: true });
+        await Promise.allSettled([
+          setDoc(
+            doc(db, "users", activeUser.uid),
+            { lastLogin: Timestamp.fromDate(new Date()) },
+            { merge: true },
+          ),
+          setDoc(
+            doc(db, "users", activeUser.uid, "lastLogin", "details01"),
+            { lastLogin: Timestamp.fromDate(new Date()) },
+            { merge: true },
+          ),
+        ]);
 
         setOauthLoading(null);
         setAppContext({ ...appContext, spinner: false });
-        //navigate("/useraccount");
-      }
-      //if the user exists in the database login the user
-      else {
-        const userData = docSnap.data();
-        dispatch(addUserCred(userData));
-        dispatch(updateAchievement(achievementSnap.data()));
-        console.log(userData);
-        userEmailVerified;
 
-        //navigate('/useraccount')
+        if (!activeUser.emailVerified) {
+          await sendEmailVerification(activeUser).catch(() => {});
+          setVerifiedEmail(true);
+        } else {
+          navigate("/dashboard");
+        }
+        return;
       }
+
+      // Existing PayWaka user logging in via Google from the Sign Up page
+      const achievementSnap = await getDoc(achievements);
+      const userData = docSnap.data() || {};
+      dispatch(addUserCred({ ...userData, uid }));
+      if (achievementSnap.exists()) {
+        dispatch(updateAchievement(achievementSnap.data()));
+      }
+      await Promise.allSettled([
+        setDoc(
+          userRef,
+          { lastLogin: Timestamp.fromDate(new Date()) },
+          { merge: true },
+        ),
+        setDoc(
+          doc(db, "users", uid, "lastLogin", "details01"),
+          { lastLogin: Timestamp.fromDate(new Date()) },
+          { merge: true },
+        ),
+      ]);
       setOauthLoading(null);
-      await setDoc(
-        userRef,
-        { lastLogin: Timestamp.fromDate(Date.now()) },
-        { merge: true },
-      );
-      await setDoc(
-        doc(db, "users", uid, "lastLogin", "details01"),
-        { lastLogin: Timestamp.fromDate(Date.now()) },
-        { merge: true },
-      );
+      setAppContext({ ...appContext, spinner: false });
+      await activeUser.reload().catch(() => {});
+      if (activeUser.emailVerified) {
+        navigate("/dashboard");
+      } else {
+        setVerifiedEmail(true);
+      }
     } catch (error) {
       setOauthLoading(null);
       setAppContext({ ...appContext, spinner: false });
       console.log("error occurred while logging in with google", error);
-      toast.error(`An error occurred while logging in with ${providerName}`);
+      if (error.code === "auth/popup-closed-by-user" || error.code === "auth/cancelled-popup-request") {
+        return;
+      }
+      if (error.code === "auth/account-exists-with-different-credential") {
+        toast.info(
+          "An account already exists with this email. Redirecting you to Sign In to link Google Sign-In.",
+        );
+        navigate("/auth/login", {
+          state: { prefillEmail: error.customData?.email || field.email || "" },
+        });
+        return;
+      }
+      toast.error(`An error occurred while signing in with ${providerName}.`);
     }
   };
 
@@ -232,9 +331,28 @@ export default function RegisterPage() {
         setAppContext({ ...appContext, spinner: false });
         return;
       }
+      const emailCheck = validateAndCanonicalizeEmail(field.email);
+      if (!emailCheck.valid) {
+        toast.error(emailCheck.message);
+        setIsLoading(false);
+        setAppContext({ ...appContext, spinner: false });
+        return;
+      }
+      try {
+        await checkCanonicalEmailAvailability({ email: emailCheck.normalizedEmail });
+      } catch (availErr) {
+        toast.error(
+          availErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
+            "This email (or an alias of it) is already registered.",
+        );
+        setIsLoading(false);
+        setAppContext({ ...appContext, spinner: false });
+        return;
+      }
+
       const userCredential = await createUserWithEmailAndPassword(
         auth,
-        field.email,
+        emailCheck.normalizedEmail,
         field.password,
       );
 
@@ -251,7 +369,8 @@ export default function RegisterPage() {
       const userData = {
         firstName: field["first-name"],
         lastName: field["last-name"],
-        userEmail: field.email,
+        userEmail: emailCheck.normalizedEmail,
+        canonicalEmail: emailCheck.canonicalEmail,
         userPhone: field.phone,
         userGender: field.gender,
         userName: field.userName,
@@ -314,15 +433,17 @@ export default function RegisterPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-5 pt-2 space-y-5">
-            {/* OAuth Buttons */}
+            {/* OAuth Button (Google) */}
             <div className="space-y-2.5">
               <Button
                 type="button"
                 variant="outline"
-                className="w-full h-10 text-sm"
-                onClick={() =>
-                  handleOAuthSignup(new GoogleAuthProvider(), "Google")
-                }
+                className="w-full h-11 text-sm font-semibold"
+                onClick={() => {
+                  const provider = new GoogleAuthProvider();
+                  provider.setCustomParameters({ prompt: "select_account" });
+                  handleOAuthSignup(provider, "Google");
+                }}
                 disabled={oauthLoading !== null}
               >
                 {oauthLoading === "Google" ? (
@@ -331,36 +452,6 @@ export default function RegisterPage() {
                   <GoogleIcon />
                 )}
                 <span className="ml-2">Continue with Google</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full h-10 text-sm"
-                onClick={() => handleOAuthSignup("facebook")}
-                disabled={oauthLoading !== null}
-              >
-                {oauthLoading === "facebook" ? (
-                  <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <FacebookIcon />
-                )}
-                <span className="ml-2">Continue with Facebook</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full h-10 text-sm"
-                onClick={() => handleOAuthSignup("twitter")}
-                disabled={oauthLoading !== null}
-              >
-                {oauthLoading === "twitter" ? (
-                  <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <XIcon />
-                )}
-                <span className="ml-2">Continue with X</span>
               </Button>
             </div>
 

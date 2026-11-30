@@ -186,6 +186,7 @@ export default function AirtimePage() {
         phone: phoneNumber,
         amount: numAmount,
         useCashback,
+        idempotencyKey: fundingMeta?.idempotencyKey,
         pin,
       });
 

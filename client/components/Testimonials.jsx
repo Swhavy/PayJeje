@@ -1,56 +1,12 @@
-import React, { useState, useEffect } from "react";
-import {
-  Star,
-  Quote,
-  ChevronLeft,
-  ChevronRight,
-  MessageSquare,
-} from "lucide-react";
-import { TESTIMONIALS } from "./data";
+import React from "react";
+import { Check, Sparkles } from "lucide-react";
+import { PRELAUNCH_PILLARS } from "./data";
 import ScrollFadeUp from "./ScrollFadeUp";
 
 export default function Testimonials() {
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
-  const [isMobile, setIsMobile] = useState(false);
-
-  // Check screen size to handle slide sizes dynamically
-  useEffect(() => {
-    const handleResize = () => {
-      setIsMobile(window.innerWidth < 768);
-    };
-    handleResize();
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
-
-  const totalSlides = isMobile ? TESTIMONIALS.length : TESTIMONIALS.length - 2;
-
-  // Auto-play interval
-  useEffect(() => {
-    if (isPaused) return;
-
-    const interval = setInterval(() => {
-      setActiveIndex((prev) => {
-        if (prev >= totalSlides - 1) return 0;
-        return prev + 1;
-      });
-    }, 4500);
-
-    return () => clearInterval(interval);
-  }, [isPaused, totalSlides]);
-
-  const handlePrev = () => {
-    setActiveIndex((prev) => (prev === 0 ? totalSlides - 1 : prev - 1));
-  };
-
-  const handleNext = () => {
-    setActiveIndex((prev) => (prev === totalSlides - 1 ? 0 : prev + 1));
-  };
-
   return (
     <section
-      id="reviews"
+      id="early-access"
       className="py-24 bg-[#050A08] border-b border-white/[0.06] relative overflow-hidden"
     >
       {/* Decorative Blur Backgrounds */}
@@ -59,116 +15,65 @@ export default function Testimonials() {
 
       <div className="max-w-7xl mx-auto px-6 relative z-10">
         {/* Section Header */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between mb-16 gap-6">
-          <div className="text-left">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-xs font-bold tracking-wider text-emerald-400 uppercase mb-4">
-              <MessageSquare className="w-3.5 h-3.5" /> LOVED BY NIGERIANS
-            </div>
-            <h2 className="font-display font-extrabold text-3xl sm:text-4xl md:text-5xl tracking-tight text-white">
-              Real people. <br className="hidden sm:block" />
-              <span className="text-emerald-400">Real cash rewards.</span>
-            </h2>
+        <div className="text-center max-w-2xl mx-auto mb-16 flex flex-col items-center">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-xs font-bold tracking-wider text-emerald-400 uppercase mb-4">
+            <Sparkles className="w-3.5 h-3.5" /> PRELAUNCH TRANSPARENCY
           </div>
-
-          {/* Slider Controls */}
-          <div className="flex items-center gap-3">
-            <button
-              onClick={handlePrev}
-              className="p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] text-slate-300 hover:text-white transition-all duration-200 cursor-pointer backdrop-blur-xl"
-              aria-label="Previous testimonials"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-            <button
-              onClick={handleNext}
-              className="p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.09] text-slate-300 hover:text-white transition-all duration-200 cursor-pointer backdrop-blur-xl"
-              aria-label="Next testimonials"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          </div>
+          <h2 className="font-display font-extrabold text-3xl sm:text-4xl md:text-5xl tracking-tight text-white">
+            What&apos;s live today, <br />
+            <span className="text-emerald-400">and what&apos;s next.</span>
+          </h2>
+          <p className="text-slate-400 text-sm sm:text-base leading-relaxed mt-4">
+            PayWaka is in active prelaunch — free for every user with no paid subscriptions. Here is an honest look at what works right now and what is rolling out next.
+          </p>
         </div>
 
-        {/* Carousel Viewport Wrapper */}
-        <ScrollFadeUp>
-          <div
-            className="overflow-hidden"
-            onMouseEnter={() => setIsPaused(true)}
-            onMouseLeave={() => setIsPaused(false)}
-          >
-            {/* Sliding Track */}
-            <div
-              className="flex transition-transform duration-700 ease-in-out gap-6"
-              style={{
-                transform: `translateX(-${activeIndex * (isMobile ? 100 : 34)}%)`,
-                width: isMobile ? `${TESTIMONIALS.length * 100}%` : "100%",
-              }}
-            >
-              {TESTIMONIALS.map((t) => (
-                <div
-                  key={t.id}
-                  className="w-full shrink-0 md:w-[calc(33.333%-16px)] flex flex-col justify-between p-6 rounded-[24px] bg-white/[0.035] border border-white/[0.09] backdrop-blur-2xl shadow-[0_24px_56px_-16px_rgba(0,0,0,0.65)] relative group transition-all duration-300 hover:border-emerald-400/35 hover:bg-white/[0.055]"
-                >
-                  {/* Decorative quote mark */}
-                  <Quote className="absolute top-4 right-4 w-10 h-10 text-emerald-400/10 group-hover:text-emerald-400/20 transition-colors pointer-events-none" />
+        {/* 3-Column Glassmorphic Prelaunch Pillars */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
+          {PRELAUNCH_PILLARS.map((pillar, index) => {
+            const badgeCls =
+              pillar.tone === "emerald"
+                ? "bg-emerald-500/15 border-emerald-400/35 text-emerald-300"
+                : pillar.tone === "amber"
+                  ? "bg-amber-500/15 border-amber-400/35 text-amber-300"
+                  : "bg-white/[0.06] border-white/[0.15] text-slate-300";
 
-                  {/* Stars block */}
-                  <div className="flex gap-1 mb-6">
-                    {Array.from({ length: t.stars }).map((_, i) => (
-                      <Star
-                        key={i}
-                        className="w-4 h-4 fill-[#F59E0B] stroke-none"
-                      />
-                    ))}
-                  </div>
+            return (
+              <ScrollFadeUp key={pillar.id} delay={index * 100} className="flex">
+                <div className="w-full p-6 sm:p-7 rounded-[24px] bg-white/[0.035] border border-white/[0.09] backdrop-blur-2xl shadow-[0_24px_56px_-16px_rgba(0,0,0,0.65)] flex flex-col justify-between transition-all duration-300 hover:border-emerald-400/35 hover:bg-white/[0.05] text-left">
+                  <div>
+                    <span
+                      className={`inline-flex items-center px-2.5 py-1 rounded-full border text-[10px] font-extrabold uppercase tracking-wider mb-5 ${badgeCls}`}
+                    >
+                      {pillar.badge}
+                    </span>
 
-                  {/* Testimonial Quote */}
-                  <p className="text-slate-100 text-sm sm:text-base leading-relaxed mb-8 font-normal italic text-left">
-                    "{t.quote}"
-                  </p>
+                    <h3 className="font-display font-extrabold text-xl text-white mb-2">
+                      {pillar.title}
+                    </h3>
+                    <p className="text-slate-400 text-xs sm:text-sm leading-relaxed mb-6">
+                      {pillar.summary}
+                    </p>
 
-                  {/* User Profile Info Card */}
-                  <div className="flex items-center gap-3 border-t border-white/[0.08] pt-4">
-                    <div className="relative w-11 h-11 rounded-full overflow-hidden bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center font-display font-bold text-xs text-emerald-300 shrink-0 shadow-[0_6px_18px_rgba(16,185,129,0.2)]">
-                      {t.avatarUrl ? (
-                        <img
-                          src={t.avatarUrl}
-                          alt={t.name}
-                          className="w-full h-full object-cover object-top"
-                        />
-                      ) : (
-                        t.avatarInitials
-                      )}
-                    </div>
-                    <div className="text-left">
-                      <h4 className="font-bold text-sm text-white">
-                        {t.name}
-                      </h4>
-                      <p className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">
-                        {t.city}, Nigeria
-                      </p>
-                    </div>
+                    <hr className="border-white/[0.08] mb-5" />
+
+                    <ul className="space-y-3.5">
+                      {pillar.items.map((item) => (
+                        <li key={item} className="flex items-start gap-2.5">
+                          <div className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-400 shrink-0 mt-0.5">
+                            <Check className="w-3 h-3" />
+                          </div>
+                          <span className="text-slate-200 text-xs sm:text-sm leading-snug">
+                            {item}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
-        </ScrollFadeUp>
-
-        {/* Carousel Dot Pagination Indicator */}
-        <div className="flex items-center justify-center gap-2 mt-12">
-          {Array.from({ length: totalSlides }).map((_, i) => (
-            <button
-              key={i}
-              onClick={() => setActiveIndex(i)}
-              className={`h-2.5 rounded-full transition-all duration-300 cursor-pointer ${
-                activeIndex === i
-                  ? "bg-emerald-400 w-8 shadow-md shadow-emerald-500/25"
-                  : "w-2.5 bg-white/15 hover:bg-white/35"
-              }`}
-              aria-label={`Go to slide ${i + 1}`}
-            />
-          ))}
+              </ScrollFadeUp>
+            );
+          })}
         </div>
       </div>
     </section>

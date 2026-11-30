@@ -41,17 +41,17 @@ console.log("MTN_6500.01 calculation output:", JSON.stringify(mtnRes, null, 2));
 // displayPrice = Math.max(6370, 6490) = 6490
 // isHero = true
 // ruleApplied = "COMPETITOR_UNDERCUT"
-// cashbackRate = heroCashbackRate = 0.005 (0.5%)
+// cashbackRate = heroCashbackRate = 0.40 (40% of profit)
 // Gross Margin = 6490 - 6305 = 185
-// Cashback (NEW) = Math.round(185 * 0.005 * 100) / 100 = 0.93
-// Profit = Math.round((6490 - 6305 - 0.93) * 100) / 100 = 184.07
+// Cashback (floored whole Naira) = Math.floor(185 * 0.40) = 74
+// Profit = 185 - 74 = 111
 assert(mtnRes.displayPrice === 6490, "displayPrice is ₦6,490 (Rule: COMPETITOR_UNDERCUT)");
 assert(mtnRes.isHero === true, "isHero is true");
-assert(mtnRes.cashbackRate === 0.005, "cashbackRate is 0.005 (0.5% Hero rate)");
-assert(mtnRes.cashbackAmount === 0.93, `cashbackAmount is ₦0.93 ((6490 - 6305) * 0.005 = 0.925 -> 0.93), got: ${mtnRes.cashbackAmount}`);
-assert(mtnRes.profit === 184.07, `Net profit is ₦184.07 (185 - 0.93), got: ${mtnRes.profit}`);
+assert(mtnRes.cashbackRate === 0.40, "cashbackRate is 0.40 (40% Hero profit-share)");
+assert(mtnRes.cashbackAmount === 74, `cashbackAmount is ₦74 (floor(185 * 0.40)), got: ${mtnRes.cashbackAmount}`);
+assert(mtnRes.profit === 111, `Net profit is ₦111 (185 - 74), got: ${mtnRes.profit}`);
 
-// Contrast with OLD formula:
+// Contrast with OLD selling-price formula:
 const oldCashbackAmount = Math.round(6490 * 0.005 * 100) / 100; // 32.45
 const oldProfit = Math.round((6490 - 6305 - oldCashbackAmount) * 100) / 100; // 152.55
 console.log(`\nComparison for MTN_6500.01:`);
@@ -59,40 +59,41 @@ console.log(`  Wholesale Cost:    ₦${mtnCost}`);
 console.log(`  Competitor Price:  ₦${mtnComp}`);
 console.log(`  Selling Price:     ₦${mtnRes.displayPrice}`);
 console.log(`  Gross Margin:      ₦${mtnRes.displayPrice - mtnCost}`);
-console.log(`  Cashback Rate:     ${(mtnRes.cashbackRate * 100).toFixed(1)}% (Hero)`);
-console.log(`  OLD Cashback:      ₦${oldCashbackAmount} (displayPrice * rate: ate 17.5% of gross margin)`);
+console.log(`  Cashback Rate:     ${(mtnRes.cashbackRate * 100).toFixed(0)}% of profit (Hero)`);
+console.log(`  OLD Cashback:      ₦${oldCashbackAmount}`);
 console.log(`  OLD Net Profit:    ₦${oldProfit}`);
-console.log(`  NEW Cashback:      ₦${mtnRes.cashbackAmount} ((displayPrice - costPrice) * rate: exactly 0.5% of gross margin)`);
+console.log(`  NEW Cashback:      ₦${mtnRes.cashbackAmount} (floor((displayPrice - costPrice) * 0.40))`);
 console.log(`  NEW Net Profit:    ₦${mtnRes.profit}\n`);
 
 // -------------------------------------------------------------
 // TEST 2: Standard Network Margin (Non-Hero) Cashback
 // -------------------------------------------------------------
 console.log("--- TEST 2: Non-Hero Standard Margin Plan ---");
-// Cost = 1000, no competitor price, MTN standard margin 30%, cashback 2.5%
+// Cost = 1000, no competitor price, MTN standard margin 30%, profit share 40%
 // displayPrice = Math.round((1000 * 1.30) / 10) * 10 = 1300
 // Gross margin = 1300 - 1000 = 300
-// Cashback = Math.round(300 * 0.025 * 100) / 100 = 7.50
-// Profit = 300 - 7.50 = 292.50
+// Cashback = floor(300 * 0.40) = 120
+// Profit = 300 - 120 = 180
 const stdRes = calculatePlanPricing(1000, "MTN", null, null, "AUTOMATIC", DEFAULT_PRICING_CONFIG);
 assert(stdRes.displayPrice === 1300, `Standard display price is 1300, got: ${stdRes.displayPrice}`);
 assert(stdRes.isHero === false, "isHero is false");
-assert(stdRes.cashbackRate === 0.025, "cashbackRate is 0.025 (2.5%)");
-assert(stdRes.cashbackAmount === 7.5, `cashbackAmount is 7.50 (300 * 0.025), got: ${stdRes.cashbackAmount}`);
-assert(stdRes.profit === 292.5, `profit is 292.50 (300 - 7.50), got: ${stdRes.profit}`);
+assert(stdRes.cashbackRate === 0.40, "cashbackRate is 0.40 (40% of profit)");
+assert(stdRes.cashbackAmount === 120, `cashbackAmount is 120 (300 * 0.40), got: ${stdRes.cashbackAmount}`);
+assert(stdRes.profit === 180, `profit is 180 (300 - 120), got: ${stdRes.profit}`);
 
 // -------------------------------------------------------------
-// TEST 3: Manual Override Cashback
+// TEST 3: Manual Override Cashback (User ₦200 / ₦100 Example + ₦2,500)
 // -------------------------------------------------------------
 console.log("--- TEST 3: Manual Override Plan ---");
-// Cost = 2000, customDisplayPrice = 2500, no competitor (non-hero)
-// Gross margin = 2500 - 2000 = 500
-// Cashback = Math.round(500 * 0.025 * 100) / 100 = 12.50
-// Profit = 500 - 12.50 = 487.50
+const userExample = calculatePlanPricing(100, "MTN", null, 200, "MANUAL", DEFAULT_PRICING_CONFIG);
+assert(userExample.displayPrice === 200, "User example displayPrice is 200");
+assert(userExample.cashbackAmount === 40, `User example cashbackAmount is 40 (40% of 100), got: ${userExample.cashbackAmount}`);
+assert(userExample.profit === 60, `User example profit is 60, got: ${userExample.profit}`);
+
 const manualRes = calculatePlanPricing(2000, "MTN", null, 2500, "MANUAL", DEFAULT_PRICING_CONFIG);
 assert(manualRes.displayPrice === 2500, "displayPrice is 2500");
-assert(manualRes.cashbackAmount === 12.5, `cashbackAmount is 12.50, got: ${manualRes.cashbackAmount}`);
-assert(manualRes.profit === 487.5, `profit is 487.50, got: ${manualRes.profit}`);
+assert(manualRes.cashbackAmount === 200, `cashbackAmount is 200 (40% of 500), got: ${manualRes.cashbackAmount}`);
+assert(manualRes.profit === 300, `profit is 300, got: ${manualRes.profit}`);
 
 // -------------------------------------------------------------
 // TEST 4: Zero or Negative Margin Safety Guard

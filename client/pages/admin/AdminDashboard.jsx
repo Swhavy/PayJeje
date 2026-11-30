@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { useSelector } from "react-redux";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   LayoutDashboard,
   CircleDollarSign,
@@ -19,7 +18,8 @@ import {
   Filter,
   Download,
   Plus,
-  Menu,
+  Flame,
+  Lock,
   ShieldCheck,
   AlertCircle,
   ExternalLink,
@@ -34,47 +34,72 @@ import {
   SlidersHorizontal,
   ChevronDown,
   Info,
-  LogOut,
-  ArrowLeft,
+  Store,
 } from "lucide-react";
-import { ThemeToggle } from "@/components/ThemeToggle";
+import AdminLayout from "@/components/admin/AdminLayout";
+import AdminNotificationsPanel from "@/components/admin/AdminNotificationsPanel";
+import AdminReconciliationTab from "@/components/admin/AdminReconciliationTab";
+import AdminTeamRolesTab from "@/components/admin/AdminTeamRolesTab";
+import AdminUserDetailModal from "@/components/admin/AdminUserDetailModal";
+import { useAdminAuth } from "@/components/AdminRoute";
 import { toast } from "sonner";
 import useCloudfunc from "@/components/useCloudfunc";
-import { DEFAULT_BILL_PRICING_CONFIG } from "@shared/billPricingEngine";
+import {
+  DEFAULT_BILL_PRICING_CONFIG,
+  normalizeDataPricingConfig,
+} from "@shared/billPricingEngine";
+import { getAdminRoleLabel } from "@shared/adminRoles";
 
-// Navigation groupings
-const BASE_NAV_GROUPS = [
-  {
-    label: "Workspace",
-    items: [
-      { id: "Overview", icon: LayoutDashboard, label: "Overview" },
-      { id: "Transactions", icon: CircleDollarSign, label: "Transactions" },
-      { id: "Ledger", icon: BarChart3, label: "Ledger & Margins" },
-    ],
-  },
-  {
-    label: "Manage",
-    items: [
-      { id: "Pricing", icon: Database, label: "Data Pricing", badge: "Engine" },
-      { id: "Users", icon: Users, label: "Users" },
-      { id: "Audit", icon: FileClock, label: "Audit Log" },
-    ],
-  },
-];
+const ALLOWED_TABS = new Set([
+  "Overview",
+  "Transactions",
+  "Ledger",
+  "Reconciliation",
+  "Pricing",
+  "Users",
+  "Notifications",
+  "Team",
+  "Audit",
+  "Settings",
+]);
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
-  const user = useSelector((state) => state?.user?.user) || {};
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { hasPermission } = useAdminAuth();
   const {
     adminGetPricingConfig,
     adminUpdatePricingConfig,
     adminGetDashboardData,
     adminGetBillPricingConfig,
     adminUpdateBillPricingConfig,
+    adminGetReconciliationQueue,
+    adminGetPlatformSettings,
+    adminUpdatePlatformSettings,
   } = useCloudfunc();
 
-  const [activeTab, setActiveTab] = useState("Overview");
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const initialTab = searchParams.get("tab");
+  const [activeTab, setActiveTabState] = useState(
+    initialTab && ALLOWED_TABS.has(initialTab) ? initialTab : "Overview",
+  );
+
+  const setActiveTab = (nextTab) => {
+    const safeTab = ALLOWED_TABS.has(nextTab) ? nextTab : "Overview";
+    setActiveTabState(safeTab);
+    if (safeTab === "Overview") {
+      setSearchParams({}, { replace: true });
+    } else {
+      setSearchParams({ tab: safeTab }, { replace: true });
+    }
+  };
+
+  useEffect(() => {
+    const urlTab = searchParams.get("tab");
+    const target = urlTab && ALLOWED_TABS.has(urlTab) ? urlTab : "Overview";
+    if (target !== activeTab) {
+      setActiveTabState(target);
+    }
+  }, [searchParams]);
 
   // Live platform state (grounded in Firestore)
   const [transactions, setTransactions] = useState([]);
@@ -90,6 +115,7 @@ export default function AdminDashboard() {
     managedPlansCount: 0,
     totalUserCashbackLiability: 0,
     totalWalletFloat: 0,
+    totalPointsLiability: 0,
     totalFaceValue: 0,
     totalGrossGain: 0,
     totalFeesCollected: 0,
@@ -104,53 +130,31 @@ export default function AdminDashboard() {
     fallbackCommissionCount: 0,
     negativeNetCount: 0,
   });
+  const [pendingOpsCount, setPendingOpsCount] = useState(0);
   const [dashboardLoading, setDashboardLoading] = useState(true);
   const [billPricingConfig, setBillPricingConfig] = useState(DEFAULT_BILL_PRICING_CONFIG);
   const [billPricingSaving, setBillPricingSaving] = useState(false);
 
-  // Selected Transaction for modal
+  // Selected Transaction & User for modals
   const [selectedTx, setSelectedTx] = useState(null);
-
-  // User detail / invite modal
   const [selectedUser, setSelectedUser] = useState(null);
-  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState("Support");
 
   // Pricing backend state
   const [pricingBackendStatus, setPricingBackendStatus] = useState("checking"); // 'checking' | 'connected' | 'mid-implementation'
   const [backendError, setBackendError] = useState("");
-  const [providerMargins, setProviderMargins] = useState([
-    { provider: "MTN", service: "Data bundles", margin: "30.0%", rawMargin: 0.30, cashback: "2.5%", status: "Live" },
-    { provider: "Airtel", service: "Data bundles", margin: "28.0%", rawMargin: 0.28, cashback: "2.5%", status: "Live" },
-    { provider: "Glo", service: "Data bundles", margin: "20.0%", rawMargin: 0.20, cashback: "2.0%", status: "Live" },
-    { provider: "9mobile", service: "Data bundles", margin: "15.0%", rawMargin: 0.15, cashback: "1.5%", status: "Live" },
-  ]);
+  const [providerMargins, setProviderMargins] = useState([]);
   const [pricingSaving, setPricingSaving] = useState(false);
-
-  // Dynamic navigation groups with live counters
-  const navGroups = useMemo(() => {
-    return BASE_NAV_GROUPS.map((group) => ({
-      ...group,
-      items: group.items.map((item) => {
-        if (item.id === "Transactions") {
-          return { ...item, count: String(transactions.length) };
-        }
-        if (item.id === "Users") {
-          return { ...item, count: String(usersList.length) };
-        }
-        return item;
-      }),
-    }));
-  }, [transactions.length, usersList.length]);
 
   // Load real dashboard data from Firestore via Cloud Functions
   const loadDashboardData = async () => {
     setDashboardLoading(true);
     try {
-      const [res, billRes] = await Promise.all([
+      const [res, billRes, reconRes] = await Promise.all([
         adminGetDashboardData(),
         adminGetBillPricingConfig().catch(() => null),
+        hasPermission("reconciliation:read")
+          ? adminGetReconciliationQueue().catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (res?.status === "success") {
         if (Array.isArray(res.transactions)) setTransactions(res.transactions);
@@ -161,6 +165,15 @@ export default function AdminDashboard() {
       }
       if (billRes?.status === "success" && billRes.config) {
         setBillPricingConfig(billRes.config);
+      }
+      if (reconRes?.status === "success" && reconRes.counts) {
+        const c = reconRes.counts;
+        setPendingOpsCount(
+          Number(c.pendingOwedRefunds || 0) +
+            Number(c.manualReviewQueue || 0) +
+            Number(c.reconciliationAlerts || 0) +
+            Number(c.systemFailedPayouts || 0),
+        );
       }
     } catch (err) {
       console.warn("Real dashboard data fetch notice:", err.message);
@@ -197,21 +210,25 @@ export default function AdminDashboard() {
         if (!isMounted) return;
         if (res?.status === "success" && res?.config?.networks) {
           setPricingBackendStatus("connected");
-          const net = res.config.networks;
-          setProviderMargins((prev) =>
-            prev.map((item) => {
-              const cfg = net[item.provider.toUpperCase()];
-              if (cfg) {
-                return {
-                  ...item,
-                  margin: `${((cfg.marginRate || 0) * 100).toFixed(1)}%`,
-                  rawMargin: cfg.marginRate,
-                  cashback: `${((cfg.cashbackRate || 0) * 100).toFixed(1)}%`,
-                };
-              }
-              return item;
-            })
-          );
+          const normalizedCfg = normalizeDataPricingConfig(res.config);
+          const net = normalizedCfg.networks;
+          const providerRows = [
+            { key: "MTN", label: "MTN" },
+            { key: "AIRTEL", label: "Airtel" },
+            { key: "GLO", label: "Glo" },
+            { key: "9MOBILE", label: "9mobile" },
+          ].map(({ key, label }) => {
+            const cfg = net[key] || { marginRate: 0, cashbackRate: 0.4 };
+            return {
+              provider: label,
+              service: "Data bundles",
+              margin: `${((cfg.marginRate || 0) * 100).toFixed(1)}%`,
+              rawMargin: cfg.marginRate,
+              cashback: `${((cfg.cashbackRate || 0) * 100).toFixed(0)}% of profit`,
+              status: "Live",
+            };
+          });
+          setProviderMargins(providerRows);
         } else {
           setPricingBackendStatus("mid-implementation");
           setBackendError(res?.message || "Callable returned non-success status.");
@@ -361,313 +378,94 @@ export default function AdminDashboard() {
     toast.success(`Exported ${list.length} ledger row(s) as CSV`);
   };
 
-  // User status toggle
-  const toggleUserStatus = (userId) => {
-    setUsersList((prev) =>
-      prev.map((u) => {
-        if (u.id === userId) {
-          const newStatus = u.status === "Active" ? "Suspended" : "Active";
-          toast.success(`${u.name} is now ${newStatus}`);
-          return { ...u, status: newStatus };
-        }
-        return u;
-      })
-    );
-  };
-
-  // Invite user handler
-  const handleInviteUser = (e) => {
-    e.preventDefault();
-    if (!inviteEmail) {
-      toast.error("Please provide an email address.");
-      return;
-    }
-    toast.success(`Invitation sent to ${inviteEmail} (${inviteRole})`);
-    setIsInviteModalOpen(false);
-    setInviteEmail("");
-  };
-
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col antialiased">
-      {/* ── MOBILE BACKDROP OVERLAY ── */}
-      {mobileMenuOpen && (
-        <div
-          onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs lg:hidden"
-          aria-hidden="true"
+    <AdminLayout
+      title={`Admin Console — ${activeTab}`}
+      subtitle={new Date().toLocaleDateString("en-GB", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      })}
+      activeNavId={activeTab}
+      onSelectDashboardTab={setActiveTab}
+      counts={{
+        transactions: String(transactions.length),
+        users: String(usersList.length),
+        pendingOps: pendingOpsCount,
+      }}
+      onRefresh={loadDashboardData}
+      refreshing={dashboardLoading}
+    >
+      {activeTab === "Overview" && (
+        <OverviewTab
+          onNavigate={setActiveTab}
+          transactions={transactions}
+          onSelectTx={setSelectedTx}
+          pricingBackendStatus={pricingBackendStatus}
+          summary={dashboardSummary}
+          loading={dashboardLoading}
         />
       )}
 
-      {/* ── SIDEBAR (DESKTOP & MOBILE DRAWER) ── */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-border bg-card px-4 py-5 transition-transform duration-200 ease-in-out lg:translate-x-0 ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
-          }`}
-      >
-        {/* Brand & Close button */}
-        <div className="mb-6 flex items-center justify-between px-2">
-          <Link to="/dashboard" className="flex items-center gap-2.5 group">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground font-bold text-base shadow-sm group-hover:scale-105 transition-transform">
-              P
-            </span>
-            <div className="flex flex-col">
-              <span className="text-lg font-bold tracking-tight text-foreground leading-none">
-                paywaka
-              </span>
-              <span className="text-[10px] font-semibold text-primary uppercase tracking-widest mt-0.5">
-                Executive
-              </span>
-            </div>
-          </Link>
-          <button
-            onClick={() => setMobileMenuOpen(false)}
-            className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted lg:hidden"
-            aria-label="Close menu"
-          >
-            <X size={18} />
-          </button>
-        </div>
+      {activeTab === "Transactions" && (
+        <TransactionsTab
+          transactions={transactions}
+          onSelectTx={setSelectedTx}
+          onExport={handleExportTransactions}
+          loading={dashboardLoading}
+        />
+      )}
 
-        {/* Workspace Context Card */}
-        <div className="mb-6 rounded-xl border border-border bg-muted/40 p-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-card text-primary shadow-xs border border-border">
-              <ShieldCheck size={16} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                Workspace
-              </p>
-              <p className="truncate text-xs font-semibold text-foreground">
-                Admin Console
-              </p>
-            </div>
-          </div>
-        </div>
+      {activeTab === "Ledger" && (
+        <LedgerTab
+          onNavigate={setActiveTab}
+          transactions={transactions}
+          summary={dashboardSummary}
+        />
+      )}
 
-        {/* Navigation Items */}
-        <nav className="flex-1 space-y-6 overflow-y-auto pr-1">
-          {navGroups.map((group) => (
-            <div key={group.label}>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-3 mb-2">
-                {group.label}
-              </p>
-              <div className="space-y-1">
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      onClick={() => {
-                        setActiveTab(item.id);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition-colors ${isActive
-                          ? "bg-primary/10 text-primary font-semibold border border-primary/20"
-                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                        }`}
-                    >
-                      <span className="flex items-center gap-3">
-                        <Icon size={16} strokeWidth={isActive ? 2.2 : 1.8} />
-                        {item.label}
-                      </span>
-                      {item.count && (
-                        <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-bold text-muted-foreground border border-border">
-                          {item.count}
-                        </span>
-                      )}
-                      {item.badge && (
-                        <span className="rounded-md bg-primary/15 px-1.5 py-0.5 text-[9px] font-bold text-primary border border-primary/20">
-                          {item.badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
+      {activeTab === "Reconciliation" && <AdminReconciliationTab />}
 
-        {/* Bottom Workspace Navigation & User Card */}
-        <div className="border-t border-border pt-4 mt-auto space-y-3">
-          <button
-            onClick={() => {
-              setActiveTab("Settings");
-              setMobileMenuOpen(false);
-            }}
-            className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${activeTab === "Settings"
-                ? "bg-primary/10 text-primary font-semibold border border-primary/20"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground"
-              }`}
-          >
-            <Settings2 size={16} />
-            Platform Settings
-          </button>
+      {activeTab === "Pricing" && (
+        <DataPricingTab
+          backendStatus={pricingBackendStatus}
+          backendError={backendError}
+          margins={providerMargins}
+          setMargins={setProviderMargins}
+          onSave={handleSavePricing}
+          isSaving={pricingSaving}
+          billPricingConfig={billPricingConfig}
+          setBillPricingConfig={setBillPricingConfig}
+          onSaveBillPricing={handleSaveBillPricing}
+          billPricingSaving={billPricingSaving}
+        />
+      )}
 
-          <Link
-            to="/dashboard"
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-          >
-            <ArrowLeft size={16} />
-            User Dashboard
-          </Link>
+      {activeTab === "Users" && (
+        <UsersTab
+          users={usersList}
+          summary={dashboardSummary}
+          onSelectUser={setSelectedUser}
+          onOpenTeam={() => setActiveTab("Team")}
+          canManageTeam={hasPermission("team:manage")}
+        />
+      )}
 
-          {/* Admin Profile Details */}
-          <div className="flex items-center gap-3 px-2 pt-2 border-t border-border">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/20 text-[11px] font-bold text-primary">
-              {user?.fullName
-                ? user.fullName
-                  .split(" ")
-                  .map((n) => n[0])
-                  .join("")
-                  .slice(0, 2)
-                  .toUpperCase()
-                : "DA"}
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-semibold text-foreground">
-                {user?.fullName || "David Adeyemi"}
-              </p>
-              <p className="truncate text-[10px] text-muted-foreground">
-                {user?.email || "admin@paywaka.com"}
-              </p>
-            </div>
-          </div>
-        </div>
-      </aside>
+      {activeTab === "Notifications" && <AdminNotificationsPanel />}
 
-      {/* ── MAIN CONTENT VIEWPORT ── */}
-      <div className="lg:pl-64 flex flex-col flex-1 min-w-0">
-        {/* TOPBAR */}
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-border bg-background/80 backdrop-blur-md px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              onClick={() => setMobileMenuOpen(true)}
-              className="rounded-lg p-2 text-muted-foreground hover:bg-muted lg:hidden"
-              aria-label="Open sidebar navigation"
-            >
-              <Menu size={20} />
-            </button>
-            <div className="truncate">
-              <p className="text-[11px] font-medium text-muted-foreground truncate">
-                {new Date().toLocaleDateString("en-GB", {
-                  weekday: "long",
-                  day: "numeric",
-                  month: "long",
-                  year: "numeric",
-                })}
-              </p>
-              <h1 className="text-sm sm:text-base font-semibold text-foreground tracking-tight truncate">
-                Admin Console — {activeTab}
-              </h1>
-            </div>
-          </div>
+      {activeTab === "Team" && <AdminTeamRolesTab />}
 
-          <div className="flex items-center gap-2.5">
-            <button
-              onClick={loadDashboardData}
-              disabled={dashboardLoading}
-              aria-label="Refresh Dashboard"
-              title="Refresh live ledger data"
-              className="rounded-lg border border-border bg-card p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:opacity-50"
-            >
-              <RefreshCw size={15} className={dashboardLoading ? "animate-spin" : ""} />
-            </button>
+      {activeTab === "Audit" && <AuditLogTab logs={auditLogs} />}
 
-            {/* Theme Switcher Toggle */}
-            <ThemeToggle />
+      {activeTab === "Settings" && (
+        <SettingsTab
+          adminGetPlatformSettings={adminGetPlatformSettings}
+          adminUpdatePlatformSettings={adminUpdatePlatformSettings}
+          canEditSettings={hasPermission("settings:write")}
+        />
+      )}
 
-            {/* Notifications Button */}
-            <button
-              onClick={() => toast.info("No critical platform alerts at this time.")}
-              aria-label="Notifications"
-              className="relative rounded-lg border border-border bg-card p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-            >
-              <Bell size={16} />
-              <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            </button>
-
-            {/* Quick Profile Initials */}
-            <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-border">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/20 text-[11px] font-bold text-primary">
-                {user?.fullName
-                  ? user.fullName
-                    .split(" ")
-                    .map((n) => n[0])
-                    .join("")
-                    .slice(0, 2)
-                    .toUpperCase()
-                  : "DA"}
-              </span>
-              <span className="text-xs font-medium text-foreground max-w-[120px] truncate">
-                {user?.fullName || "David Adeyemi"}
-              </span>
-            </div>
-          </div>
-        </header>
-
-        {/* WORKSPACE BODY */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1400px] w-full mx-auto">
-          {activeTab === "Overview" && (
-            <OverviewTab
-              onNavigate={setActiveTab}
-              transactions={transactions}
-              onSelectTx={setSelectedTx}
-              pricingBackendStatus={pricingBackendStatus}
-              summary={dashboardSummary}
-              loading={dashboardLoading}
-            />
-          )}
-
-          {activeTab === "Transactions" && (
-            <TransactionsTab
-              transactions={transactions}
-              onSelectTx={setSelectedTx}
-              onExport={handleExportTransactions}
-              loading={dashboardLoading}
-            />
-          )}
-
-          {activeTab === "Ledger" && (
-            <LedgerTab
-              onNavigate={setActiveTab}
-              transactions={transactions}
-              summary={dashboardSummary}
-            />
-          )}
-
-          {activeTab === "Pricing" && (
-            <DataPricingTab
-              backendStatus={pricingBackendStatus}
-              backendError={backendError}
-              margins={providerMargins}
-              setMargins={setProviderMargins}
-              onSave={handleSavePricing}
-              isSaving={pricingSaving}
-              billPricingConfig={billPricingConfig}
-              setBillPricingConfig={setBillPricingConfig}
-              onSaveBillPricing={handleSaveBillPricing}
-              billPricingSaving={billPricingSaving}
-            />
-          )}
-
-          {activeTab === "Users" && (
-            <UsersTab
-              users={usersList}
-              onSelectUser={setSelectedUser}
-              onToggleStatus={toggleUserStatus}
-              onOpenInvite={() => setIsInviteModalOpen(true)}
-            />
-          )}
-
-          {activeTab === "Audit" && <AuditLogTab logs={auditLogs} />}
-
-          {activeTab === "Settings" && <SettingsTab />}
-        </main>
-      </div>
-
-      {/* ── TRANSACTION DETAIL MODAL ── */}
       {selectedTx && (
         <TransactionDetailModal
           tx={selectedTx}
@@ -675,83 +473,14 @@ export default function AdminDashboard() {
         />
       )}
 
-      {/* ── USER DETAIL MODAL ── */}
       {selectedUser && (
-        <UserDetailModal
+        <AdminUserDetailModal
           user={selectedUser}
           onClose={() => setSelectedUser(null)}
-          onToggleStatus={toggleUserStatus}
+          onMutated={loadDashboardData}
         />
       )}
-
-      {/* ── INVITE ADMIN MODAL ── */}
-      {isInviteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-foreground">
-                Invite Workspace Admin
-              </h3>
-              <button
-                onClick={() => setIsInviteModalOpen(false)}
-                className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Send an administrative invitation to a team member to access the
-              PayWaka executive workspace.
-            </p>
-            <form onSubmit={handleInviteUser} className="space-y-4 pt-2">
-              <div>
-                <label className="block text-xs font-medium text-foreground mb-1">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  placeholder="name@paywaka.com"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-foreground mb-1">
-                  Assigned Permission Role
-                </label>
-                <select
-                  value={inviteRole}
-                  onChange={(e) => setInviteRole(e.target.value)}
-                  className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                >
-                  <option value="Super Admin">Super Admin (Full access)</option>
-                  <option value="Operations">Operations Manager</option>
-                  <option value="Support">Customer Support Specialist</option>
-                  <option value="Auditor">Compliance Auditor (Read only)</option>
-                </select>
-              </div>
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsInviteModalOpen(false)}
-                  className="h-9 px-4 rounded-lg border border-border bg-card text-xs font-medium text-muted-foreground hover:bg-muted"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="h-9 px-4 rounded-lg bg-primary text-xs font-bold text-primary-foreground hover:brightness-95 shadow-sm"
-                >
-                  Send Invitation
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
+    </AdminLayout>
   );
 }
 
@@ -857,10 +586,24 @@ function OverviewTab({
             Platform Executive Summary
           </h2>
           <p className="text-xs text-muted-foreground mt-1">
-            Real-time transaction volumes, settlement margins, and platform health.
+            Real-time transaction volumes, profit margins, and platform health.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => onNavigate("Reconciliation")}
+            className="flex items-center gap-2 h-9 px-3 rounded-lg border border-border bg-card text-xs font-semibold text-foreground hover:bg-muted transition-colors"
+          >
+            <Activity size={14} className="text-brand-400" />
+            Reconciliation
+          </button>
+          <Link
+            to="/admin/merchants/provision"
+            className="flex items-center gap-2 h-9 px-3 rounded-lg border border-border bg-card text-xs font-semibold text-foreground hover:bg-muted transition-colors"
+          >
+            <Store size={14} className="text-brand-400" />
+            Merchants
+          </Link>
           <button
             onClick={() => onNavigate("Pricing")}
             className="flex items-center gap-2 h-9 px-3 rounded-lg border border-border bg-card text-xs font-semibold text-foreground hover:bg-muted transition-colors"
@@ -879,7 +622,7 @@ function OverviewTab({
       </div>
 
       {/* KPI METRIC CARDS */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
         <MetricCard
           label="Total Face Value"
           value={`₦${totalVolNum.toLocaleString()}`}
@@ -887,6 +630,7 @@ function OverviewTab({
           positive
           icon={Wallet}
           subtitle={`${successCount} successful (${successRate})`}
+          tooltip="Gross customer bill value processed (Face Amount before cashback discounts or provider wholesale cost). Shows business scale and velocity."
         />
         <MetricCard
           label="Exact Net Platform Profit"
@@ -895,6 +639,16 @@ function OverviewTab({
           positive={Number(summary.totalNetEarning ?? netMarginNum) >= 0}
           icon={TrendingUp}
           subtitle={`Gross: ₦${Number(summary.totalGrossGain || 0).toLocaleString()} (Fees + Comm)`}
+          tooltip="True bottom-line profit after subtracting provider wholesale cost, Flutterwave gateway fees, and cashback rewards issued."
+        />
+        <MetricCard
+          label="User Wallet Float & Points"
+          value={`₦${Number(summary.totalWalletFloat || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+          change={`${Number(summary.totalPointsLiability || 0).toLocaleString()} pts owed`}
+          positive
+          icon={Wallet}
+          subtitle={`Cashback Vault: ₦${Number(summary.totalUserCashbackLiability || 0).toLocaleString()}`}
+          tooltip="Total customer wallet funds held on PayWaka (custodial float you owe customers) alongside total loyalty points accrued."
         />
         <MetricCard
           label="User Cashback Liability"
@@ -903,6 +657,7 @@ function OverviewTab({
           positive
           icon={CircleDollarSign}
           subtitle={`Spent: ₦${Number(summary.totalCashbackSpentInApp || 0).toLocaleString()} • Moved ₦1k+: ₦${Number(summary.totalCashbackTransferredToWallet || 0).toLocaleString()}`}
+          tooltip="Unspent cashback vault balance owed to users. Users can spend this in-app on bills or move ₦1,000+ into their main wallet."
         />
         <MetricCard
           label="ClubKonnect Reconciliation"
@@ -911,6 +666,7 @@ function OverviewTab({
           positive
           icon={BarChart3}
           subtitle={`Comm: ₦${Number(summary.totalCommission || 0).toLocaleString()} • Fees: ₦${Number(summary.totalFeesCollected || 0).toLocaleString()}`}
+          tooltip="Total wholesale cost paid to ClubKonnect/providers. Compare Actual vs Estimated commission counts to verify prefunding accuracy."
         />
       </div>
 
@@ -1044,7 +800,12 @@ function OverviewTab({
 
           <div className="rounded-lg border border-border bg-muted/30 p-3 mt-4">
             <p className="text-[11px] text-muted-foreground leading-relaxed">
-              Telecom data margin accounts for the majority of platform gross revenue. Margin adjustments directly impact overall daily earnings.
+              {(() => {
+                const topService = [...serviceCategories].sort((a, b) => b.volNum - a.volNum)[0];
+                return totalVolNum > 0 && topService && topService.volNum > 0
+                  ? `${topService.label} currently leads platform volume at ${topService.volume} (${topService.share} share). Adjust pricing or cashback shares in Data & Bill Pricing as mix shifts.`
+                  : "Awaiting live transactions to determine your top revenue driver across Data, Airtime, and Utility bills.";
+              })()}
             </p>
           </div>
         </div>
@@ -1327,6 +1088,7 @@ function LedgerTab({ onNavigate, transactions = [], summary = {} }) {
           positive={netMarginNum >= 0}
           icon={CircleDollarSign}
           subtitle={`Gross Gain (₦${totalGrossGain.toLocaleString()}) - Cashback - Gateway`}
+          tooltip="Gross Gain (Commission + Processing Fees) minus Cashback Given and Flutterwave Gateway Fees for the filtered window."
         />
         <MetricCard
           label="Current Cashback Owed to Users"
@@ -1335,6 +1097,7 @@ function LedgerTab({ onNavigate, transactions = [], summary = {} }) {
           positive
           icon={Wallet}
           subtitle={`Spent: ₦${Number(summary.totalCashbackSpentInApp || 0).toLocaleString()} • Moved ₦1k+: ₦${Number(summary.totalCashbackTransferredToWallet || 0).toLocaleString()}`}
+          tooltip="Outstanding cashback obligation across all user vaults alongside cumulative cashback awarded, spent in-app, and swept to main wallets."
         />
         <MetricCard
           label="ClubKonnect Cost Reconciliation"
@@ -1343,6 +1106,7 @@ function LedgerTab({ onNavigate, transactions = [], summary = {} }) {
           positive
           icon={BarChart3}
           subtitle={`Actual: ${summary.actualCommissionCount || 0} • Fallback: ${summary.fallbackCommissionCount || 0}`}
+          tooltip="Wholesale provider outlay vs commission earned. High Fallback counts mean ClubKonnect API didn't return an explicit cost and fallback pricing tables were used."
         />
         <MetricCard
           label="Processing Fees Collected"
@@ -1351,6 +1115,7 @@ function LedgerTab({ onNavigate, transactions = [], summary = {} }) {
           positive
           icon={TrendingUp}
           subtitle={`Gateway Cost Recorded: ₦${Number(totalGatewayCost || 0).toLocaleString()}`}
+          tooltip="Convenience/processing fees collected from customers versus actual Flutterwave payment gateway fees recorded on those transactions."
         />
       </div>
 
@@ -1795,109 +1560,259 @@ function DataPricingTab({
 // ─────────────────────────────────────────────────────────────
 // TAB 5: USERS MANAGEMENT
 // ─────────────────────────────────────────────────────────────
-function UsersTab({ users = [], onSelectUser, onToggleStatus, onOpenInvite }) {
+function UserAvatarCell({ user }) {
+  const [imgErr, setImgErr] = useState(false);
+  const initials = user?.name
+    ? user.name
+        .split(" ")
+        .filter(Boolean)
+        .map((x) => x[0])
+        .join("")
+        .slice(0, 2)
+        .toUpperCase()
+    : "U";
+
+  if (user?.avatarUrl && !imgErr) {
+    return (
+      <img
+        src={user.avatarUrl}
+        alt={user.name}
+        referrerPolicy="no-referrer"
+        onError={() => setImgErr(true)}
+        className="h-9 w-9 shrink-0 rounded-full object-cover border border-border"
+      />
+    );
+  }
+
+  return (
+    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-tint text-[11px] font-bold text-brand-400 border border-brand-400/25">
+      {initials}
+    </span>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// TAB 5: USERS & COMPLIANCE
+// ─────────────────────────────────────────────────────────────
+function UsersTab({
+  users = [],
+  summary = {},
+  onSelectUser,
+  onOpenTeam,
+  canManageTeam = false,
+}) {
   const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("All");
+  const [statusFilter, setStatusFilter] = useState("All");
 
   const totalUsersCount = users.length;
   const activeUsersCount = users.filter((u) => u.status === "Active").length;
-  const adminUsersCount = users.filter((u) => u.role === "Super Admin" || u.role === "Admin" || u.isAdmin).length;
-  const customerUsersCount = Math.max(0, totalUsersCount - adminUsersCount);
-  const kycVerifiedCount = users.filter((u) => u.kycTier && u.kycTier !== "Tier 0").length;
+  const adminUsersCount = users.filter((u) => u.isAdmin || u.role === "Admin" || u.adminRole).length;
+  const lockedUsersCount = users.filter((u) => u.withdrawalsLocked).length;
 
   const filteredUsers = useMemo(() => {
-    return users.filter(
-      (u) =>
-        (u.name || "").toLowerCase().includes(search.toLowerCase()) ||
-        (u.email || "").toLowerCase().includes(search.toLowerCase()) ||
-        (u.phone || "").includes(search)
+    const q = search.trim().toLowerCase();
+    return users.filter((u) => {
+      const matchQuery =
+        !q ||
+        (u.name || "").toLowerCase().includes(q) ||
+        (u.email || "").toLowerCase().includes(q) ||
+        (u.phone || "").toLowerCase().includes(q) ||
+        (u.id || "").toLowerCase().includes(q);
+      const matchRole =
+        roleFilter === "All" ||
+        (roleFilter === "Admin" && (u.isAdmin || u.adminRole)) ||
+        (roleFilter === "Merchant" && u.role === "Merchant") ||
+        (roleFilter === "Customer" && !u.isAdmin && u.role !== "Merchant");
+      const matchStatus =
+        statusFilter === "All" ||
+        (statusFilter === "Locked" && u.withdrawalsLocked) ||
+        u.status === statusFilter;
+      return matchQuery && matchRole && matchStatus;
+    });
+  }, [users, search, roleFilter, statusFilter]);
+
+  const handleExportUsersCsv = () => {
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const headers = [
+      "UID",
+      "Name",
+      "Email",
+      "Phone",
+      "Role",
+      "AdminRole",
+      "WalletBalance",
+      "CashbackBalance",
+      "Points",
+      "Streak",
+      "KYC",
+      "2FA",
+      "WithdrawalsLocked",
+      "Status",
+      "Joined",
+    ];
+    const rows = filteredUsers.map((u) =>
+      [
+        u.id,
+        u.name,
+        u.email,
+        u.phone,
+        u.role,
+        u.adminRole || "",
+        u.walletBalance ?? 0,
+        u.cashbackBalance ?? 0,
+        u.points ?? 0,
+        u.streak ?? 0,
+        u.kycTier || "Tier 1",
+        u.twoFactorEnabled ? "Yes" : "No",
+        u.withdrawalsLocked ? "Yes" : "No",
+        u.status || "Active",
+        u.joined || "",
+      ]
+        .map(esc)
+        .join(","),
     );
-  }, [users, search]);
+    const csv = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows].join("\n");
+    const link = document.createElement("a");
+    link.setAttribute("href", encodeURI(csv));
+    link.setAttribute("download", `paywaka_users_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    toast.success(`Exported ${filteredUsers.length} user record(s)`);
+  };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
-            User Accounts & Compliance
+            User Accounts &amp; Balances
           </h2>
           <p className="text-xs text-muted-foreground mt-1">
-            Inspect active customers, wallet balances, and identity verification tiers.
+            Inspect profile photos, wallet balances, cashback vaults, reward points, streaks, and account compliance locks.
           </p>
         </div>
-        <button
-          onClick={onOpenInvite}
-          className="flex items-center gap-2 h-9 px-3.5 rounded-lg bg-primary text-xs font-bold text-primary-foreground hover:brightness-95 shadow-sm"
-        >
-          <Plus size={14} />
-          Invite Admin
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportUsersCsv}
+            className="flex items-center gap-1.5 h-9 px-3 rounded-lg border border-border bg-card text-xs font-semibold text-foreground hover:bg-muted"
+          >
+            <Download size={14} />
+            Export CSV
+          </button>
+          {canManageTeam && (
+            <button
+              type="button"
+              onClick={onOpenTeam}
+              className="flex items-center gap-2 h-9 px-3.5 rounded-lg bg-brand-500 text-xs font-bold text-brand-500-foreground hover:brightness-110 shadow-sm"
+            >
+              <Plus size={14} />
+              Manage Admin Team
+            </button>
+          )}
+        </div>
       </div>
 
       {/* METRIC PILLS */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <MetricCard
           label="Total Registered Users"
           value={totalUsersCount.toLocaleString()}
-          change={totalUsersCount > 0 ? `${adminUsersCount} admin, ${customerUsersCount} customer` : "0 users"}
+          change={`${adminUsersCount} admin`}
           positive
           icon={Users}
-          subtitle="Cumulative account creations"
+          subtitle={`${activeUsersCount} active • ${lockedUsersCount} locked`}
+          tooltip="Total PayWaka accounts loaded in Firestore across customers, merchants, and RBAC admins."
         />
         <MetricCard
-          label="Active Accounts"
-          value={activeUsersCount.toLocaleString()}
-          change={totalUsersCount > 0 ? `${((activeUsersCount / totalUsersCount) * 100).toFixed(0)}% active` : "100%"}
+          label="Total Wallet Float"
+          value={`₦${Number(summary.totalWalletFloat || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+          change="Live Balance"
           positive
-          icon={Activity}
-          subtitle={`${totalUsersCount - activeUsersCount} suspended / inactive`}
+          icon={Wallet}
+          subtitle="Combined customer wallet liability"
+          tooltip="Aggregate sum of spendable customer Naira wallet balances held across all accounts."
         />
         <MetricCard
-          label="Verified KYC Accounts"
-          value={kycVerifiedCount.toLocaleString()}
-          change={totalUsersCount > 0 ? `${((kycVerifiedCount / totalUsersCount) * 100).toFixed(0)}% verified` : "Tiered"}
+          label="Total Cashback Vault"
+          value={`₦${Number(summary.totalUserCashbackLiability || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+          change="Owed Cashback"
           positive
-          icon={Zap}
-          subtitle="Identity verification complete"
+          icon={CircleDollarSign}
+          subtitle="Redeemable on bills / ₦1k+ wallet move"
+          tooltip="Total unredeemed cashback sitting in user vaults available for bill co-funding or ₦1,000+ wallet transfer."
+        />
+        <MetricCard
+          label="Total Points Owed"
+          value={`${Number(summary.totalPointsLiability || 0).toLocaleString()} pts`}
+          change="Streaks + Referrals"
+          positive
+          icon={Flame}
+          subtitle="Cumulative user reward points"
+          tooltip="Total loyalty points earned from daily check-in streaks and qualified referrals."
         />
       </div>
 
-      {/* SEARCH BAR */}
-      <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
-        <div className="relative">
+      {/* SEARCH & FILTERS */}
+      <div className="rounded-xl border border-border bg-card p-4 shadow-xs flex flex-col md:flex-row gap-3">
+        <div className="relative flex-1">
           <Search
             size={15}
             className="absolute left-3 top-2.5 text-muted-foreground"
           />
           <input
             type="text"
-            placeholder="Search by customer name, email address, or phone number..."
+            placeholder="Search by customer name, email, phone, or UID..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full h-9 rounded-lg border border-border bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            className="w-full h-9 rounded-lg border border-border bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-brand-400"
           />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground"
+          >
+            <option value="All">All Roles</option>
+            <option value="Customer">Customers</option>
+            <option value="Merchant">Merchants</option>
+            <option value="Admin">Admins</option>
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground"
+          >
+            <option value="All">All Statuses</option>
+            <option value="Active">Active</option>
+            <option value="Suspended">Suspended</option>
+            <option value="Locked">Withdrawals Locked</option>
+          </select>
         </div>
       </div>
 
       {/* USERS TABLE */}
       <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[700px] text-left">
-            <thead className="border-b border-border bg-muted/40 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+          <table className="w-full min-w-[860px] text-left">
+            <thead className="border-b border-border bg-panel text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
               <tr>
-                <th className="px-5 py-3">Customer</th>
-                <th className="px-4 py-3">KYC Tier</th>
-                <th className="px-4 py-3">Role</th>
+                <th className="px-5 py-3">User</th>
+                <th className="px-4 py-3">Role / KYC</th>
                 <th className="px-4 py-3">Wallet Balance</th>
-                <th className="px-4 py-3">Cashback Owed</th>
-                <th className="px-4 py-3">Joined Date</th>
-                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Cashback</th>
+                <th className="px-4 py-3">Points &amp; Streak</th>
+                <th className="px-4 py-3">Status / Security</th>
                 <th className="px-5 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-5 py-12 text-center">
+                  <td colSpan={7} className="px-5 py-12 text-center">
                     <Users className="w-8 h-8 mx-auto text-muted-foreground/40 mb-2" />
                     <p className="text-xs font-semibold text-foreground">No accounts found</p>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -1906,83 +1821,79 @@ function UsersTab({ users = [], onSelectUser, onToggleStatus, onOpenInvite }) {
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((u) => {
-                  const initials = u.name
-                    ? u.name
-                      .split(" ")
-                      .filter(Boolean)
-                      .map((x) => x[0])
-                      .join("")
-                      .slice(0, 2)
-                      .toUpperCase()
-                    : "U";
-                  return (
-                    <tr key={u.id} className="hover:bg-muted/30 transition-colors">
-                      <td className="px-5 py-3.5">
-                        <div className="flex items-center gap-3">
-                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/20 text-[10px] font-bold text-primary">
-                            {initials}
-                          </span>
-                          <div>
-                            <p className="text-xs font-semibold text-foreground">
-                              {u.name}
-                            </p>
-                            <p className="text-[11px] text-muted-foreground">
-                              {u.email}
-                            </p>
-                          </div>
+                filteredUsers.map((u) => (
+                  <tr key={u.id} className="hover:bg-muted/30 transition-colors">
+                    <td className="px-5 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <UserAvatarCell user={u} />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-foreground truncate max-w-[180px]">
+                            {u.name}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground truncate max-w-[180px]">
+                            {u.email}
+                          </p>
                         </div>
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <span className="rounded-md bg-muted px-2 py-0.5 text-[10px] font-semibold text-foreground border border-border">
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex flex-col items-start gap-1">
+                        <span className="rounded-md bg-brand-tint px-2 py-0.5 text-[10px] font-semibold text-brand-400 border border-brand-400/25">
+                          {u.adminRole ? getAdminRoleLabel(u.adminRole) : u.role || "Customer"}
+                        </span>
+                        <span className="text-[10px] text-muted-foreground">
                           {u.kycTier || "Tier 1"}
                         </span>
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary border border-primary/20">
-                          {u.role || "Customer"}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3.5 text-xs font-bold text-foreground">
-                        ₦{Number(u.walletBalance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </td>
-                      <td className="px-4 py-3.5 text-xs font-bold text-emerald-500">
-                        ₦{Number(u.cashbackBalance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </td>
-                      <td className="px-4 py-3.5 text-xs text-muted-foreground">
-                        {u.joined || "—"}
-                      </td>
-                      <td className="px-4 py-3.5">
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 pw-num text-xs font-bold text-foreground">
+                      ₦{Number(u.walletBalance || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td className="px-4 py-3.5 pw-num text-xs font-bold text-emerald-500">
+                      ₦{Number(u.cashbackBalance || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="pw-num text-xs font-bold text-amber-500">
+                        {Number(u.points || 0).toLocaleString()} pts
+                      </div>
+                      <div className="text-[10px] text-muted-foreground">
+                        {Number(u.streak || 0)}d streak • {Number(u.referralsCount || 0)} refs
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex flex-wrap items-center gap-1">
                         <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${u.status === "Active"
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            u.status === "Active"
                               ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
                               : "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"
-                            }`}
+                          }`}
                         >
                           <span
-                            className={`h-1.5 w-1.5 rounded-full ${u.status === "Active" ? "bg-emerald-500" : "bg-red-500"
-                              }`}
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              u.status === "Active" ? "bg-emerald-500" : "bg-red-500"
+                            }`}
                           />
                           {u.status || "Active"}
                         </span>
-                      </td>
-                      <td className="px-5 py-3.5 text-right space-x-2">
-                        <button
-                          onClick={() => onSelectUser(u)}
-                          className="text-xs font-semibold text-primary hover:underline"
-                        >
-                          Inspect
-                        </button>
-                        <button
-                          onClick={() => onToggleStatus(u.id)}
-                          className="text-xs font-semibold text-muted-foreground hover:text-foreground"
-                        >
-                          {u.status === "Active" ? "Suspend" : "Reactivate"}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
+                        {u.withdrawalsLocked && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                            <Lock size={9} /> Locked
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-5 py-3.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onSelectUser(u)}
+                        className="text-xs font-bold text-brand-400 hover:underline"
+                      >
+                        Inspect &amp; Manage
+                      </button>
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
@@ -2111,36 +2022,99 @@ function AuditLogTab({ logs }) {
 // ─────────────────────────────────────────────────────────────
 // TAB 7: SETTINGS
 // ─────────────────────────────────────────────────────────────
-function SettingsTab() {
-  const [workspaceName, setWorkspaceName] = useState("PayWaka");
-  const [supportEmail, setSupportEmail] = useState("support@paywaka.com");
-  const [currency, setCurrency] = useState("NGN ₦ — Nigerian Naira");
+function SettingsTab({
+  adminGetPlatformSettings,
+  adminUpdatePlatformSettings,
+  canEditSettings = false,
+}) {
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [supportEmail, setSupportEmail] = useState("");
+  const [currency, setCurrency] = useState("");
   const [maintenanceMode, setMaintenanceMode] = useState(false);
+  const [maintenanceMessage, setMaintenanceMessage] = useState("");
+  const [health, setHealth] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-  const handleSave = () => {
-    toast.success("Workspace preferences saved successfully.");
+  const loadSettings = async () => {
+    setLoading(true);
+    try {
+      const res = await adminGetPlatformSettings();
+      if (res?.status === "success") {
+        const s = res.settings || {};
+        setWorkspaceName(s.workspaceName ?? "");
+        setSupportEmail(s.supportEmail ?? "");
+        setCurrency(s.currency ?? "NGN");
+        setMaintenanceMode(Boolean(s.maintenanceMode));
+        setMaintenanceMessage(s.maintenanceMessage ?? "");
+        setHealth(res.health || null);
+      }
+    } catch (err) {
+      toast.error(err?.message || "Failed to load platform settings.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSettings();
+  }, []);
+
+  const handleSave = async () => {
+    if (!canEditSettings) {
+      toast.error("Only Super Admins can update platform settings.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await adminUpdatePlatformSettings({
+        workspaceName,
+        supportEmail,
+        currency,
+        maintenanceMode,
+        maintenanceMessage,
+      });
+      if (res?.status === "success") {
+        setHealth(res.health || health);
+        toast.success("Platform settings persisted to Firestore and audit-logged!");
+      }
+    } catch (err) {
+      toast.error(err?.message || "Could not save platform settings.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
-          Platform Workspace Settings
-        </h2>
-        <p className="text-xs text-muted-foreground mt-1">
-          Manage system configurations, notifications, and administrative security.
-        </p>
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
+            Platform Workspace Settings
+          </h2>
+          <p className="text-xs text-muted-foreground mt-1">
+            Live Firestore-backed system configuration and real backend health telemetry.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={loadSettings}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-border bg-card text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-50"
+        >
+          <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+          Refresh Health
+        </button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Settings Form */}
         <div className="lg:col-span-2 rounded-xl border border-border bg-card p-5 sm:p-6 shadow-xs space-y-5">
           <div className="border-b border-border pb-4">
             <h3 className="text-sm font-semibold text-foreground">
               General Information
             </h3>
             <p className="text-xs text-muted-foreground mt-0.5">
-              These details are visible across customer payment receipts.
+              Persisted in Firestore <code>system_settings/platform</code>.
             </p>
           </div>
 
@@ -2151,9 +2125,10 @@ function SettingsTab() {
               </label>
               <input
                 type="text"
+                disabled={!canEditSettings || loading}
                 value={workspaceName}
                 onChange={(e) => setWorkspaceName(e.target.value)}
-                className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-brand-400 disabled:opacity-60"
               />
             </div>
 
@@ -2163,9 +2138,10 @@ function SettingsTab() {
               </label>
               <input
                 type="email"
+                disabled={!canEditSettings || loading}
                 value={supportEmail}
                 onChange={(e) => setSupportEmail(e.target.value)}
-                className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-brand-400 disabled:opacity-60"
               />
             </div>
 
@@ -2174,79 +2150,115 @@ function SettingsTab() {
                 Default Operating Currency
               </label>
               <select
+                disabled={!canEditSettings || loading}
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value)}
-                className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-brand-400 disabled:opacity-60"
               >
-                <option value="NGN ₦ — Nigerian Naira">NGN ₦ — Nigerian Naira</option>
-                <option value="GHS ₵ — Ghanaian Cedi">GHS ₵ — Ghanaian Cedi</option>
-                <option value="USD $ — United States Dollar">USD $ — United States Dollar</option>
+                <option value="NGN">NGN ₦ — Nigerian Naira</option>
+                <option value="GHS">GHS ₵ — Ghanaian Cedi</option>
+                <option value="USD">USD $ — United States Dollar</option>
               </select>
             </div>
 
-            <div className="pt-2 border-t border-border flex items-center justify-between">
+            <div className="pt-2 border-t border-border flex items-center justify-between gap-4">
               <div>
                 <p className="text-xs font-semibold text-foreground">
                   Platform Maintenance Mode
                 </p>
                 <p className="text-[11px] text-muted-foreground">
-                  Pause wallet debits and service purchases during scheduled upgrades.
+                  Flag customer maintenance banner during scheduled upgrades.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setMaintenanceMode(!maintenanceMode);
-                  toast.info(
-                    maintenanceMode
-                      ? "Maintenance mode disabled."
-                      : "Maintenance mode enabled."
-                  );
-                }}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${maintenanceMode ? "bg-amber-500" : "bg-muted"
-                  }`}
+                disabled={!canEditSettings || loading}
+                onClick={() => setMaintenanceMode((v) => !v)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
+                  maintenanceMode ? "bg-amber-500" : "bg-muted"
+                }`}
               >
                 <span
-                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${maintenanceMode ? "translate-x-5" : "translate-x-0"
-                    }`}
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                    maintenanceMode ? "translate-x-5" : "translate-x-0"
+                  }`}
                 />
               </button>
             </div>
+
+            {maintenanceMode && (
+              <div>
+                <label className="block text-xs font-medium text-foreground mb-1">
+                  Maintenance Notice Message
+                </label>
+                <input
+                  type="text"
+                  disabled={!canEditSettings || loading}
+                  value={maintenanceMessage}
+                  onChange={(e) => setMaintenanceMessage(e.target.value)}
+                  className="w-full h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-brand-400"
+                />
+              </div>
+            )}
           </div>
 
-          <div className="pt-4 border-t border-border">
-            <button
-              onClick={handleSave}
-              className="h-9 px-4 rounded-lg bg-primary text-xs font-bold text-primary-foreground hover:brightness-95 shadow-sm"
-            >
-              Save Platform Settings
-            </button>
-          </div>
+          {canEditSettings && (
+            <div className="pt-4 border-t border-border">
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving || loading}
+                className="h-9 px-4 rounded-lg bg-brand-500 text-xs font-bold text-brand-500-foreground hover:brightness-110 shadow-sm disabled:opacity-50"
+              >
+                {saving ? "Saving..." : "Save Platform Settings"}
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* System Health Card */}
+        {/* Live System Health Telemetry Card */}
         <div className="rounded-xl border border-border bg-card p-5 shadow-xs space-y-4">
           <h3 className="text-sm font-semibold text-foreground">
-            System Infrastructure Health
+            Live Infrastructure Health
           </h3>
           <div className="space-y-3">
             {[
-              { label: "Firebase Functions V2", status: "Operational", ping: "42ms" },
-              { label: "ClubKonnect Telecom API", status: "Operational", ping: "180ms" },
-              { label: "Flutterwave Payment Gateway", status: "Operational", ping: "95ms" },
-              { label: "Daily Settlement Cron", status: "Active (Every 6h)", ping: "OK" },
+              {
+                label: "Firestore Read Latency",
+                status: health ? "Measured" : "Checking",
+                detail: health ? `${health.firestoreLatencyMs}ms` : "—",
+              },
+              {
+                label: "Bill Catalog Freshness",
+                status: health?.catalogLastSyncedIso ? "Synced" : "Pending",
+                detail: health?.catalogLastSyncedIso
+                  ? new Date(health.catalogLastSyncedIso).toLocaleString("en-NG")
+                  : "No sync timestamp yet",
+              },
+              {
+                label: "Pending Owed Refunds",
+                status: (health?.pendingOwedRefunds || 0) === 0 ? "Clear" : "Action Needed",
+                detail: `${health?.pendingOwedRefunds ?? 0} pending`,
+              },
+              {
+                label: "Escalated Padi Disputes",
+                status: (health?.escalatedDisputes || 0) === 0 ? "Clear" : "Open Queue",
+                detail: `${health?.escalatedDisputes ?? 0} escalated`,
+              },
             ].map((infra) => (
               <div
                 key={infra.label}
-                className="flex items-center justify-between p-2.5 rounded-lg border border-border bg-muted/20"
+                className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-border bg-panel"
               >
-                <div>
-                  <p className="text-xs font-medium text-foreground">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-foreground truncate">
                     {infra.label}
                   </p>
-                  <p className="text-[10px] text-muted-foreground">{infra.ping}</p>
+                  <p className="text-[10px] text-muted-foreground truncate">
+                    {infra.detail}
+                  </p>
                 </div>
-                <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                   {infra.status}
                 </span>
@@ -2263,34 +2275,62 @@ function SettingsTab() {
 // REUSABLE SUB-COMPONENTS & MODALS
 // ─────────────────────────────────────────────────────────────
 
-function MetricCard({ label, value, change, positive, icon: Icon, subtitle }) {
+function MetricCard({ label, value, change, positive, icon: Icon, subtitle, tooltip }) {
+  const [showTip, setShowTip] = useState(false);
+
   return (
-    <div className="rounded-xl border border-border bg-card p-5 shadow-xs flex flex-col justify-between">
-      <div className="flex items-center justify-between mb-4">
-        <span className="text-xs font-medium text-muted-foreground">
-          {label}
-        </span>
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary border border-primary/20">
+    <div className="relative rounded-xl border border-border bg-card p-5 shadow-xs flex flex-col justify-between h-full min-h-[136px] gap-4 min-w-0">
+      <div className="flex items-start justify-between gap-3 min-w-0">
+        <div className="flex items-start gap-1.5 min-w-0">
+          <span className="text-xs font-medium text-muted-foreground leading-snug">
+            {label}
+          </span>
+          {tooltip && (
+            <button
+              type="button"
+              aria-label={`About ${label}`}
+              onClick={() => setShowTip((v) => !v)}
+              onMouseEnter={() => setShowTip(true)}
+              onMouseLeave={() => setShowTip(false)}
+              onFocus={() => setShowTip(true)}
+              onBlur={() => setShowTip(false)}
+              className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-brand-400 focus:outline-none focus:ring-1 focus:ring-brand-400"
+            >
+              <Info size={12} />
+            </button>
+          )}
+        </div>
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-tint text-brand-400 border border-brand-400/25">
           <Icon size={16} />
         </span>
       </div>
-      <div>
-        <div className="flex items-baseline justify-between gap-2">
-          <strong className="text-2xl font-bold tracking-tight text-foreground">
-            {value}
-          </strong>
+      {tooltip && showTip && (
+        <div
+          role="tooltip"
+          onMouseEnter={() => setShowTip(true)}
+          onMouseLeave={() => setShowTip(false)}
+          className="absolute inset-x-4 top-14 z-30 rounded-xl border border-brand-400/35 bg-popover p-3 text-[11px] leading-relaxed text-popover-foreground shadow-xl"
+        >
+          {tooltip}
+        </div>
+      )}
+      <div className="space-y-1.5 min-w-0">
+        <strong className="pw-num tabular-nums block text-2xl font-bold tracking-tight text-foreground leading-tight break-words">
+          {value}
+        </strong>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
           <span
-            className={`inline-flex items-center gap-0.5 text-xs font-bold ${positive
+            className={`inline-flex items-center gap-0.5 text-xs font-bold leading-snug ${positive
                 ? "text-emerald-600 dark:text-emerald-400"
                 : "text-red-600 dark:text-red-400"
               }`}
           >
-            {positive ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
-            {change}
+            {positive ? <ArrowUpRight size={13} className="shrink-0" /> : <ArrowDownRight size={13} className="shrink-0" />}
+            <span>{change}</span>
           </span>
         </div>
         {subtitle && (
-          <p className="text-[10px] text-muted-foreground mt-1 truncate">
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
             {subtitle}
           </p>
         )}
@@ -2530,117 +2570,6 @@ function TransactionDetailModal({ tx, onClose }) {
             className="h-9 px-4 rounded-lg bg-primary text-xs font-bold text-primary-foreground hover:brightness-95"
           >
             Close
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function UserDetailModal({ user, onClose, onToggleStatus }) {
-  const initials = user?.name
-    ? user.name
-      .split(" ")
-      .filter(Boolean)
-      .map((x) => x[0])
-      .join("")
-      .slice(0, 2)
-      .toUpperCase()
-    : "U";
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl space-y-4">
-        <div className="flex items-center justify-between border-b border-border pb-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-primary/20 text-xs font-bold text-primary">
-              {initials}
-            </span>
-            <div>
-              <h3 className="text-base font-semibold text-foreground">
-                {user.name}
-              </h3>
-              <p className="text-[11px] text-muted-foreground">{user.id}</p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="space-y-3 text-xs">
-          <div className="flex justify-between py-1 border-b border-border">
-            <span className="text-muted-foreground">Email Address</span>
-            <span className="font-semibold text-foreground">{user.email}</span>
-          </div>
-          <div className="flex justify-between py-1 border-b border-border">
-            <span className="text-muted-foreground">Phone Number</span>
-            <span className="font-semibold text-foreground">{user.phone}</span>
-          </div>
-          <div className="flex justify-between py-1 border-b border-border">
-            <span className="text-muted-foreground">Account Role</span>
-            <span className="font-semibold text-primary">{user.role || "Customer"}</span>
-          </div>
-          <div className="flex justify-between py-1 border-b border-border">
-            <span className="text-muted-foreground">Verification KYC Tier</span>
-            <span className="font-semibold text-foreground">{user.kycTier || "Tier 1"}</span>
-          </div>
-          <div className="flex justify-between py-1 border-b border-border">
-            <span className="text-muted-foreground">Wallet Balance</span>
-            <span className="font-bold text-foreground">
-              ₦{Number(user.walletBalance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-          <div className="flex justify-between py-1 border-b border-border">
-            <span className="text-muted-foreground">Cashback Owed (Vault)</span>
-            <span className="font-bold text-emerald-500">
-              ₦{Number(user.cashbackBalance || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-          {user.accountNumber && user.accountNumber !== "—" && (
-            <div className="flex justify-between py-1 border-b border-border">
-              <span className="text-muted-foreground">Virtual Dedicated Account</span>
-              <span className="font-mono text-xs text-foreground">
-                {user.bankName || "Wema Bank"} — {user.accountNumber}
-              </span>
-            </div>
-          )}
-          <div className="flex justify-between py-1 border-b border-border">
-            <span className="text-muted-foreground">Registration Date</span>
-            <span className="text-muted-foreground">{user.joined}</span>
-          </div>
-          <div className="flex justify-between py-1">
-            <span className="text-muted-foreground">Account Status</span>
-            <span
-              className={`font-bold ${user.status === "Active" ? "text-emerald-500" : "text-red-500"
-                }`}
-            >
-              {user.status || "Active"}
-            </span>
-          </div>
-        </div>
-
-        <div className="pt-2 flex justify-between gap-2 border-t border-border">
-          <button
-            onClick={() => {
-              onToggleStatus(user.id);
-              onClose();
-            }}
-            className={`h-9 px-4 rounded-lg text-xs font-bold transition-colors ${user.status === "Active"
-                ? "border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20"
-                : "border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
-              }`}
-          >
-            {user.status === "Active" ? "Suspend Account" : "Reactivate Account"}
-          </button>
-          <button
-            onClick={onClose}
-            className="h-9 px-4 rounded-lg bg-primary text-xs font-bold text-primary-foreground hover:brightness-95"
-          >
-            Done
           </button>
         </div>
       </div>

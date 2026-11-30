@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  calculateDataPlanPricing,
+  clampDataProfitCashbackRate,
   computeBillPricingAndEarnings,
   computeCashbackFundingSplit,
+  DATA_CASHBACK_MODEL_VERSION,
   DEFAULT_BILL_PRICING_CONFIG,
+  DEFAULT_DATA_PRICING_CONFIG,
+  DEFAULT_DATA_PROFIT_CASHBACK_RATE,
   floorToWholeNairaKobo,
+  MAX_DATA_PROFIT_CASHBACK_RATE,
+  normalizeDataPricingConfig,
   toKobo,
 } from "@shared/billPricingEngine";
 
@@ -356,6 +363,107 @@ describe("PayWaka Bill Pricing, Cashback & Earnings Engine", () => {
         faceAmountNaira: 200001,
       });
       expect(tooHigh.valid).toBe(false);
+    });
+  });
+
+  describe("Data Plan 40% Profit-Share Cashback & Profitability Guardrails", () => {
+    it("gives exact 40% of platform profit (₦200 sell - ₦100 cost = ₦100 profit -> ₦40 cashback, ₦60 net profit)", () => {
+      const res = calculateDataPlanPricing(100, "MTN", null, 200, "MANUAL");
+      expect(res.displayPrice).toBe(200);
+      expect(res.costPrice).toBe(100);
+      expect(res.grossProfit).toBe(100);
+      expect(res.cashbackRate).toBe(DEFAULT_DATA_PROFIT_CASHBACK_RATE);
+      expect(res.cashbackAmount).toBe(40);
+      expect(res.profit).toBe(60);
+      expect(res.ruleApplied).toBe("MANUAL_OVERRIDE");
+    });
+
+    it("computes 40% profit share on standard MTN markup and tight hero margins", () => {
+      const std = calculateDataPlanPricing(1000, "MTN", null, null, "AUTOMATIC");
+      expect(std.displayPrice).toBe(1300);
+      expect(std.grossProfit).toBe(300);
+      expect(std.cashbackAmount).toBe(120);
+      expect(std.profit).toBe(180);
+
+      const tight = calculateDataPlanPricing(100, "GLO", null, 105, "MANUAL");
+      expect(tight.grossProfit).toBe(5);
+      expect(tight.cashbackAmount).toBe(2);
+      expect(tight.profit).toBe(3);
+
+      const tiny = calculateDataPlanPricing(100, "GLO", null, 102, "MANUAL");
+      expect(tiny.grossProfit).toBe(2);
+      expect(tiny.cashbackAmount).toBe(0); // 40% of 2 = 0.80 -> floored to ₦0
+      expect(tiny.profit).toBe(2);
+    });
+
+    it("awards ₦0 cashback when selling at or below wholesale cost", () => {
+      const loss = calculateDataPlanPricing(200, "MTN", null, 190, "MANUAL");
+      expect(loss.grossProfit).toBe(0);
+      expect(loss.cashbackAmount).toBe(0);
+      expect(loss.profit).toBe(-10);
+    });
+
+    it("clamps cashback share at MAX_DATA_PROFIT_CASHBACK_RATE (70%) and upgrades legacy configs", () => {
+      expect(clampDataProfitCashbackRate(1.25)).toBe(MAX_DATA_PROFIT_CASHBACK_RATE);
+      expect(clampDataProfitCashbackRate(-0.5)).toBe(0);
+
+      const legacy = {
+        networks: { MTN: { marginRate: 0.3, cashbackRate: 0.025 } },
+        heroCashbackRate: 0.005,
+      };
+      const normalized = normalizeDataPricingConfig(legacy);
+      expect(normalized.cashbackModel).toBe(DATA_CASHBACK_MODEL_VERSION);
+      expect(normalized.networks.MTN.cashbackRate).toBe(0.4);
+      expect(normalized.heroCashbackRate).toBe(0.4);
+
+      const customHigh = calculateDataPlanPricing(100, "MTN", null, 200, "MANUAL", {
+        ...DEFAULT_DATA_PRICING_CONFIG,
+        cashbackModel: DATA_CASHBACK_MODEL_VERSION,
+        networks: {
+          ...DEFAULT_DATA_PRICING_CONFIG.networks,
+          MTN: { marginRate: 0.3, cashbackRate: 1.5 },
+        },
+      });
+      expect(customHigh.cashbackRate).toBe(MAX_DATA_PROFIT_CASHBACK_RATE);
+      expect(customHigh.cashbackAmount).toBe(70);
+      expect(customHigh.profit).toBe(30);
+    });
+
+    it("enforces profit-share default & profitability clamp in computeBillPricingAndEarnings for data", () => {
+      const auto = computeBillPricingAndEarnings({
+        category: "data",
+        provider: "MTN",
+        faceAmountNaira: 200,
+        actualProviderCostNaira: 100,
+        walletBalanceNaira: 5000,
+      });
+      expect(auto.cashbackGiven).toBe(40);
+      expect(auto.netEarning).toBe(60);
+      expect(auto.isNegativeNet).toBe(false);
+
+      const clamped = computeBillPricingAndEarnings({
+        category: "data",
+        provider: "MTN",
+        faceAmountNaira: 200,
+        actualProviderCostNaira: 100,
+        baseDataCashbackNaira: 150, // exceeds ₦100 profit
+        walletBalanceNaira: 5000,
+      });
+      expect(clamped.cashbackGiven).toBe(100);
+      expect(clamped.netEarning).toBe(0);
+      expect(clamped.isNegativeNet).toBe(false);
+
+      const fullCb = computeBillPricingAndEarnings({
+        category: "data",
+        provider: "MTN",
+        faceAmountNaira: 200,
+        actualProviderCostNaira: 100,
+        useCashback: true,
+        walletBalanceNaira: 500,
+        cashbackBalanceNaira: 500,
+      });
+      expect(fullCb.cashbackGiven).toBe(0);
+      expect(fullCb.cashbackSuppressedReason).toBe("FULLY_FUNDED_BY_CASHBACK");
     });
   });
 });

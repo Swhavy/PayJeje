@@ -53,6 +53,9 @@ import { doc, onSnapshot } from "firebase/firestore";
 import QuickEarnModal from "@/components/QuickEarn";
 import TransactionsModal from "@/components/TransactionsModal";
 import TransactionPinSetupModal from "@/components/TransactionPinSetupModal";
+import PaymentFlowInsightsCard from "@/components/PaymentFlowInsightsCard";
+import { useLedgerStats } from "@/components/hooks/useLedgerStats";
+import { formatSignedPercent } from "@/lib/paymentFlowInsights";
 import { getTransactionDisplayTitle, getTransactionStatusInfo } from "@/lib/receiptUtils";
 import {
   formatNaira,
@@ -60,6 +63,8 @@ import {
   formatPoints,
   formatSignedNaira,
 } from "@/lib/format";
+import { FEATURES } from "@/lib/featureFlags";
+import { REFERRAL_REWARD_POINTS } from "@/lib/rewardsConfig";
 import { cn } from "@/lib/utils";
 
 const quickActions = [
@@ -67,7 +72,9 @@ const quickActions = [
   { title: "Airtime", icon: Smartphone, href: "/services/airtime", neutral: true },
   { title: "Bills", icon: Zap, href: "/services/bills", neutral: false },
   { title: "Meals", icon: Utensils, href: "/services/meals", neutral: true },
-  { title: "Gift Cards", icon: Gift, href: "/services/giftcards", neutral: false },
+  ...(FEATURES.GIFT_CARDS
+    ? [{ title: "Gift Cards", icon: Gift, href: "/services/giftcards", neutral: false }]
+    : []),
   { title: "Earn", icon: Star, href: "/earn", neutral: true },
   { title: "Referrals", icon: Users, href: "/referrals", neutral: false },
   { title: "History", icon: History, href: "/billhistory", neutral: true },
@@ -97,7 +104,7 @@ const rewardTasks = [
     href: "/referrals",
     state: "available",
     title: "Invite Friend",
-    subtitle: "Share link • +100 points",
+    subtitle: `Share link • +${REFERRAL_REWARD_POINTS} points`,
     icon: Users,
     buttonText: "Share Link",
   },
@@ -127,6 +134,7 @@ const DashboardPage = React.memo(() => {
   const { inflowData } = useInflowData(uid);
   const { PointsData, refData } = useReferallData(uid);
   const { trxn } = useTransactionFetch();
+  const { transactions: ledgerTransactions } = useLedgerStats(uid);
   const [selectedTx, setSelectedTx] = useState(null);
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
   const [achievementsState, setAchievementsState] = useState({});
@@ -477,7 +485,7 @@ const DashboardPage = React.memo(() => {
                       : "text-destructive border-destructive/25 bg-destructive/10",
                   )}
                 >
-                  {pointsChange}%
+                  {formatSignedPercent(pointsChange, pointsIncrease)}
                 </span>
               </div>
 
@@ -505,9 +513,7 @@ const DashboardPage = React.memo(() => {
                       : "text-destructive border-destructive/25 bg-destructive/10",
                   )}
                 >
-                  {inflowIncrease
-                    ? `+${inflowChange}%`
-                    : `${inflowChange === 0 ? 0 : -inflowChange}%`}
+                  {formatSignedPercent(inflowChange, inflowIncrease)}
                 </span>
               </div>
 
@@ -531,7 +537,7 @@ const DashboardPage = React.memo(() => {
                       : "text-destructive border-destructive/25 bg-destructive/10",
                   )}
                 >
-                  +{refChange}%
+                  {formatSignedPercent(refChange, refIncrease)}
                 </span>
               </div>
             </div>
@@ -542,7 +548,7 @@ const DashboardPage = React.memo(() => {
         <div className="lg:hidden flex overflow-x-auto no-scrollbar gap-2.5 sm:grid sm:grid-cols-3 sm:gap-3.5 -mx-4 px-4 scroll-px-4 sm:mx-0 sm:px-0 snap-x snap-mandatory">
           {/* Total Points */}
           <Card className="min-w-[162px] shrink-0 sm:min-w-0 snap-start">
-            <CardContent className="p-3.5 flex items-start justify-between gap-2.5">
+            <CardContent className="p-3.5 pt-3.5 sm:p-4 sm:pt-4 flex items-start justify-between gap-2.5">
               <div className="min-w-0 space-y-0.5">
                 <span className="pw-label block">TOTAL POINTS</span>
                 <p className="pw-num text-lg font-extrabold text-foreground">
@@ -559,7 +565,9 @@ const DashboardPage = React.memo(() => {
                   ) : (
                     <TrendingDown className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <span className="pw-num">{pointsChange}%</span>
+                  <span className="pw-num">
+                    {formatSignedPercent(pointsChange, pointsIncrease)}
+                  </span>
                 </p>
               </div>
               <div className="pw-tile-gold h-9 w-9">
@@ -570,7 +578,7 @@ const DashboardPage = React.memo(() => {
 
           {/* Monthly Inflow */}
           <Card className="min-w-[162px] shrink-0 sm:min-w-0 snap-start">
-            <CardContent className="p-3.5 flex items-start justify-between gap-2.5">
+            <CardContent className="p-3.5 pt-3.5 sm:p-4 sm:pt-4 flex items-start justify-between gap-2.5">
               <div className="min-w-0 space-y-0.5">
                 <span className="pw-label block">MONTHLY INFLOW</span>
                 <p className="pw-num text-lg font-extrabold text-foreground">
@@ -588,9 +596,7 @@ const DashboardPage = React.memo(() => {
                     <TrendingDown className="h-3.5 w-3.5 shrink-0" />
                   )}
                   <span className="pw-num">
-                    {inflowIncrease
-                      ? `+${inflowChange}%`
-                      : `${inflowChange === 0 ? 0 : -inflowChange}%`}
+                    {formatSignedPercent(inflowChange, inflowIncrease)}
                   </span>
                 </p>
               </div>
@@ -606,7 +612,7 @@ const DashboardPage = React.memo(() => {
 
           {/* Total Referrals */}
           <Card className="min-w-[162px] shrink-0 sm:min-w-0 snap-start">
-            <CardContent className="p-3.5 flex items-start justify-between gap-2.5">
+            <CardContent className="p-3.5 pt-3.5 sm:p-4 sm:pt-4 flex items-start justify-between gap-2.5">
               <div className="min-w-0 space-y-0.5">
                 <span className="pw-label block">REFERRALS</span>
                 <p className="pw-num text-lg font-extrabold text-foreground">
@@ -623,7 +629,9 @@ const DashboardPage = React.memo(() => {
                   ) : (
                     <TrendingDown className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <span className="pw-num">+{refChange}%</span>
+                  <span className="pw-num">
+                    {formatSignedPercent(refChange, refIncrease)}
+                  </span>
                 </p>
               </div>
               <div className="pw-tile-neutral h-9 w-9">
@@ -664,6 +672,19 @@ const DashboardPage = React.memo(() => {
             })}
           </div>
         </section>
+
+        {/* 3-Month Payment Flow & Performance Insights */}
+        <PaymentFlowInsightsCard
+          transactions={ledgerTransactions.length > 0 ? ledgerTransactions : trxn || []}
+          totalPoints={totalPoints}
+          pointsChange={pointsChange}
+          pointsIncrease={pointsIncrease}
+          refChange={refChange}
+          refIncrease={refIncrease}
+          inflowChange={inflowChange}
+          inflowIncrease={inflowIncrease}
+          hide={hide}
+        />
 
         {/* Chart & Achievements Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

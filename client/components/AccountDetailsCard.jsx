@@ -1,10 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Building2,
   Wallet,
   Share2,
   ShieldCheck,
   ArrowDownLeft,
+  Copy,
+  Check,
+  MessageCircle,
+  Send,
+  Mail,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -17,6 +22,12 @@ import {
 import { toast } from "sonner";
 import { useSelector } from "react-redux";
 import { cn } from "@/lib/utils";
+import { copyToClipboard } from "@/lib/clipboard";
+import {
+  attemptNativeShare,
+  buildDesktopAppShareUrls,
+  launchDesktopAppProtocol,
+} from "@/lib/nativeShare";
 
 export default function AccountDetailsDialog({
   accountNumber,
@@ -28,6 +39,15 @@ export default function AccountDetailsDialog({
 }) {
   const user = useSelector((state) => state?.user?.user) || {};
   const [activeTab, setActiveTab] = useState("bank"); // "bank" | "p2p"
+  const [desktopSharePayload, setDesktopSharePayload] = useState(null);
+  const [copiedShareText, setCopiedShareText] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setDesktopSharePayload(null);
+      setCopiedShareText(false);
+    }
+  }, [open]);
 
   const resolvedAccount = accountNumber || user.accountNumber || "••••••••••";
   const resolvedBank = bankName || user.bankName || "Virtual Bank";
@@ -39,28 +59,101 @@ export default function AccountDetailsDialog({
     "PayWaka User";
 
   const shareDetails = async (type) => {
+    const title =
+      type === "p2p" ? "PayWaka Barter ID" : "PayWaka Account Details";
     const text =
       type === "p2p"
         ? `Pay me on PayWaka instantly with ₦0 fee!\nMy Barter ID: ${resolvedBarterId}\nPayWaka Tag: @${user.userName || resolvedName}`
         : `Pay into my PayWaka Virtual Account (₦0 fee):\nBank: ${resolvedBank}\nAccount Number: ${resolvedAccount}\nAccount Name: PayWaka - ${resolvedName}`;
 
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: "PayWaka Account Details",
-          text,
-        });
-      } catch {
-        // user cancelled
-      }
-    } else {
-      try {
-        await navigator.clipboard.writeText(text);
-        toast.success("Account details copied to clipboard!");
-      } catch {
-        toast.error("Unable to copy account details");
-      }
+    const res = await attemptNativeShare({ title, text });
+    if (res.status === "completed") {
+      toast.success("Account details shared!");
+      return;
     }
+    if (res.status === "handed_off" || res.status === "cancelled") {
+      return;
+    }
+
+    const { ok } = await copyToClipboard(text);
+    setDesktopSharePayload({ type, title, text });
+    if (ok) {
+      setCopiedShareText(true);
+      setTimeout(() => setCopiedShareText(false), 2000);
+      toast.success("Account details copied — pick a desktop app to share!");
+    } else {
+      toast.info("Pick a desktop app below to share your details.");
+    }
+  };
+
+  const renderDesktopShareOptions = (type) => {
+    if (!desktopSharePayload || desktopSharePayload.type !== type) return null;
+    const urls = buildDesktopAppShareUrls({
+      title: desktopSharePayload.title,
+      text: desktopSharePayload.text,
+    });
+    return (
+      <div
+        data-testid="account-desktop-share-panel"
+        className="pw-panel p-3 space-y-2.5 border-brand-400/25"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-brand-400">
+            Share via Desktop App
+          </span>
+          <button
+            type="button"
+            onClick={async () => {
+              const { ok } = await copyToClipboard(desktopSharePayload.text);
+              if (ok) {
+                setCopiedShareText(true);
+                setTimeout(() => setCopiedShareText(false), 2000);
+                toast.success("Account details copied to clipboard!");
+              }
+            }}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground hover:text-foreground"
+          >
+            {copiedShareText ? (
+              <>
+                <Check className="h-3 w-3 text-brand-400" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                Copy
+              </>
+            )}
+          </button>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => launchDesktopAppProtocol(urls.whatsapp)}
+            className="h-9 rounded-xl bg-brand-tint hover:bg-brand-400/20 border border-brand-400/30 text-brand-400 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>WhatsApp</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => launchDesktopAppProtocol(urls.telegram)}
+            className="h-9 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-400 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Send className="h-3.5 w-3.5 shrink-0" />
+            <span>Telegram</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => launchDesktopAppProtocol(urls.mail)}
+            className="h-9 rounded-xl bg-muted/60 hover:bg-muted border border-border text-foreground text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Mail className="h-3.5 w-3.5 shrink-0" />
+            <span>Mail</span>
+          </button>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -99,7 +192,10 @@ export default function AccountDetailsDialog({
         <div className="pw-segmented grid grid-cols-2">
           <button
             type="button"
-            onClick={() => setActiveTab("bank")}
+            onClick={() => {
+              setActiveTab("bank");
+              setDesktopSharePayload(null);
+            }}
             className={cn(
               "min-h-10 text-xs font-bold rounded-pill transition-all",
               activeTab === "bank"
@@ -111,7 +207,10 @@ export default function AccountDetailsDialog({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("p2p")}
+            onClick={() => {
+              setActiveTab("p2p");
+              setDesktopSharePayload(null);
+            }}
             className={cn(
               "min-h-10 text-xs font-bold rounded-pill transition-all",
               activeTab === "p2p"
@@ -171,6 +270,8 @@ export default function AccountDetailsDialog({
               <Share2 className="h-4 w-4" />
               <span>Share Bank Details</span>
             </Button>
+
+            {renderDesktopShareOptions("bank")}
           </div>
         )}
 
@@ -219,14 +320,18 @@ export default function AccountDetailsDialog({
             </div>
 
             {resolvedBarterId && (
-              <Button
-                type="button"
-                onClick={() => shareDetails("p2p")}
-                className="w-full"
-              >
-                <Share2 className="h-4 w-4" />
-                <span>Share My Barter ID</span>
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  onClick={() => shareDetails("p2p")}
+                  className="w-full"
+                >
+                  <Share2 className="h-4 w-4" />
+                  <span>Share My Barter ID</span>
+                </Button>
+
+                {renderDesktopShareOptions("p2p")}
+              </>
             )}
           </div>
         )}

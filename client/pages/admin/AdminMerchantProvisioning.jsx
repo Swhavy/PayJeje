@@ -1,8 +1,6 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { useSelector } from "react-redux";
 import {
-  ShieldAlert,
   Store,
   UserPlus,
   Key,
@@ -14,34 +12,28 @@ import {
   Users,
   CheckCircle2,
   AlertCircle,
-  ArrowLeft,
   Eye,
   EyeOff,
   Sparkles,
+  Lock,
+  Phone,
+  Wallet,
+  UserCheck,
 } from "lucide-react";
 import { auth, db } from "@/firebaseConfig";
-import {
-  collection,
-  getDocs,
-  setDoc,
-  doc,
-  query,
-  where,
-  serverTimestamp,
-} from "firebase/firestore";
+import { collection, getDocs, query, where } from "firebase/firestore";
 import useCloudfunc from "@/components/useCloudfunc";
+import AdminLayout from "@/components/admin/AdminLayout";
 import { toast } from "sonner";
 
 export default function AdminMerchantProvisioning() {
-  const reduxUser = useSelector((state) => state.user?.user || {});
-  const { adminProvisionVendorUser, adminRegisterVendorStore } = useCloudfunc();
+  const {
+    adminProvisionVendorUser,
+    adminLookupMerchantCandidate,
+    adminRegisterVendorStore,
+  } = useCloudfunc();
 
   const [activeTab, setActiveTab] = useState("provision-staff"); // "provision-staff" | "register-vendor" | "directory"
-
-  // Admin Verification
-  const [isAdmin, setIsAdmin] = useState(
-    reduxUser?.role === "admin" || reduxUser?.isAdmin === true
-  );
 
   // Vendors List from Firestore
   const [vendorsList, setVendorsList] = useState([]);
@@ -55,11 +47,19 @@ export default function AdminMerchantProvisioning() {
   const [targetVendorId, setTargetVendorId] = useState("");
   const [staffName, setStaffName] = useState("");
   const [staffEmail, setStaffEmail] = useState("");
+  const [staffPhone, setStaffPhone] = useState("");
   const [staffPassword, setStaffPassword] = useState("");
   const [staffRole, setStaffRole] = useState("cashier"); // "cashier" | "manager" | "owner"
   const [staffBranch, setStaffBranch] = useState("Main Branch");
   const [showPassword, setShowPassword] = useState(false);
   const [isProvisioning, setIsProvisioning] = useState(false);
+
+  // Live Email Candidate Detection State
+  const [emailLookup, setEmailLookup] = useState({
+    status: "idle", // "idle" | "checking" | "existing" | "new" | "invalid"
+    candidate: null,
+    message: "",
+  });
 
   // Generated Handover Slip State
   const [handoverSlip, setHandoverSlip] = useState(null);
@@ -73,7 +73,6 @@ export default function AdminMerchantProvisioning() {
   const [vendorContactEmail, setVendorContactEmail] = useState("");
   const [isCreatingVendor, setIsCreatingVendor] = useState(false);
 
-  // Fetch Vendors from Firestore
   const loadVendors = async () => {
     if (!auth.currentUser) {
       setIsLoadingVendors(false);
@@ -99,7 +98,6 @@ export default function AdminMerchantProvisioning() {
     }
   };
 
-  // Fetch Staff Accounts
   const loadStaff = async () => {
     if (!auth.currentUser) {
       setIsLoadingStaff(false);
@@ -107,12 +105,20 @@ export default function AdminMerchantProvisioning() {
     }
     setIsLoadingStaff(true);
     try {
-      const q = query(collection(db, "users"), where("role", "==", "vendor"));
-      const snap = await getDocs(q);
-      const list = snap.docs
-        .map((d) => ({ uid: d.id, ...d.data() }))
-        .filter((u) => !u.isTestFixture);
-      setStaffList(list);
+      const [roleSnap, dualSnap] = await Promise.all([
+        getDocs(query(collection(db, "users"), where("role", "==", "vendor"))),
+        getDocs(query(collection(db, "users"), where("isVendor", "==", true))),
+      ]);
+
+      const mergedMap = new Map();
+      [...roleSnap.docs, ...dualSnap.docs].forEach((d) => {
+        const data = d.data() || {};
+        if (!data.isTestFixture) {
+          mergedMap.set(d.id, { uid: d.id, ...data });
+        }
+      });
+
+      setStaffList(Array.from(mergedMap.values()));
     } catch (err) {
       console.error("Failed to load staff list:", err);
     } finally {
@@ -125,8 +131,73 @@ export default function AdminMerchantProvisioning() {
     loadStaff();
   }, []);
 
-  // Generate strong temporary password helper
+  // Debounced candidate email lookup to lock password for existing accounts
+  useEffect(() => {
+    const clean = staffEmail.trim();
+    if (!clean || !clean.includes("@") || !clean.includes(".")) {
+      setEmailLookup({ status: "idle", candidate: null, message: "" });
+      return;
+    }
+
+    let cancelled = false;
+    setEmailLookup((prev) => ({
+      status: "checking",
+      candidate: prev.candidate,
+      message: "Checking PayWaka user directory...",
+    }));
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await adminLookupMerchantCandidate({ email: clean });
+        if (cancelled) return;
+
+        if (res?.validEmail === false) {
+          setEmailLookup({
+            status: "invalid",
+            candidate: null,
+            message: res.message || "Email format or alias is not permitted.",
+          });
+          return;
+        }
+
+        if (res?.exists) {
+          setEmailLookup({
+            status: "existing",
+            candidate: res,
+            message: "Existing PayWaka user found — password locked and existing credentials preserved.",
+          });
+          setStaffPassword("");
+          if (res.displayName) {
+            setStaffName((prev) => prev || res.displayName);
+          }
+          if (res.userPhone) {
+            setStaffPhone((prev) => prev || res.userPhone);
+          }
+        } else {
+          setEmailLookup({
+            status: "new",
+            candidate: res,
+            message: "New PayWaka user — a customer wallet + merchant account will be created together.",
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.warn("[AdminProvision] Candidate lookup notice:", err?.message || err);
+          setEmailLookup({ status: "idle", candidate: null, message: "" });
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [staffEmail]);
+
+  const isExistingCandidate = emailLookup.status === "existing";
+
   const handleGeneratePassword = () => {
+    if (isExistingCandidate) return;
     const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$%";
     let pwd = "";
     for (let i = 0; i < 10; i++) {
@@ -136,15 +207,22 @@ export default function AdminMerchantProvisioning() {
     toast.success("Generated strong temporary password.");
   };
 
-  // Submit Provision Staff Account
   const handleProvisionStaff = async (e) => {
     e.preventDefault();
     if (!targetVendorId) {
       toast.error("Please select a vendor store.");
       return;
     }
-    if (!staffEmail.trim() || !staffPassword) {
-      toast.error("Email and password are required.");
+    if (!staffEmail.trim()) {
+      toast.error("Staff login email is required.");
+      return;
+    }
+    if (emailLookup.status === "invalid") {
+      toast.error(emailLookup.message || "Please enter a valid primary email address.");
+      return;
+    }
+    if (!isExistingCandidate && (!staffPassword || staffPassword.length < 6)) {
+      toast.error("A temporary password (min. 6 characters) is required for new merchant accounts.");
       return;
     }
 
@@ -152,8 +230,9 @@ export default function AdminMerchantProvisioning() {
     try {
       const res = await adminProvisionVendorUser({
         email: staffEmail.trim().toLowerCase(),
-        password: staffPassword,
+        password: isExistingCandidate ? undefined : staffPassword,
         fullName: staffName.trim() || "Store Staff",
+        phone: staffPhone.trim() || undefined,
         targetVendorId,
         vendorRole: staffRole,
         vendorBranch: staffBranch.trim() || "Main Branch",
@@ -161,15 +240,19 @@ export default function AdminMerchantProvisioning() {
 
       const selectedVendor = vendorsList.find((v) => v.id === targetVendorId);
       const storeName = selectedVendor?.name || targetVendorId;
-
       const portalUrl = `${window.location.origin}/merchant/login`;
 
       const slip = {
         storeName,
         targetVendorId,
-        staffName: staffName.trim() || "Store Staff",
-        email: staffEmail.trim().toLowerCase(),
-        password: staffPassword,
+        staffName: res?.cashierName || staffName.trim() || "Store Staff",
+        email: res?.email || staffEmail.trim().toLowerCase(),
+        password: res?.isExistingUser
+          ? "Existing Account Password (Unchanged)"
+          : staffPassword,
+        isExistingUser: Boolean(res?.isExistingUser),
+        walletProvisioned: Boolean(res?.walletProvisioned),
+        accountNumber: res?.accountNumber || null,
         role: staffRole.toUpperCase(),
         branch: staffBranch.trim() || "Main Branch",
         portalUrl,
@@ -177,24 +260,27 @@ export default function AdminMerchantProvisioning() {
       };
 
       setHandoverSlip(slip);
-      toast.success("Staff account provisioned successfully!");
+      toast.success(
+        res?.isExistingUser
+          ? "Merchant permissions synced onto existing PayWaka user account!"
+          : "Dual Customer Wallet + Merchant account provisioned successfully!",
+      );
 
-      // Refresh directory
       loadStaff();
 
-      // Clear input fields
       setStaffName("");
       setStaffEmail("");
+      setStaffPhone("");
       setStaffPassword("");
+      setEmailLookup({ status: "idle", candidate: null, message: "" });
     } catch (err) {
       console.error("Staff provisioning failed:", err);
-      toast.error(err.message || "Failed to provision staff account.");
+      toast.error(err?.message?.replace(/^FirebaseError:\s*/i, "") || "Failed to provision staff account.");
     } finally {
       setIsProvisioning(false);
     }
   };
 
-  // Copy Handover Slip to Clipboard
   const handleCopySlip = () => {
     if (!handoverSlip) return;
     const text = `
@@ -204,13 +290,14 @@ Store: ${handoverSlip.storeName} (${handoverSlip.targetVendorId})
 Branch: ${handoverSlip.branch}
 Role: ${handoverSlip.role}
 Operator: ${handoverSlip.staffName}
-Login Portal: ${handoverSlip.portalUrl}
+Account Mode: ${handoverSlip.isExistingUser ? "Synced Existing PayWaka Account" : "New Dual Customer + Merchant Account"}
+${handoverSlip.accountNumber ? `Wallet NUBAN: ${handoverSlip.accountNumber}\n` : ""}Login Portal: ${handoverSlip.portalUrl}
 
 Email: ${handoverSlip.email}
 Password: ${handoverSlip.password}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ⚠️ Handover Notice:
-Please sign in to the portal and keep your credentials confidential.
+Sign in to the Merchant Portal (or Customer App) with these credentials and keep access confidential.
     `.trim();
 
     navigator.clipboard.writeText(text);
@@ -219,7 +306,6 @@ Please sign in to the portal and keep your credentials confidential.
     setTimeout(() => setCopiedSlip(false), 2500);
   };
 
-  // Submit Register New Vendor Entity
   const handleRegisterVendor = async (e) => {
     e.preventDefault();
     if (!vendorName.trim()) {
@@ -255,7 +341,6 @@ Please sign in to the portal and keep your credentials confidential.
       setVendorBranchesInput("Main Branch");
       setVendorContactEmail("");
 
-      // Refresh vendors list and pre-select the newly onboarded store
       await loadVendors();
       setTargetVendorId(createdSlug);
       setActiveTab("provision-staff");
@@ -268,58 +353,35 @@ Please sign in to the portal and keep your credentials confidential.
   };
 
   return (
-    <div className="min-h-screen bg-[#090b10] text-[#f1f1f4] font-sans selection:bg-emerald-500/30 selection:text-emerald-200 p-4 sm:p-6 lg:p-8">
-      <div className="max-w-5xl mx-auto space-y-6">
-        {/* Navigation Bar */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-[#1b202e]">
-          <div className="flex items-center gap-3">
-            <Link
-              to="/admin"
-              className="p-2 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-zinc-400 hover:text-white transition"
-              title="Return to Admin Dashboard"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <Link to="/dashboard" className="flex items-center flex-shrink-0">
-              <img
-                src="/logo.png"
-                alt="PayWaka Logo"
-                className="w-24 sm:w-28 h-auto object-contain"
-              />
-            </Link>
-            <div className="h-7 w-px bg-[#1f2536] hidden sm:block flex-shrink-0" />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-black text-white tracking-tight">
-                  Merchant Provisioning Terminal
-                </h1>
-                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                  Admin Only
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Register store entities, provision cashier credentials, and generate handover slips.
-              </p>
-            </div>
-          </div>
-
-          <Link
-            to="/merchant/meals"
-            className="text-xs font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] transition"
-          >
-            <Store className="w-4 h-4" />
-            <span>Open Merchant Portal</span>
-          </Link>
-        </div>
-
-        {/* Tab Controls */}
-        <div className="flex items-center gap-2 bg-[#121520] p-1.5 rounded-2xl border border-[#202738] overflow-x-auto">
+    <AdminLayout
+      title="Merchant Provisioning Terminal"
+      subtitle="Sync existing PayWaka users or onboard dual Customer Wallet + Merchant staff accounts"
+      activeNavId="Merchants"
+      onRefresh={() => {
+        loadVendors();
+        loadStaff();
+      }}
+      refreshing={isLoadingVendors || isLoadingStaff}
+      headerActions={
+        <Link
+          to="/merchant/meals"
+          className="text-xs font-bold text-brand-400 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted transition"
+        >
+          <Store className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Merchant Portal</span>
+        </Link>
+      }
+    >
+      <div className="space-y-6">
+        {/* Segmented Tab Controls */}
+        <div className="flex items-center gap-1.5 pw-segmented overflow-x-auto">
           <button
+            type="button"
             onClick={() => setActiveTab("provision-staff")}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-pill text-xs font-bold transition whitespace-nowrap ${
               activeTab === "provision-staff"
-                ? "bg-emerald-600 text-white shadow-md shadow-emerald-950/40"
-                : "text-zinc-400 hover:text-white hover:bg-[#181d2a]"
+                ? "bg-brand-500 text-brand-500-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
             }`}
           >
             <UserPlus className="w-4 h-4" />
@@ -327,11 +389,12 @@ Please sign in to the portal and keep your credentials confidential.
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab("register-vendor")}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-pill text-xs font-bold transition whitespace-nowrap ${
               activeTab === "register-vendor"
-                ? "bg-emerald-600 text-white shadow-md shadow-emerald-950/40"
-                : "text-zinc-400 hover:text-white hover:bg-[#181d2a]"
+                ? "bg-brand-500 text-brand-500-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
             }`}
           >
             <Building className="w-4 h-4" />
@@ -339,11 +402,12 @@ Please sign in to the portal and keep your credentials confidential.
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab("directory")}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-pill text-xs font-bold transition whitespace-nowrap ${
               activeTab === "directory"
-                ? "bg-emerald-600 text-white shadow-md shadow-emerald-950/40"
-                : "text-zinc-400 hover:text-white hover:bg-[#181d2a]"
+                ? "bg-brand-500 text-brand-500-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
             }`}
           >
             <Users className="w-4 h-4" />
@@ -352,44 +416,42 @@ Please sign in to the portal and keep your credentials confidential.
         </div>
 
         {/* =========================================================================
-            TAB 1: PROVISION STAFF ACCOUNT
+            TAB 1: PROVISION STAFF ACCOUNT (REACTIVE EXISTING-USER SYNC & DUAL ONBOARDING)
             ========================================================================= */}
         {activeTab === "provision-staff" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Form Column */}
-            <div className="lg:col-span-7 bg-[#0e111a] border border-[#202738] rounded-3xl p-6 sm:p-7 shadow-xl space-y-5">
+            <div className="lg:col-span-7 pw-glass-hero p-6 sm:p-7 space-y-5">
               <div>
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
-                  <UserPlus className="w-5 h-5 text-emerald-400" />
-                  <span>Provision New Staff Operator</span>
+                <h2 className="pw-section-title flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-brand-400" />
+                  <span>Provision or Sync Staff Operator</span>
                 </h2>
-                <p className="text-xs text-zinc-400 mt-1">
-                  Creates standard Firebase Auth login credentials and configures their merchant permissions.
+                <p className="text-xs text-muted-foreground mt-1">
+                  Enter an email to automatically detect existing PayWaka users (preserving their password &amp; wallet) or onboard new dual-role users with a wallet.
                 </p>
               </div>
 
               <form onSubmit={handleProvisionStaff} className="space-y-4">
                 {/* Store Selection */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-zinc-300 block">
-                    Assign to Store / Restaurant
-                  </label>
+                  <label className="pw-label block">Assign to Store / Restaurant</label>
                   {isLoadingVendors ? (
-                    <div className="py-2.5 px-3 bg-[#141824] rounded-xl text-xs text-zinc-500">
+                    <div className="py-2.5 px-3 pw-panel text-xs text-muted-foreground">
                       Loading registered stores...
                     </div>
                   ) : vendorsList.length === 0 ? (
-                    <div className="p-4 bg-[#141824] border border-emerald-500/25 rounded-2xl space-y-2.5">
+                    <div className="p-4 pw-panel border-brand-400/25 space-y-2.5">
                       <div className="flex items-start gap-2.5">
-                        <Building className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                        <p className="text-xs text-zinc-300 leading-relaxed">
+                        <Building className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
+                        <p className="text-xs text-muted-foreground leading-relaxed">
                           No stores onboarded yet. Register your first store entity before provisioning staff credentials.
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setActiveTab("register-vendor")}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 text-xs font-bold transition"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-pill bg-brand-tint hover:brightness-110 text-brand-400 border border-brand-400/30 text-xs font-bold transition"
                       >
                         <PlusCircle className="w-3.5 h-3.5" />
                         <span>Register Store Entity</span>
@@ -399,7 +461,7 @@ Please sign in to the portal and keep your credentials confidential.
                     <select
                       value={targetVendorId}
                       onChange={(e) => setTargetVendorId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs font-medium text-white focus:outline-none focus:border-emerald-500"
+                      className="pw-input"
                     >
                       {vendorsList.map((v) => (
                         <option key={v.id} value={v.id}>
@@ -410,117 +472,206 @@ Please sign in to the portal and keep your credentials confidential.
                   )}
                 </div>
 
-                {/* Staff Name & Role */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-zinc-300 block">
-                      Staff Full Name
-                    </label>
-                    <input
-                      type="text"
-                      value={staffName}
-                      onChange={(e) => setStaffName(e.target.value)}
-                      placeholder="e.g. Tunde Adebayo"
-                      required
-                      className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-zinc-300 block">
-                      Assigned Role
-                    </label>
-                    <select
-                      value={staffRole}
-                      onChange={(e) => setStaffRole(e.target.value)}
-                      className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs font-medium text-white focus:outline-none focus:border-emerald-500"
-                    >
-                      <option value="cashier">Cashier (POS Checkout & Metrics View)</option>
-                      <option value="manager">Store Manager (POS + Campaign Pause/Resume)</option>
-                      <option value="owner">Store Owner (Full Control + Top-Ups + Campaigns)</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Branch Selection */}
+                {/* Email Address + Live Account Detection */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-zinc-300 block">
-                    Assigned Store Branch
-                  </label>
-                  <input
-                    type="text"
-                    value={staffBranch}
-                    onChange={(e) => setStaffBranch(e.target.value)}
-                    placeholder="e.g. Victoria Island Branch - Counter 2"
-                    required
-                    className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                {/* Email Address */}
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-zinc-300 block">
-                    Staff Login Email
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="pw-label block">Staff Login Email</label>
+                    {emailLookup.status === "checking" && (
+                      <span className="text-[10px] font-semibold text-muted-foreground flex items-center gap-1">
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        Checking database...
+                      </span>
+                    )}
+                    {isExistingCandidate && (
+                      <span className="pw-chip-brand text-[10px]">
+                        <UserCheck className="w-3 h-3" />
+                        Existing User
+                      </span>
+                    )}
+                    {emailLookup.status === "new" && (
+                      <span className="pw-chip text-[10px]">
+                        New Dual Account + Wallet
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="email"
                     value={staffEmail}
                     onChange={(e) => setStaffEmail(e.target.value)}
                     placeholder="tunde.vi@merchant.com"
                     required
-                    className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                    className="pw-input"
                   />
+
+                  {emailLookup.status === "invalid" && (
+                    <div className="p-2.5 rounded-panel bg-destructive/10 border border-destructive/30 text-xs text-destructive flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{emailLookup.message}</span>
+                    </div>
+                  )}
+
+                  {isExistingCandidate && emailLookup.candidate && (
+                    <div className="p-3 rounded-panel bg-brand-tint/80 border border-brand-400/30 text-xs space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-brand-400 flex items-center gap-1.5">
+                          <UserCheck className="w-4 h-4" />
+                          Existing PayWaka Account Detected
+                        </span>
+                        {emailLookup.candidate.hasWallet && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-brand-400">
+                            <Wallet className="w-3 h-3" />
+                            Wallet Active
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-foreground/85 leading-relaxed">
+                        Password entry is locked. Syncing will preserve{" "}
+                        <strong>{emailLookup.candidate.displayName || emailLookup.candidate.email}</strong>&apos;s
+                        existing password and wallet while granting{" "}
+                        <strong className="uppercase">{staffRole}</strong> access to{" "}
+                        <strong>{targetVendorId}</strong>.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
-                {/* Password with Generator */}
+                {/* Staff Name & Role */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="pw-label block">Staff Full Name</label>
+                    <input
+                      type="text"
+                      value={staffName}
+                      onChange={(e) => setStaffName(e.target.value)}
+                      placeholder="e.g. Tunde Adebayo"
+                      required
+                      className="pw-input"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="pw-label block">Assigned Role</label>
+                    <select
+                      value={staffRole}
+                      onChange={(e) => setStaffRole(e.target.value)}
+                      className="pw-input"
+                    >
+                      <option value="cashier">Cashier (POS Checkout &amp; Metrics View)</option>
+                      <option value="manager">Store Manager (POS + Campaign Pause/Resume)</option>
+                      <option value="owner">Store Owner (Full Control + Top-Ups + Campaigns)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Phone & Branch */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="pw-label block">
+                      Phone Number {isExistingCandidate ? "(Synced)" : "(For Customer Wallet)"}
+                    </label>
+                    <div className="relative">
+                      <Phone className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="tel"
+                        value={staffPhone}
+                        onChange={(e) => setStaffPhone(e.target.value)}
+                        placeholder="08012345678"
+                        required={!isExistingCandidate}
+                        className="pw-input pl-10"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="pw-label block">Assigned Store Branch</label>
+                    <input
+                      type="text"
+                      value={staffBranch}
+                      onChange={(e) => setStaffBranch(e.target.value)}
+                      placeholder="e.g. Main Branch"
+                      required
+                      className="pw-input"
+                    />
+                  </div>
+                </div>
+
+                {/* Password Field — Blocked & Locked when Existing User is detected */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-semibold text-zinc-300 block">
-                      Temporary Password
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleGeneratePassword}
-                      className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      <span>Auto-Generate Password</span>
-                    </button>
+                    <label className="pw-label block">Temporary Password</label>
+                    {!isExistingCandidate ? (
+                      <button
+                        type="button"
+                        onClick={handleGeneratePassword}
+                        className="text-[11px] font-bold text-brand-400 hover:underline flex items-center gap-1"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Auto-Generate Password</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-bold text-brand-400 flex items-center gap-1">
+                        <Lock className="w-3 h-3" />
+                        <span>Existing User — Password Preserved</span>
+                      </span>
+                    )}
                   </div>
                   <div className="relative">
                     <input
                       type={showPassword ? "text" : "password"}
-                      value={staffPassword}
+                      value={isExistingCandidate ? "" : staffPassword}
                       onChange={(e) => setStaffPassword(e.target.value)}
-                      placeholder="Min. 6 characters"
-                      required
-                      className="w-full pl-3.5 pr-10 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                      placeholder={
+                        isExistingCandidate
+                          ? "Blocked — Existing PayWaka user keeps their current password"
+                          : "Min. 6 characters"
+                      }
+                      disabled={isExistingCandidate}
+                      required={!isExistingCandidate}
+                      className="pw-input pr-10 font-mono"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
+                    {!isExistingCandidate ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    ) : (
+                      <Lock className="w-4 h-4 text-brand-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    )}
                   </div>
                 </div>
 
                 {/* Submit CTA */}
                 <button
                   type="submit"
-                  disabled={isProvisioning || vendorsList.length === 0}
-                  className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition shadow-lg shadow-emerald-950/40 active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
+                  disabled={
+                    isProvisioning ||
+                    vendorsList.length === 0 ||
+                    emailLookup.status === "invalid" ||
+                    emailLookup.status === "checking"
+                  }
+                  className="w-full py-3 rounded-pill bg-brand-500 hover:brightness-110 text-brand-500-foreground font-black text-xs transition shadow-sm active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
                 >
                   {isProvisioning ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Creating Staff Auth & Profile...</span>
+                      <span>
+                        {isExistingCandidate
+                          ? "Reconciling Merchant Credentials..."
+                          : "Creating Wallet & Merchant Credentials..."}
+                      </span>
                     </>
                   ) : (
                     <>
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>Provision Staff Credentials</span>
+                      <span>
+                        {isExistingCandidate
+                          ? "Sync Merchant Access to Existing User"
+                          : "Create Customer Wallet & Merchant Access"}
+                      </span>
                     </>
                   )}
                 </button>
@@ -529,16 +680,17 @@ Please sign in to the portal and keep your credentials confidential.
 
             {/* Handover Slip Column */}
             <div className="lg:col-span-5 space-y-4">
-              <div className="bg-[#0e111a] border border-[#202738] rounded-3xl p-6 shadow-xl space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
-                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                    <Key className="w-4 h-4 text-emerald-400" />
+              <div className="pw-card p-6 space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                    <Key className="w-4 h-4 text-brand-400" />
                     <span>Operator Handover Slip</span>
                   </h3>
                   {handoverSlip && (
                     <button
+                      type="button"
                       onClick={handleCopySlip}
-                      className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-bold transition"
+                      className="flex items-center gap-1.5 px-3 py-1 rounded-pill bg-brand-tint text-brand-400 border border-brand-400/30 text-xs font-bold transition"
                     >
                       {copiedSlip ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedSlip ? "Copied!" : "Copy Slip"}</span>
@@ -548,50 +700,63 @@ Please sign in to the portal and keep your credentials confidential.
 
                 {handoverSlip ? (
                   <div className="space-y-4 font-mono text-xs">
-                    <div className="p-4 bg-[#141824] border border-[#23293a] rounded-2xl space-y-2 text-zinc-300">
-                      <div className="flex justify-between border-b border-[#1f2536] pb-2 text-white font-bold">
+                    <div className="p-4 pw-panel space-y-2 text-muted-foreground">
+                      <div className="flex justify-between border-b border-border pb-2 text-foreground font-bold">
                         <span>Store</span>
                         <span>{handoverSlip.storeName}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-zinc-500">Branch</span>
-                        <span>{handoverSlip.branch}</span>
+                        <span>Account Mode</span>
+                        <span className="text-brand-400 font-bold">
+                          {handoverSlip.isExistingUser ? "Synced Existing" : "New Dual Account"}
+                        </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-zinc-500">Role</span>
-                        <span className="text-emerald-400 font-bold">{handoverSlip.role}</span>
+                        <span>Branch</span>
+                        <span className="text-foreground">{handoverSlip.branch}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-zinc-500">Staff Name</span>
-                        <span>{handoverSlip.staffName}</span>
-                      </div>
-                      <div className="flex justify-between pt-2 border-t border-[#1f2536]">
-                        <span className="text-zinc-500">Email</span>
-                        <span className="text-white">{handoverSlip.email}</span>
+                        <span>Role</span>
+                        <span className="text-brand-400 font-bold">{handoverSlip.role}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-zinc-500">Password</span>
-                        <span className="text-emerald-400 font-bold">{handoverSlip.password}</span>
+                        <span>Staff Name</span>
+                        <span className="text-foreground">{handoverSlip.staffName}</span>
                       </div>
-                      <div className="pt-2 border-t border-[#1f2536] text-[11px] text-zinc-400 break-all">
-                        <span className="text-zinc-500 block mb-0.5">Login Portal</span>
-                        <span className="text-blue-400">{handoverSlip.portalUrl}</span>
+                      {handoverSlip.accountNumber && (
+                        <div className="flex justify-between">
+                          <span>Wallet NUBAN</span>
+                          <span className="text-foreground font-bold">{handoverSlip.accountNumber}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between pt-2 border-t border-border">
+                        <span>Email</span>
+                        <span className="text-foreground">{handoverSlip.email}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Password</span>
+                        <span className="text-brand-400 font-bold text-right">{handoverSlip.password}</span>
+                      </div>
+                      <div className="pt-2 border-t border-border text-[11px] break-all">
+                        <span className="block mb-0.5">Login Portal</span>
+                        <span className="text-brand-400">{handoverSlip.portalUrl}</span>
                       </div>
                     </div>
 
                     <button
+                      type="button"
                       onClick={handleCopySlip}
-                      className="w-full py-2.5 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-zinc-300 hover:text-white text-xs font-bold transition flex items-center justify-center gap-2"
+                      className="w-full py-2.5 rounded-pill pw-panel hover:bg-muted/80 text-foreground text-xs font-bold transition flex items-center justify-center gap-2"
                     >
-                      <Copy className="w-4 h-4 text-emerald-400" />
+                      <Copy className="w-4 h-4 text-brand-400" />
                       <span>{copiedSlip ? "Handover Text Copied!" : "Copy Slip for WhatsApp / Email"}</span>
                     </button>
                   </div>
                 ) : (
-                  <div className="py-12 px-4 text-center space-y-2 text-zinc-500">
-                    <Key className="w-8 h-8 mx-auto text-zinc-600 opacity-60" />
+                  <div className="py-12 px-4 text-center space-y-2 text-muted-foreground">
+                    <Key className="w-8 h-8 mx-auto opacity-50" />
                     <p className="text-xs">
-                      No credentials generated yet. Fill the provisioning form to create a ready-to-handover credential card.
+                      No credentials generated yet. Fill the provisioning form to sync an existing account or create a dual customer wallet &amp; merchant profile.
                     </p>
                   </div>
                 )}
@@ -604,34 +769,32 @@ Please sign in to the portal and keep your credentials confidential.
             TAB 2: REGISTER STORE ENTITY
             ========================================================================= */}
         {activeTab === "register-vendor" && (
-          <div className="max-w-2xl bg-[#0e111a] border border-[#202738] rounded-3xl p-6 sm:p-7 shadow-xl space-y-5">
+          <div className="max-w-2xl pw-glass-hero p-6 sm:p-7 space-y-5">
             <div>
-              <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <Building className="w-5 h-5 text-emerald-400" />
+              <h2 className="pw-section-title flex items-center gap-2">
+                <Building className="w-5 h-5 text-brand-400" />
                 <span>Register Store Entity (meal_vendors)</span>
               </h2>
-              <p className="text-xs text-zinc-400 mt-1">
+              <p className="text-xs text-muted-foreground mt-1">
                 Creates the business entity profile in Firestore that multiple staff members can belong to.
               </p>
             </div>
 
             <form onSubmit={handleRegisterVendor} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-zinc-300 block">
-                  Store / Restaurant Name
-                </label>
+                <label className="pw-label block">Store / Restaurant Name</label>
                 <input
                   type="text"
                   value={vendorName}
                   onChange={(e) => setVendorName(e.target.value)}
                   placeholder="e.g. Chicken Republic"
                   required
-                  className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                  className="pw-input"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-zinc-300 block">
+                <label className="pw-label block">
                   Unique Store ID / Slug (Leave empty to auto-generate from name)
                 </label>
                 <input
@@ -639,48 +802,42 @@ Please sign in to the portal and keep your credentials confidential.
                   value={vendorIdInput}
                   onChange={(e) => setVendorIdInput(e.target.value)}
                   placeholder="e.g. chicken-republic-vi"
-                  className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs font-mono text-white focus:outline-none focus:border-emerald-500"
+                  className="pw-input font-mono"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-zinc-300 block">
-                  Store Branches (Comma-separated)
-                </label>
+                <label className="pw-label block">Store Branches (Comma-separated)</label>
                 <input
                   type="text"
                   value={vendorBranchesInput}
                   onChange={(e) => setVendorBranchesInput(e.target.value)}
                   placeholder="Main Branch, Victoria Island, Lekki"
                   required
-                  className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                  className="pw-input"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-zinc-300 block">
-                    Logo Emoji
-                  </label>
+                  <label className="pw-label block">Logo Emoji</label>
                   <input
                     type="text"
                     value={vendorLogoEmoji}
                     onChange={(e) => setVendorLogoEmoji(e.target.value)}
                     placeholder="🍗"
-                    className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                    className="pw-input"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-zinc-300 block">
-                    Official Contact Email
-                  </label>
+                  <label className="pw-label block">Official Contact Email</label>
                   <input
                     type="email"
                     value={vendorContactEmail}
                     onChange={(e) => setVendorContactEmail(e.target.value)}
                     placeholder="ops@chickenrepublic.com"
-                    className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                    className="pw-input"
                   />
                 </div>
               </div>
@@ -688,7 +845,7 @@ Please sign in to the portal and keep your credentials confidential.
               <button
                 type="submit"
                 disabled={isCreatingVendor}
-                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition shadow-lg shadow-emerald-950/40 active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
+                className="w-full py-3 rounded-pill bg-brand-500 hover:brightness-110 text-brand-500-foreground font-black text-xs transition shadow-sm active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
               >
                 {isCreatingVendor ? (
                   <>
@@ -710,33 +867,34 @@ Please sign in to the portal and keep your credentials confidential.
             TAB 3: ACTIVE STAFF DIRECTORY
             ========================================================================= */}
         {activeTab === "directory" && (
-          <div className="bg-[#0e111a] border border-[#202738] rounded-3xl p-6 sm:p-7 shadow-xl space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
+          <div className="pw-glass-hero p-6 sm:p-7 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-border">
               <div>
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
-                  <Users className="w-5 h-5 text-emerald-400" />
+                <h2 className="pw-section-title flex items-center gap-2">
+                  <Users className="w-5 h-5 text-brand-400" />
                   <span>Provisioned Merchant Staff</span>
                 </h2>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Accounts configured with role == 'vendor' in users collection.
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Accounts configured with merchant access across the platform.
                 </p>
               </div>
 
               <button
+                type="button"
                 onClick={loadStaff}
                 disabled={isLoadingStaff}
-                className="p-2 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-zinc-400 hover:text-white transition"
+                className="p-2 rounded-panel pw-panel hover:bg-muted/80 text-muted-foreground hover:text-foreground transition"
               >
-                <RefreshCw className={`w-4 h-4 ${isLoadingStaff ? "animate-spin text-emerald-400" : ""}`} />
+                <RefreshCw className={`w-4 h-4 ${isLoadingStaff ? "animate-spin text-brand-400" : ""}`} />
               </button>
             </div>
 
             {isLoadingStaff ? (
-              <div className="py-12 text-center text-xs text-zinc-500">
+              <div className="py-12 text-center text-xs text-muted-foreground">
                 Loading staff accounts...
               </div>
             ) : staffList.length === 0 ? (
-              <div className="py-12 text-center text-xs text-zinc-500">
+              <div className="py-12 text-center text-xs text-muted-foreground">
                 No provisioned staff accounts found. Use the Provision tab to create your first operator account.
               </div>
             ) : (
@@ -744,18 +902,23 @@ Please sign in to the portal and keep your credentials confidential.
                 {staffList.map((s) => (
                   <div
                     key={s.uid}
-                    className="p-4 bg-[#141824] border border-[#23293a] rounded-2xl flex items-start justify-between gap-3 text-xs"
+                    className="p-4 pw-panel flex items-start justify-between gap-3 text-xs"
                   >
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <strong className="text-white font-bold">{s.cashierName || s.userName || "Operator"}</strong>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <strong className="text-foreground font-bold">
+                          {s.cashierName || s.userName || "Operator"}
+                        </strong>
+                        <span className="pw-chip-brand text-[10px] font-bold uppercase">
                           {s.vendorRole || "cashier"}
                         </span>
+                        {(s.accountNumber || s.accountReference) && (
+                          <span className="pw-chip text-[10px]">Wallet Active</span>
+                        )}
                       </div>
-                      <p className="text-zinc-400 text-[11px]">{s.userEmail}</p>
-                      <p className="text-zinc-500 text-[11px]">
-                        Store: <span className="text-zinc-300 font-semibold">{s.vendorId}</span> • {s.vendorBranch}
+                      <p className="text-muted-foreground text-[11px]">{s.userEmail}</p>
+                      <p className="text-muted-foreground text-[11px]">
+                        Store: <span className="text-foreground font-semibold">{s.vendorId}</span> • {s.vendorBranch}
                       </p>
                     </div>
                   </div>
@@ -765,6 +928,6 @@ Please sign in to the portal and keep your credentials confidential.
           </div>
         )}
       </div>
-    </div>
+    </AdminLayout>
   );
 }

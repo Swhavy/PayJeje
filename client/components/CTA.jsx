@@ -3,21 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from "react";
-import { ArrowRight, ShieldCheck, CheckCircle } from "lucide-react";
+import React from "react";
+import { ArrowRight, ShieldCheck } from "lucide-react";
+import { Link } from "react-router-dom";
 import ScrollFadeUp from "./ScrollFadeUp";
 
 export default function CTA() {
-  const [email, setEmail] = useState("");
-  const [isSubmitted, setIsSubmitted] = useState(false);
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (email.trim() && email.includes("@")) {
-      setIsSubmitted(true);
-    }
-  };
-
   return (
     <section
       id="cta"
@@ -55,67 +46,53 @@ export default function CTA() {
                   <img
                     key={src}
                     src={src}
-                    alt={`PayWaka community member ${idx + 1}`}
+                    alt={`PayWaka community portrait ${idx + 1}`}
                     className="w-7 h-7 rounded-full object-cover object-top ring-2 ring-[#06120D]"
                   />
                 ))}
               </div>
               <span className="text-xs font-semibold text-slate-200 pr-1">
-                50,000+ verified Nigerians
+                Early Access · Open Now
               </span>
             </div>
           </div>
 
           {/* Badge */}
           <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-xs font-bold text-emerald-400 uppercase tracking-wider mb-6">
-            <ShieldCheck className="w-4 h-4" /> NO CREDIT CARD REQUIRED
+            <ShieldCheck className="w-4 h-4" /> 100% FREE · NO PAID TIERS
           </div>
 
           {/* Heading */}
           <h2 className="font-display font-extrabold text-4xl sm:text-5xl md:text-6xl tracking-tight text-white mb-6 max-w-2xl mx-auto">
-            Start earning today. <br />
-            <span className="text-emerald-400 drop-shadow-[0_0_30px_rgba(16,185,129,0.25)]">It's 100% free.</span>
+            Join PayWaka early. <br />
+            <span className="text-emerald-400 drop-shadow-[0_0_30px_rgba(16,185,129,0.25)]">Free for every user.</span>
           </h2>
 
           {/* Subheading */}
-          <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-md mx-auto mb-10">
-            Join 50,000+ Nigerians who pay bills smarter, faster, and earn real cashback points on every single Naira spent.
+          <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-lg mx-auto mb-10">
+            Create your free prelaunch account in under a minute. Pay everyday Nigerian bills, send ₦0-fee P2P transfers, and earn automatic cashback — with zero monthly subscription fees.
           </p>
 
-          {/* Centered Email Form */}
-          <div className="max-w-md mx-auto w-full mb-6">
-            {!isSubmitted ? (
-              <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-3 p-2 rounded-2xl bg-white/[0.04] backdrop-blur-2xl border border-white/[0.1] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.75)] focus-within:border-emerald-400/50 transition-all duration-300">
-                <input
-                  type="email"
-                  required
-                  placeholder="Enter your phone or email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="bg-transparent text-white placeholder-slate-400 px-4 py-3.5 rounded-xl flex-grow focus:outline-none text-sm font-medium"
-                />
-                <button
-                  type="submit"
-                  className="px-6 py-3.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#02261E] font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition-all duration-300 hover:-translate-y-0.5 cursor-pointer shrink-0"
-                >
-                  Join Waitlist
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
-            ) : (
-              <div className="flex items-center gap-4 p-4 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 backdrop-blur-2xl animate-float max-w-md mx-auto">
-                <CheckCircle className="w-6 h-6 text-emerald-400 shrink-0" />
-                <div className="text-left">
-                  <h4 className="font-semibold text-sm text-white">You're on the list!</h4>
-                  <p className="text-xs text-slate-300">We've sent a priority welcome pass to {email}.</p>
-                </div>
-              </div>
-            )}
+          {/* Direct Action CTAs */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3.5 max-w-md mx-auto w-full mb-7">
+            <Link
+              to="/auth/register"
+              className="min-h-12 px-7 py-3.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#02261E] font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition-all duration-300 hover:-translate-y-0.5"
+            >
+              <span>Create Free Account</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+            <Link
+              to="/auth/login"
+              className="min-h-12 px-7 py-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.14] text-white font-semibold text-sm flex items-center justify-center transition-all duration-300 backdrop-blur-xl"
+            >
+              Sign In
+            </Link>
           </div>
 
           {/* Trust points */}
           <p className="text-xs font-semibold tracking-wide text-slate-400 uppercase">
-            No Credit Card Required <span className="mx-2">•</span> 50,000+ users <span className="mx-2">•</span> Cancel anytime
+            No Paid Subscriptions <span className="mx-2">•</span> Dedicated Virtual Account <span className="mx-2">•</span> Installable Web App (PWA)
           </p>
 
         </ScrollFadeUp>

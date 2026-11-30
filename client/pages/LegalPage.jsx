@@ -1,0 +1,117 @@
+import { useState, useEffect } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import Navbar from "@/components/Navbar";
+import { Button } from "@/components/ui/button";
+import { ReceiptStrip } from "@/components/receipts/ReceiptParts";
+import {
+  LEGAL_EFFECTIVE_DATE,
+  LEGAL_POLICY_VERSION,
+  PRIVACY_POLICY_SECTIONS,
+  TERMS_OF_SERVICE_SECTIONS,
+} from "@/content/legalDocs";
+import { cn } from "@/lib/utils";
+import { ArrowLeft, FileText, ShieldCheck } from "lucide-react";
+
+export default function LegalPage({ initialTab = "terms" }) {
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  const sections =
+    activeTab === "privacy"
+      ? PRIVACY_POLICY_SECTIONS
+      : TERMS_OF_SERVICE_SECTIONS;
+
+  return (
+    <div className="min-h-screen pw-app-canvas text-foreground flex flex-col">
+      <Navbar />
+
+      <main className="flex-1 w-full max-w-3xl mx-auto px-4 sm:px-6 pt-24 pb-12 space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => navigate(-1)}
+            className="text-muted-foreground hover:text-foreground -ml-2"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back</span>
+          </Button>
+          <span className="pw-chip-brand text-[11px]">
+            Policy {LEGAL_POLICY_VERSION}
+          </span>
+        </div>
+
+        <div className="pw-glass-hero overflow-hidden">
+          <ReceiptStrip />
+          <div className="p-5 sm:p-7 space-y-5">
+            <div className="space-y-1.5">
+              <h1 className="pw-page-title">PayWaka Legal &amp; Privacy</h1>
+              <p className="text-xs sm:text-sm text-muted-foreground">
+                Effective {LEGAL_EFFECTIVE_DATE} · Clear, transparent terms governing your PayWaka wallet and data.
+              </p>
+            </div>
+
+            <div className="pw-segmented grid grid-cols-2 max-w-md">
+              <Link
+                to="/terms"
+                onClick={() => setActiveTab("terms")}
+                className={cn(
+                  "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5",
+                  activeTab === "terms"
+                    ? "bg-card text-brand-400 shadow-sm border border-brand-400/30"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>Terms of Service</span>
+              </Link>
+              <Link
+                to="/privacy"
+                onClick={() => setActiveTab("privacy")}
+                className={cn(
+                  "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5",
+                  activeTab === "privacy"
+                    ? "bg-card text-brand-400 shadow-sm border border-brand-400/30"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Privacy Policy</span>
+              </Link>
+            </div>
+
+            <div className="space-y-3.5 pt-1">
+              {sections.map((section) => (
+                <section
+                  key={section.title}
+                  className="pw-panel p-4 space-y-1.5"
+                >
+                  <h2 className="text-sm sm:text-base font-bold text-foreground">
+                    {section.title}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                    {section.body}
+                  </p>
+                </section>
+              ))}
+            </div>
+
+            <div className="pt-2 border-t border-border flex flex-wrap items-center justify-between gap-3">
+              <p className="text-caption text-muted-foreground">
+                Ready to create your account?
+              </p>
+              <Link to="/auth/register">
+                <Button size="sm">Continue to Sign Up</Button>
+              </Link>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}

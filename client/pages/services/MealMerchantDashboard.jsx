@@ -28,6 +28,7 @@ import {
   Image as ImageIcon,
 } from "lucide-react";
 import MerchantLayout from "@/components/MerchantLayout";
+import MerchantFeedbackButton from "@/components/padi/MerchantFeedbackButton";
 import useCloudfunc from "@/components/useCloudfunc";
 import { auth, db } from "@/firebaseConfig";
 import { doc, onSnapshot, getDoc, setDoc, serverTimestamp, collection, getDocs, query, where } from "firebase/firestore";
@@ -699,7 +700,7 @@ export default function MealMerchantDashboard() {
     const available = safeNum(metrics.totalAvailableCapacityNaira);
 
     if (consumed === 0 && reserved === 0 && available === 0) {
-      return [{ name: "No Active Budget", value: 1, color: "#23293a" }];
+      return [{ name: "No Active Budget", value: 1, color: "hsl(var(--muted))" }];
     }
 
     return [
@@ -745,12 +746,13 @@ export default function MealMerchantDashboard() {
   // Header quick actions
   const headerActions = (
     <div className="flex items-center gap-2">
+      <MerchantFeedbackButton className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl pw-panel hover:bg-muted/80 text-xs font-semibold text-brand-400 transition" />
       {isAdmin && availableVendors.length > 0 && (
         <select
           value={selectedVendorId || ""}
           onChange={(e) => setSelectedVendorId(e.target.value)}
           aria-label="Switch Merchant Account"
-          className="bg-[#141824] border border-[#23293a] text-xs text-zinc-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-emerald-500"
+          className="pw-input !py-1.5 !px-2.5 !text-xs !w-auto max-w-[180px]"
         >
           {availableVendors.map((v) => (
             <option key={v.id} value={v.id}>
@@ -763,11 +765,11 @@ export default function MealMerchantDashboard() {
       <button
         onClick={() => loadData(true)}
         disabled={isRefreshing}
-        className="p-1.5 rounded-lg bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-zinc-400 hover:text-white transition disabled:opacity-50"
+        className="p-2 rounded-xl pw-panel hover:bg-muted/80 text-muted-foreground hover:text-foreground transition disabled:opacity-50"
         title="Refresh metrics"
         aria-label="Refresh metrics"
       >
-        <RefreshCw className={`w-4 h-4 ${isRefreshing ? "animate-spin text-emerald-400" : ""}`} />
+        <RefreshCw className={`w-4 h-4 ${isRefreshing ? "animate-spin text-emerald-500 dark:text-emerald-400" : ""}`} />
       </button>
     </div>
   );
@@ -783,95 +785,104 @@ export default function MealMerchantDashboard() {
         {/* =========================================================================
             PAYWAKA CLASSIC HERO STORE BANNER & BRANDING HEADER
             ========================================================================= */}
-        <div className="relative w-full rounded-3xl overflow-hidden bg-gradient-to-r from-[#0d1017] via-[#10141f] to-[#0d1017] border border-[#1e2436] p-6 sm:p-8 shadow-2xl">
+        <div className="pw-glass-hero relative w-full overflow-hidden p-5 sm:p-7">
           {/* Subtle background ambient mesh */}
           <div className="absolute top-0 right-0 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
 
-          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-            {/* Store Avatar & Details */}
-            <div className="flex items-center gap-4 sm:gap-5">
-              <div className="relative group">
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#141824] border-2 border-emerald-500/30 flex items-center justify-center text-3xl sm:text-4xl shadow-xl overflow-hidden flex-shrink-0">
-                  {vendorInfo.logoUrl ? (
-                    <img src={vendorInfo.logoUrl} alt={vendorInfo.name} className="w-full h-full object-cover" />
-                  ) : (
-                    <span>{vendorInfo.logoEmoji || "🍗"}</span>
+          <div className="relative z-10 flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+            <div className="space-y-4 min-w-0">
+              {/* Tier 1: Store Avatar + Stacked Name & Verified POS Pill */}
+              <div className="flex items-center gap-4">
+                <div className="relative group shrink-0">
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl pw-panel border-2 border-emerald-500/30 flex items-center justify-center text-3xl sm:text-4xl shadow-lg overflow-hidden">
+                    {vendorInfo.logoUrl ? (
+                      <img src={vendorInfo.logoUrl} alt={vendorInfo.name} className="w-full h-full object-cover" />
+                    ) : (
+                      <span>{vendorInfo.logoEmoji || "🍗"}</span>
+                    )}
+                  </div>
+
+                  {/* Owner/Admin Logo Upload Button */}
+                  {canEditBranding && (
+                    <>
+                      <input
+                        type="file"
+                        ref={logoInputRef}
+                        onChange={handleLogoUpload}
+                        accept="image/*"
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => logoInputRef.current?.click()}
+                        disabled={isUploadingLogo}
+                        className="absolute -bottom-1 -right-1 p-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg border-2 border-card transition active:scale-95"
+                        title="Upload store logo (< 2MB)"
+                        aria-label="Upload store logo"
+                      >
+                        {isUploadingLogo ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Camera className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </>
                   )}
                 </div>
 
-                {/* Owner/Admin Logo Upload Button */}
-                {canEditBranding && (
-                  <>
-                    <input
-                      type="file"
-                      ref={logoInputRef}
-                      onChange={handleLogoUpload}
-                      accept="image/*"
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => logoInputRef.current?.click()}
-                      disabled={isUploadingLogo}
-                      className="absolute -bottom-1 -right-1 p-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg border-2 border-[#0d1017] transition active:scale-95"
-                      title="Upload store logo (< 2MB)"
-                      aria-label="Upload store logo"
-                    >
-                      {isUploadingLogo ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Camera className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+                <div className="space-y-1.5 min-w-0">
+                  <h1 className="text-xl sm:text-2xl font-black text-foreground tracking-tight leading-tight truncate">
                     {vendorInfo.name}
                   </h1>
-                  <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                    Verified Merchant POS
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-[10px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+                    <span>Verified Merchant POS</span>
                   </span>
                 </div>
-                <p className="text-xs text-zinc-400 flex items-center gap-2">
-                  <Building className="w-3.5 h-3.5 text-zinc-500" />
-                  <span>{vendorInfo.branch || "Store Counter"}</span>
-                  <span className="text-zinc-600">•</span>
-                  <span>ID: <strong className="text-zinc-300 font-mono">{effectiveVendorId}</strong></span>
-                </p>
-                <p className="text-[11px] text-zinc-500 max-w-md">
-                  Authoritative campaign budgets, discount absorption, and live POS checkouts.
-                </p>
               </div>
+
+              {/* Tier 2: Enclosed Store Counter & ID Pill Container */}
+              <div className="w-full sm:w-auto inline-flex items-center justify-between sm:justify-start gap-3 px-4 py-2.5 rounded-2xl bg-background/75 dark:bg-black/35 border border-border/80 text-xs">
+                <span className="inline-flex items-center gap-2 font-semibold text-foreground min-w-0 truncate">
+                  <Store className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate">{vendorInfo.branch || "Store Counter"}</span>
+                </span>
+                <span className="text-muted-foreground/50 shrink-0">•</span>
+                <span className="text-muted-foreground shrink-0">
+                  ID: <strong className="pw-code text-foreground font-mono font-bold">{effectiveVendorId}</strong>
+                </span>
+              </div>
+
+              {/* Tier 3: Description Paragraph */}
+              <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed max-w-xl">
+                Authoritative campaign budgets, discount absorption, and live POS checkouts.
+              </p>
             </div>
 
-            {/* Top Action CTAs */}
-            <div className="flex items-center gap-3 self-start md:self-auto flex-wrap">
+            {/* Tier 4: Top Action CTAs */}
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-3 w-full lg:w-auto shrink-0">
               <Link
                 to="/merchant/terminal"
-                className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-xs font-bold text-emerald-400 hover:text-emerald-300 transition shadow-sm"
+                className="flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/30 text-xs font-extrabold text-emerald-600 dark:text-emerald-400 transition shadow-sm whitespace-nowrap"
               >
-                <ScanLine className="w-4 h-4" />
+                <ScanLine className="w-4 h-4 shrink-0" />
                 <span>Open Cashier POS</span>
               </Link>
 
               {canCreateCampaign ? (
                 <button
                   onClick={() => setIsCreateModalOpen(true)}
-                  className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition shadow-lg shadow-emerald-950/40 active:scale-95"
+                  className="flex items-center justify-center gap-1.5 px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs transition shadow-lg shadow-emerald-600/20 active:scale-95 whitespace-nowrap"
                 >
-                  <PlusCircle className="w-4 h-4" />
+                  <PlusCircle className="w-4 h-4 shrink-0" />
                   <span>Create Campaign</span>
                 </button>
               ) : (
                 <div
-                  className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#141824] border border-[#23293a] text-zinc-500 text-xs"
+                  className="flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl pw-panel text-muted-foreground text-xs whitespace-nowrap"
                   title="Campaign creation requires Owner or Admin role"
                 >
-                  <Lock className="w-3.5 h-3.5" />
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
                   <span>Owner Role Required</span>
                 </div>
               )}
@@ -884,84 +895,84 @@ export default function MealMerchantDashboard() {
             ========================================================================= */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* Card 1: Allocated Budget */}
-          <div className="bg-[#0e111a]/90 backdrop-blur-md border border-[#1e2436] rounded-2xl p-5 shadow-lg relative overflow-hidden">
+          <div className="pw-card p-5 relative overflow-hidden">
             <div className="flex items-center justify-between pb-2">
-              <span className="text-xs font-semibold text-zinc-400">Allocated Budget</span>
-              <DollarSign className="w-4 h-4 text-emerald-400" />
+              <span className="pw-label">Allocated Budget</span>
+              <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             </div>
-            <div className="text-2xl font-black text-white">
+            <div className="pw-num text-2xl font-black text-foreground">
               ₦{safeNum(metrics.totalAllocatedBudgetNaira).toLocaleString()}
             </div>
-            <p className="text-[11px] text-zinc-500 mt-1">Total merchant marketing grant</p>
+            <p className="text-[11px] text-muted-foreground mt-1">Total merchant marketing grant</p>
           </div>
 
           {/* Card 2: Consumed Budget */}
-          <div className="bg-[#0e111a]/90 backdrop-blur-md border border-[#1e2436] rounded-2xl p-5 shadow-lg relative overflow-hidden">
+          <div className="pw-card p-5 relative overflow-hidden">
             <div className="flex items-center justify-between pb-2">
-              <span className="text-xs font-semibold text-zinc-400">Consumed Budget</span>
-              <CreditCard className="w-4 h-4 text-emerald-400" />
+              <span className="pw-label">Consumed Budget</span>
+              <CreditCard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             </div>
-            <div className="text-2xl font-black text-emerald-400">
+            <div className="pw-num text-2xl font-black text-emerald-600 dark:text-emerald-400">
               ₦{safeNum(metrics.totalSpentBudgetNaira).toLocaleString()}
             </div>
-            <p className="text-[11px] text-zinc-500 mt-1">Absorbed via redeemed vouchers</p>
+            <p className="text-[11px] text-muted-foreground mt-1">Absorbed via redeemed vouchers</p>
           </div>
 
           {/* Card 3: Reserved Budget */}
-          <div className="bg-[#0e111a]/90 backdrop-blur-md border border-[#1e2436] rounded-2xl p-5 shadow-lg relative overflow-hidden">
+          <div className="pw-card p-5 relative overflow-hidden">
             <div className="flex items-center justify-between pb-2">
-              <span className="text-xs font-semibold text-zinc-400">Reserved Budget</span>
-              <Receipt className="w-4 h-4 text-amber-400" />
+              <span className="pw-label">Reserved Budget</span>
+              <Receipt className="w-4 h-4 text-amber-600 dark:text-amber-400" />
             </div>
-            <div className="text-2xl font-black text-amber-400">
+            <div className="pw-num text-2xl font-black text-amber-600 dark:text-amber-400">
               ₦{safeNum(metrics.totalReservedBudgetNaira).toLocaleString()}
             </div>
-            <p className="text-[11px] text-zinc-500 mt-1">Held by active unexpired vouchers</p>
+            <p className="text-[11px] text-muted-foreground mt-1">Held by active unexpired vouchers</p>
           </div>
 
           {/* Card 4: Available Capacity */}
-          <div className="bg-[#0e111a]/90 backdrop-blur-md border border-[#1e2436] rounded-2xl p-5 shadow-lg relative overflow-hidden">
+          <div className="pw-card p-5 relative overflow-hidden">
             <div className="flex items-center justify-between pb-2">
-              <span className="text-xs font-semibold text-zinc-400">Available Capacity</span>
-              <TrendingUp className="w-4 h-4 text-blue-400" />
+              <span className="pw-label">Available Capacity</span>
+              <TrendingUp className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             </div>
-            <div className="text-2xl font-black text-blue-400">
+            <div className="pw-num text-2xl font-black text-blue-600 dark:text-blue-400">
               ₦{safeNum(metrics.totalAvailableCapacityNaira).toLocaleString()}
             </div>
-            <p className="text-[11px] text-zinc-500 mt-1">Ready for new customer claims</p>
+            <p className="text-[11px] text-muted-foreground mt-1">Ready for new customer claims</p>
           </div>
         </div>
 
         {/* Secondary KPIs: Revenue & Volume */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-[#0e111a]/90 border border-[#1e2436] rounded-2xl p-4 flex items-center justify-between shadow-md">
+          <div className="pw-card p-4 flex items-center justify-between">
             <div>
-              <span className="text-[11px] font-semibold text-zinc-500 block">Gross Customer Bill Volume</span>
-              <span className="text-lg font-black text-white">
+              <span className="text-[11px] font-semibold text-muted-foreground block">Gross Customer Bill Volume</span>
+              <span className="pw-num text-lg font-black text-foreground">
                 ₦{safeNum(metrics.totalGrossBillAmountNaira).toLocaleString()}
               </span>
             </div>
-            <Receipt className="w-5 h-5 text-zinc-600" />
+            <Receipt className="w-5 h-5 text-muted-foreground/60" />
           </div>
 
-          <div className="bg-[#0e111a]/90 border border-[#1e2436] rounded-2xl p-4 flex items-center justify-between shadow-md">
+          <div className="pw-card p-4 flex items-center justify-between">
             <div>
-              <span className="text-[11px] font-semibold text-zinc-500 block">Net Merchant Revenue</span>
-              <span className="text-lg font-black text-emerald-400">
+              <span className="text-[11px] font-semibold text-muted-foreground block">Net Merchant Revenue</span>
+              <span className="pw-num text-lg font-black text-emerald-600 dark:text-emerald-400">
                 ₦{safeNum(metrics.totalMerchantRevenueNaira).toLocaleString()}
               </span>
             </div>
-            <TrendingUp className="w-5 h-5 text-emerald-500/50" />
+            <TrendingUp className="w-5 h-5 text-emerald-600/60 dark:text-emerald-500/50" />
           </div>
 
-          <div className="bg-[#0e111a]/90 border border-[#1e2436] rounded-2xl p-4 flex items-center justify-between shadow-md">
+          <div className="pw-card p-4 flex items-center justify-between">
             <div>
-              <span className="text-[11px] font-semibold text-zinc-500 block">Completed Redemptions</span>
-              <span className="text-lg font-black text-white">
+              <span className="text-[11px] font-semibold text-muted-foreground block">Completed Redemptions</span>
+              <span className="pw-num text-lg font-black text-foreground">
                 {safeNum(metrics.totalRedemptionsCount)}
               </span>
             </div>
-            <CheckCircle className="w-5 h-5 text-emerald-400" />
+            <CheckCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
           </div>
         </div>
 
@@ -970,18 +981,18 @@ export default function MealMerchantDashboard() {
             ========================================================================= */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Chart 1: Budget Utilization Donut (5 cols) */}
-          <div className="lg:col-span-5 bg-[#0e111a]/90 border border-[#1e2436] rounded-3xl p-6 shadow-xl flex flex-col justify-between">
+          <div className="lg:col-span-5 pw-glass-hero p-6 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <PieChartIcon className="w-4 h-4 text-emerald-400" />
+              <div className="flex items-center justify-between pb-3 border-b border-border/60">
+                <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                  <PieChartIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <span>Budget Absorption Breakdown</span>
                 </h3>
-                <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider">
+                <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
                   Marketing Capital
                 </span>
               </div>
-              <p className="text-xs text-zinc-400 mt-2">
+              <p className="text-xs text-muted-foreground mt-2">
                 Real-time distribution of marketing funds across redemption states.
               </p>
             </div>
@@ -1000,20 +1011,20 @@ export default function MealMerchantDashboard() {
                     dataKey="value"
                   >
                     {budgetChartData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} stroke="#0e111a" strokeWidth={1.5} />
+                      <Cell key={`cell-${index}`} fill={entry.color} stroke="hsl(var(--card))" strokeWidth={1.5} />
                     ))}
                   </Pie>
                   <RechartsTooltip
                     formatter={(val, name) => [`₦${Number(val).toLocaleString()}`, name || "Amount"]}
                     contentStyle={{
-                      backgroundColor: "#141824",
-                      borderColor: "#2e364f",
+                      backgroundColor: "hsl(var(--popover))",
+                      borderColor: "hsl(var(--border))",
                       borderRadius: "12px",
                       fontSize: "12px",
-                      color: "#f8fafc",
-                      boxShadow: "0 10px 25px rgba(0,0,0,0.5)",
+                      color: "hsl(var(--popover-foreground))",
+                      boxShadow: "0 10px 25px rgba(0,0,0,0.22)",
                     }}
-                    itemStyle={{ color: "#f8fafc", fontWeight: 700 }}
+                    itemStyle={{ color: "hsl(var(--popover-foreground))", fontWeight: 700 }}
                     labelStyle={{ color: "#10b981", fontWeight: 700, marginBottom: "4px" }}
                   />
                 </PieChart>
@@ -1021,41 +1032,41 @@ export default function MealMerchantDashboard() {
 
               {/* Center Stat */}
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                <span className="text-2xl font-black text-white">{budgetUtilizationPct}%</span>
-                <span className="text-[10px] text-zinc-500 font-semibold uppercase tracking-wider">Committed</span>
+                <span className="pw-num text-2xl font-black text-foreground">{budgetUtilizationPct}%</span>
+                <span className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">Committed</span>
               </div>
             </div>
 
             {/* Legend */}
-            <div className="grid grid-cols-3 gap-2 pt-3 border-t border-[#1b202e] text-center text-xs">
+            <div className="grid grid-cols-3 gap-2 pt-3 border-t border-border/60 text-center text-xs">
               <div>
-                <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block mr-1" />
-                <span className="text-zinc-400">Consumed</span>
+                <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block mr-1" />
+                <span className="text-muted-foreground">Consumed</span>
               </div>
               <div>
-                <span className="w-2 h-2 rounded-full bg-amber-400 inline-block mr-1" />
-                <span className="text-zinc-400">Reserved</span>
+                <span className="w-2 h-2 rounded-full bg-amber-500 inline-block mr-1" />
+                <span className="text-muted-foreground">Reserved</span>
               </div>
               <div>
-                <span className="w-2 h-2 rounded-full bg-blue-400 inline-block mr-1" />
-                <span className="text-zinc-400">Available</span>
+                <span className="w-2 h-2 rounded-full bg-blue-500 inline-block mr-1" />
+                <span className="text-muted-foreground">Available</span>
               </div>
             </div>
           </div>
 
           {/* Chart 2: Redemption & Revenue Flow (7 cols) */}
-          <div className="lg:col-span-7 bg-[#0e111a]/90 border border-[#1e2436] rounded-3xl p-6 shadow-xl flex flex-col justify-between">
+          <div className="lg:col-span-7 pw-glass-hero p-6 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-emerald-400" />
+              <div className="flex items-center justify-between pb-3 border-b border-border/60">
+                <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <span>Redemption & Revenue Trajectory</span>
                 </h3>
-                <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider">
+                <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
                   Counter Activity
                 </span>
               </div>
-              <p className="text-xs text-zinc-400 mt-2">
+              <p className="text-xs text-muted-foreground mt-2">
                 Daily voucher redemptions and gross merchant revenue processed at the counter.
               </p>
             </div>
@@ -1065,23 +1076,23 @@ export default function MealMerchantDashboard() {
                 <AreaChart data={revenueChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <defs>
                     <linearGradient id="emeraldFlow" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
+                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
                       <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid stroke="#1c2233" strokeDasharray="3 3" vertical={false} />
-                  <XAxis dataKey="date" stroke="#6b7280" fontSize={10} tickLine={false} />
-                  <YAxis stroke="#6b7280" fontSize={10} tickLine={false} />
+                  <CartesianGrid stroke="hsl(var(--border))" strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="date" stroke="hsl(var(--muted-foreground))" fontSize={10} tickLine={false} />
+                  <YAxis stroke="hsl(var(--muted-foreground))" fontSize={10} tickLine={false} />
                   <RechartsTooltip
                     contentStyle={{
-                      backgroundColor: "#141824",
-                      borderColor: "#2e364f",
+                      backgroundColor: "hsl(var(--popover))",
+                      borderColor: "hsl(var(--border))",
                       borderRadius: "12px",
                       fontSize: "12px",
-                      color: "#f8fafc",
-                      boxShadow: "0 10px 25px rgba(0,0,0,0.5)",
+                      color: "hsl(var(--popover-foreground))",
+                      boxShadow: "0 10px 25px rgba(0,0,0,0.22)",
                     }}
-                    itemStyle={{ color: "#f8fafc", fontWeight: 700 }}
+                    itemStyle={{ color: "hsl(var(--popover-foreground))", fontWeight: 700 }}
                     labelStyle={{ color: "#10b981", fontWeight: 700, marginBottom: "4px" }}
                     formatter={(val, name) => [
                       name === "revenue" ? `₦${Number(val).toLocaleString()}` : val,
@@ -1100,9 +1111,9 @@ export default function MealMerchantDashboard() {
               </ResponsiveContainer>
             </div>
 
-            <div className="flex items-center justify-between text-xs text-zinc-500 pt-3 border-t border-[#1b202e]">
+            <div className="flex items-center justify-between text-xs text-muted-foreground pt-3 border-t border-border/60">
               <span>Tracking recent POS settlement velocity</span>
-              <span className="text-emerald-400 font-bold">Live Synced</span>
+              <span className="text-emerald-600 dark:text-emerald-400 font-bold">Live Synced</span>
             </div>
           </div>
         </div>
@@ -1110,27 +1121,27 @@ export default function MealMerchantDashboard() {
         {/* =========================================================================
             ACTIVE CAMPAIGNS ROSTER
             ========================================================================= */}
-        <div className="bg-[#0e111a]/90 border border-[#1e2436] rounded-3xl p-6 shadow-xl space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
-            <div>
-              <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <UtensilsCrossed className="w-5 h-5 text-emerald-400" />
-                <span>Meal Marketing Campaigns</span>
+        <div className="pw-glass-hero p-5 sm:p-6 space-y-4">
+          <div className="space-y-1 pb-3 border-b border-border/60">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-sm sm:text-base font-bold text-foreground flex items-center gap-2 min-w-0">
+                <UtensilsCrossed className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="truncate">Meal Marketing Campaigns</span>
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Active discount offers funded by your marketing budget.
-              </p>
-            </div>
 
-            {canCreateCampaign && (
-              <button
-                onClick={() => setIsCreateModalOpen(true)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition active:scale-95 shadow-md shadow-emerald-950/40"
-              >
-                <PlusCircle className="w-3.5 h-3.5" />
-                <span>New Campaign</span>
-              </button>
-            )}
+              {canCreateCampaign && (
+                <button
+                  onClick={() => setIsCreateModalOpen(true)}
+                  className="flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition active:scale-95 shadow-md shadow-emerald-600/20 whitespace-nowrap shrink-0"
+                >
+                  <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>New Campaign</span>
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Active discount offers funded by your marketing budget.
+            </p>
           </div>
 
           {/* Hidden file input for per-card background upload / retry */}
@@ -1144,10 +1155,10 @@ export default function MealMerchantDashboard() {
 
           {campaigns.length === 0 ? (
             <div className="py-12 px-4 text-center space-y-3">
-              <UtensilsCrossed className="w-10 h-10 mx-auto text-zinc-600 opacity-50" />
+              <UtensilsCrossed className="w-10 h-10 mx-auto text-muted-foreground opacity-50" />
               <div className="space-y-1">
-                <h3 className="text-sm font-bold text-white">No Campaigns Active</h3>
-                <p className="text-xs text-zinc-400 max-w-sm mx-auto">
+                <h3 className="text-sm font-bold text-foreground">No Campaigns Active</h3>
+                <p className="text-xs text-muted-foreground max-w-sm mx-auto">
                   {canCreateCampaign
                     ? "Create your first meal coupon campaign to attract customers to your restaurant."
                     : "No marketing campaigns created yet. Contact your store owner to launch offers."}
@@ -1177,11 +1188,11 @@ export default function MealMerchantDashboard() {
                 return (
                 <div
                   key={camp.id}
-                  className="p-5 bg-[#141824] border border-[#23293a] rounded-2xl flex flex-col justify-between gap-4 shadow-md"
+                  className="p-5 pw-panel rounded-2xl flex flex-col justify-between gap-4 shadow-sm"
                 >
                   <div className="space-y-3">
                     {effectiveImage && (
-                      <div className="relative w-full h-32 rounded-xl overflow-hidden border border-[#23293a] bg-[#0e111a]">
+                      <div className="relative w-full h-32 rounded-xl overflow-hidden border border-border bg-muted">
                         <img
                           src={effectiveImage}
                           alt={camp.title}
@@ -1190,7 +1201,7 @@ export default function MealMerchantDashboard() {
                           }`}
                         />
                         {camp.isFeatured && (
-                          <span className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full bg-amber-500/90 text-[#090b10] text-[10px] font-black uppercase tracking-wider flex items-center gap-1 shadow-md">
+                          <span className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full bg-amber-500/95 text-slate-950 text-[10px] font-black uppercase tracking-wider flex items-center gap-1 shadow-md">
                             <Star className="w-3 h-3 fill-current" />
                             <span>Featured Partner</span>
                           </span>
@@ -1205,16 +1216,16 @@ export default function MealMerchantDashboard() {
                     )}
 
                     {!effectiveImage && isBgUploading && (
-                      <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 flex items-center gap-2 text-xs text-emerald-300 font-semibold">
-                        <RefreshCw className="w-4 h-4 animate-spin text-emerald-400 flex-shrink-0" />
+                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
+                        <RefreshCw className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                         <span>Uploading campaign image in background & reconciling...</span>
                       </div>
                     )}
 
                     {isBgFailed && canCreateCampaign && (
-                      <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 flex flex-col gap-2">
-                        <div className="flex items-start gap-1.5 text-xs font-bold text-rose-300">
-                          <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col gap-2">
+                        <div className="flex items-start gap-1.5 text-xs font-bold text-rose-700 dark:text-rose-300">
+                          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0 mt-0.5" />
                           <span>{uploadTask?.error || "Campaign image failed to upload in background."}</span>
                         </div>
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1241,7 +1252,7 @@ export default function MealMerchantDashboard() {
                               setActiveCardUploadCampaignId(camp.id);
                               cardCampaignImageInputRef.current?.click();
                             }}
-                            className="px-3 py-1.5 rounded-lg bg-[#1a2030] hover:bg-[#222b40] border border-rose-500/30 text-rose-200 text-[11px] font-semibold flex items-center gap-1.5 transition"
+                            className="px-3 py-1.5 rounded-lg pw-card hover:bg-muted border border-rose-500/30 text-rose-700 dark:text-rose-200 text-[11px] font-semibold flex items-center gap-1.5 transition"
                           >
                             <Upload className="w-3 h-3" />
                             <span>Choose Another Photo</span>
@@ -1252,13 +1263,13 @@ export default function MealMerchantDashboard() {
 
                     <div className="flex items-start justify-between gap-2">
                       <div className="space-y-1">
-                        <h4 className="font-bold text-white text-sm">{camp.title}</h4>
+                        <h4 className="font-bold text-foreground text-sm">{camp.title}</h4>
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="px-2 py-0.5 rounded-md bg-[#1a2030] border border-[#2a354e] text-[10px] font-semibold text-zinc-300">
+                          <span className="px-2 py-0.5 rounded-md bg-muted border border-border text-[10px] font-semibold text-muted-foreground">
                             {camp.category || "Local Delicacies"}
                           </span>
                           {!effectiveImage && camp.isFeatured && (
-                            <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-400 flex items-center gap-1">
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-1">
                               <Star className="w-2.5 h-2.5 fill-current" />
                               <span>Featured Partner</span>
                             </span>
@@ -1267,8 +1278,8 @@ export default function MealMerchantDashboard() {
                       </div>
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${camp.status === "active"
-                            ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                            : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30"
+                            : "bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30"
                           }`}
                       >
                         {camp.status}
@@ -1277,56 +1288,56 @@ export default function MealMerchantDashboard() {
 
                     <div className="grid grid-cols-2 gap-2 text-xs">
                       <div>
-                        <span className="text-zinc-500 block text-[11px]">Customer Discount</span>
-                        <strong className="text-emerald-400 text-sm">₦{safeNum(camp.discountNaira).toLocaleString()}</strong>
+                        <span className="text-muted-foreground block text-[11px]">Customer Discount</span>
+                        <strong className="pw-num text-emerald-600 dark:text-emerald-400 text-sm">₦{safeNum(camp.discountNaira).toLocaleString()}</strong>
                       </div>
                       <div>
-                        <span className="text-zinc-500 block text-[11px]">Min. Bill Spend</span>
-                        <strong className="text-white text-sm">₦{safeNum(camp.minSpendNaira).toLocaleString()}</strong>
+                        <span className="text-muted-foreground block text-[11px]">Min. Bill Spend</span>
+                        <strong className="pw-num text-foreground text-sm">₦{safeNum(camp.minSpendNaira).toLocaleString()}</strong>
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-[#1f2536] text-[11px] text-zinc-400 space-y-1">
+                    <div className="pt-2 border-t border-border/60 text-[11px] text-muted-foreground space-y-1">
                       <div className="flex justify-between">
                         <span>Campaign Budget:</span>
-                        <span className="text-white font-bold">₦{safeNum(camp.campaignBudgetNaira).toLocaleString()}</span>
+                        <span className="pw-num text-foreground font-bold">₦{safeNum(camp.campaignBudgetNaira).toLocaleString()}</span>
                       </div>
                       <div className="flex justify-between">
                         <span>Consumed / Spent:</span>
-                        <span className="text-emerald-400">₦{safeNum(camp.campaignSpentNaira).toLocaleString()}</span>
+                        <span className="pw-num text-emerald-600 dark:text-emerald-400 font-semibold">₦{safeNum(camp.campaignSpentNaira).toLocaleString()}</span>
                       </div>
                       <div className="flex justify-between">
                         <span>Remaining Capacity:</span>
-                        <span className="text-blue-400">₦{safeNum(camp.availableCapacityNaira).toLocaleString()}</span>
+                        <span className="pw-num text-blue-600 dark:text-blue-400 font-semibold">₦{safeNum(camp.availableCapacityNaira).toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* Campaign Action Buttons */}
-                  <div className="space-y-2 pt-2 border-t border-[#1f2536]">
+                  <div className="space-y-2 pt-2 border-t border-border/60">
                     <div className="flex items-center gap-2">
                       {canPauseResume ? (
                         <button
                           onClick={() => handleStatusTransition(camp.id, camp.status)}
                           disabled={statusUpdatingId === camp.id}
-                          className="flex-1 py-2 rounded-xl bg-[#1a2030] hover:bg-[#222b40] border border-[#2a354e] text-xs font-bold text-zinc-300 hover:text-white transition flex items-center justify-center gap-1.5"
+                          className="flex-1 py-2 rounded-xl pw-card hover:bg-muted text-xs font-bold text-foreground transition flex items-center justify-center gap-1.5"
                         >
                           {statusUpdatingId === camp.id ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-500 dark:text-emerald-400" />
                           ) : camp.status === "active" ? (
                             <>
-                              <PauseCircle className="w-3.5 h-3.5 text-amber-400" />
+                              <PauseCircle className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
                               <span>Pause</span>
                             </>
                           ) : (
                             <>
-                              <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
+                              <PlayCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                               <span>Resume</span>
                             </>
                           )}
                         </button>
                       ) : (
-                        <div className="flex-1 py-2 rounded-xl bg-[#141824] border border-[#23293a] text-zinc-600 text-[11px] text-center">
+                        <div className="flex-1 py-2 rounded-xl bg-muted border border-border text-muted-foreground text-[11px] text-center">
                           Manager Only
                         </div>
                       )}
@@ -1338,13 +1349,13 @@ export default function MealMerchantDashboard() {
                             setTopUpAmount(String(camp.campaignBudgetNaira || 0));
                             setIsTopUpModalOpen(true);
                           }}
-                          className="flex-1 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-xs font-bold text-emerald-400 hover:text-emerald-300 transition flex items-center justify-center gap-1.5"
+                          className="flex-1 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/30 text-xs font-bold text-emerald-700 dark:text-emerald-400 transition flex items-center justify-center gap-1.5"
                         >
                           <PlusCircle className="w-3.5 h-3.5" />
                           <span>Top Up</span>
                         </button>
                       ) : (
-                        <div className="flex-1 py-2 rounded-xl bg-[#141824] border border-[#23293a] text-zinc-600 text-[11px] text-center">
+                        <div className="flex-1 py-2 rounded-xl bg-muted border border-border text-muted-foreground text-[11px] text-center">
                           Owner Only
                         </div>
                       )}
@@ -1357,9 +1368,9 @@ export default function MealMerchantDashboard() {
                           setActiveCardUploadCampaignId(camp.id);
                           cardCampaignImageInputRef.current?.click();
                         }}
-                        className="w-full py-1.5 rounded-xl bg-[#1a2030]/70 hover:bg-[#222b40] border border-[#2a354e] text-[11px] font-semibold text-zinc-300 hover:text-white transition flex items-center justify-center gap-1.5"
+                        className="w-full py-1.5 rounded-xl pw-card hover:bg-muted text-[11px] font-semibold text-muted-foreground hover:text-foreground transition flex items-center justify-center gap-1.5"
                       >
-                        <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                        <ImageIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                         <span>{effectiveImage ? "Change Campaign Photo (Max 10MB)" : "Upload Campaign Photo (Max 10MB)"}</span>
                       </button>
                     )}
@@ -1370,14 +1381,14 @@ export default function MealMerchantDashboard() {
                         onClick={() => handleToggleFeatured(camp.id, Boolean(camp.isFeatured))}
                         disabled={featuredUpdatingId === camp.id}
                         className={`w-full py-2 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 ${camp.isFeatured
-                            ? "bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/40 text-amber-300"
-                            : "bg-[#1a2030] hover:bg-[#222b40] border-[#2a354e] text-zinc-300 hover:text-white"
+                            ? "bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-700 dark:text-amber-300"
+                            : "pw-card hover:bg-muted text-foreground"
                           }`}
                       >
                         {featuredUpdatingId === camp.id ? (
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-500 dark:text-amber-400" />
                         ) : (
-                          <Star className={`w-3.5 h-3.5 ${camp.isFeatured ? "fill-amber-400 text-amber-400" : "text-amber-400"}`} />
+                          <Star className={`w-3.5 h-3.5 ${camp.isFeatured ? "fill-amber-500 dark:fill-amber-400 text-amber-500 dark:text-amber-400" : "text-amber-500 dark:text-amber-400"}`} />
                         )}
                         <span>
                           {camp.isFeatured ? "Featured Partner Spotlight (Remove)" : "Promote to Featured Partner (Admin)"}
@@ -1395,46 +1406,48 @@ export default function MealMerchantDashboard() {
         {/* =========================================================================
             RECENT REDEMPTIONS LOG
             ========================================================================= */}
-        <div className="bg-[#0e111a]/90 border border-[#1e2436] rounded-3xl p-6 shadow-xl space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
-            <div>
-              <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <Receipt className="w-5 h-5 text-emerald-400" />
-                <span>Recent Completed Redemptions</span>
+        <div className="pw-glass-hero p-5 sm:p-6 space-y-4">
+          <div className="space-y-1 pb-3 border-b border-border/60">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-sm sm:text-base font-bold text-foreground flex items-center gap-2 min-w-0">
+                <Receipt className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="truncate">Recent Completed Redemptions</span>
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Audit log of vouchers processed at your store counters.
-              </p>
+              <span className="px-2.5 py-1 rounded-full pw-panel text-[11px] font-bold text-muted-foreground whitespace-nowrap shrink-0">
+                {recentRedemptions.length} {recentRedemptions.length === 1 ? "Record" : "Records"}
+              </span>
             </div>
-            <span className="text-xs text-zinc-500">{recentRedemptions.length} Records</span>
+            <p className="text-xs text-muted-foreground">
+              Audit log of vouchers processed at your store counters.
+            </p>
           </div>
 
           {recentRedemptions.length === 0 ? (
-            <div className="py-8 text-center text-xs text-zinc-500">
+            <div className="py-8 text-center text-xs text-muted-foreground">
               No redemptions logged yet. Transactions processed at the POS terminal will appear here.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+            <div className="overflow-x-auto -mx-2 px-2 pb-1">
+              <table className="w-full min-w-[600px] text-left text-xs border-collapse">
                 <thead>
-                  <tr className="border-b border-[#1f2536] text-zinc-500 text-[11px]">
-                    <th className="py-2.5 font-semibold">Reference</th>
-                    <th className="py-2.5 font-semibold">Cashier</th>
-                    <th className="py-2.5 font-semibold">Gross Bill</th>
-                    <th className="py-2.5 font-semibold">Discount</th>
-                    <th className="py-2.5 font-semibold">Net Collected</th>
-                    <th className="py-2.5 font-semibold">Date</th>
+                  <tr className="border-b border-border/60 text-muted-foreground text-[11px]">
+                    <th className="py-2.5 px-3 first:pl-1 last:pr-1 font-semibold whitespace-nowrap">Reference</th>
+                    <th className="py-2.5 px-3 first:pl-1 last:pr-1 font-semibold whitespace-nowrap">Cashier</th>
+                    <th className="py-2.5 px-3 first:pl-1 last:pr-1 font-semibold whitespace-nowrap">Gross Bill</th>
+                    <th className="py-2.5 px-3 first:pl-1 last:pr-1 font-semibold whitespace-nowrap">Discount</th>
+                    <th className="py-2.5 px-3 first:pl-1 last:pr-1 font-semibold whitespace-nowrap">Net Collected</th>
+                    <th className="py-2.5 px-3 first:pl-1 last:pr-1 font-semibold whitespace-nowrap text-right">Date</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#181d2a]">
+                <tbody className="divide-y divide-border/40">
                   {recentRedemptions.slice(0, 15).map((r) => (
-                    <tr key={r.id} className="hover:bg-[#141824]/50">
-                      <td className="py-3 font-mono font-bold text-zinc-300">{r.redemptionReference}</td>
-                      <td className="py-3 text-zinc-400">{r.cashierName || "Cashier"}</td>
-                      <td className="py-3 text-zinc-300 font-bold">₦{safeNum(r.billAmountNaira).toLocaleString()}</td>
-                      <td className="py-3 text-emerald-400 font-bold">-₦{safeNum(r.discountNaira).toLocaleString()}</td>
-                      <td className="py-3 text-white font-black">₦{safeNum(r.finalPayableNaira).toLocaleString()}</td>
-                      <td className="py-3 text-zinc-500">{r.redeemedAt ? new Date(r.redeemedAt).toLocaleDateString() : "Just now"}</td>
+                    <tr key={r.id} className="hover:bg-muted/40 transition-colors">
+                      <td className="py-3.5 px-3 first:pl-1 last:pr-1 font-mono font-bold text-foreground whitespace-nowrap">{r.redemptionReference}</td>
+                      <td className="py-3.5 px-3 first:pl-1 last:pr-1 text-muted-foreground whitespace-nowrap">{r.cashierName || "Cashier"}</td>
+                      <td className="py-3.5 px-3 first:pl-1 last:pr-1 pw-num text-foreground font-bold whitespace-nowrap">₦{safeNum(r.billAmountNaira).toLocaleString()}</td>
+                      <td className="py-3.5 px-3 first:pl-1 last:pr-1 pw-num text-emerald-600 dark:text-emerald-400 font-bold whitespace-nowrap">-₦{safeNum(r.discountNaira).toLocaleString()}</td>
+                      <td className="py-3.5 px-3 first:pl-1 last:pr-1 pw-num text-foreground font-black whitespace-nowrap">₦{safeNum(r.finalPayableNaira).toLocaleString()}</td>
+                      <td className="py-3.5 px-3 first:pl-1 last:pr-1 text-muted-foreground whitespace-nowrap text-right">{r.redeemedAt ? new Date(r.redeemedAt).toLocaleDateString() : "Just now"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1447,17 +1460,17 @@ export default function MealMerchantDashboard() {
             CREATE CAMPAIGN MODAL
             ========================================================================= */}
         {isCreateModalOpen && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="w-full max-w-lg bg-[#0e111a] border border-[#202738] rounded-3xl p-6 sm:p-7 shadow-2xl space-y-5">
-              <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <PlusCircle className="w-5 h-5 text-emerald-400" />
+          <div className="fixed inset-0 z-50 bg-black/65 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+            <div className="pw-glass-hero w-full max-w-lg bg-card/95 p-6 sm:p-7 shadow-2xl space-y-5 max-h-[92vh] overflow-y-auto">
+              <div className="flex items-center justify-between pb-3 border-b border-border/60">
+                <h3 className="text-base font-bold text-foreground flex items-center gap-2">
+                  <PlusCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
                   <span>Create Meal Marketing Campaign</span>
                 </h3>
                 <button
                   type="button"
                   onClick={() => setIsCreateModalOpen(false)}
-                  className="p-1 rounded text-zinc-500 hover:text-white"
+                  className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition"
                 >
                   ✕
                 </button>
@@ -1465,24 +1478,24 @@ export default function MealMerchantDashboard() {
 
               <form onSubmit={handleCreateCampaignSubmit} className="space-y-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-zinc-300 block">Offer Title</label>
+                  <label className="text-xs font-semibold text-foreground block">Offer Title</label>
                   <input
                     type="text"
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     placeholder="e.g. ₦1,000 Off Lunch Express Deal"
                     required
-                    className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                    className="pw-input !py-2.5 !text-xs"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-zinc-300 block">Meal Category</label>
+                    <label className="text-xs font-semibold text-foreground block">Meal Category</label>
                     <select
                       value={newCategory}
                       onChange={(e) => setNewCategory(e.target.value)}
-                      className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                      className="pw-input !py-2.5 !text-xs"
                     >
                       <option value="Small Chops">🍢 Small Chops</option>
                       <option value="Fast Foods">🍔 Fast Foods</option>
@@ -1508,7 +1521,7 @@ export default function MealMerchantDashboard() {
                         type="button"
                         onClick={() => campaignImageInputRef.current?.click()}
                         disabled={isUploadingCampaignImage}
-                        className="flex-1 px-3 py-2.5 bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] rounded-xl text-xs font-semibold text-emerald-400 flex items-center justify-center gap-1.5 transition"
+                        className="flex-1 px-3 py-2.5 pw-panel hover:bg-muted rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-1.5 transition"
                       >
                         <ImageIcon className="w-3.5 h-3.5" />
                         <span>
@@ -1524,7 +1537,7 @@ export default function MealMerchantDashboard() {
                       )}
                     </div>
                     {pendingCampaignImageFile && (
-                      <p className="text-[10px] text-emerald-400 font-medium">
+                      <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
                         Ready: {pendingCampaignImageFile.name} ({(pendingCampaignImageFile.size / (1024 * 1024)).toFixed(1)}MB) — will sync in background on publish.
                       </p>
                     )}
@@ -1533,7 +1546,7 @@ export default function MealMerchantDashboard() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-zinc-300 block">Discount Amount (₦)</label>
+                    <label className="text-xs font-semibold text-foreground block">Discount Amount (₦)</label>
                     <input
                       type="number"
                       value={newDiscount}
@@ -1541,12 +1554,12 @@ export default function MealMerchantDashboard() {
                       onWheel={(e) => e.currentTarget.blur()}
                       min="100"
                       required
-                      className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                      className="pw-input !py-2.5 !text-xs pw-num"
                     />
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-zinc-300 block">Min. Bill Spend (₦)</label>
+                    <label className="text-xs font-semibold text-foreground block">Min. Bill Spend (₦)</label>
                     <input
                       type="number"
                       value={newMinSpend}
@@ -1554,14 +1567,14 @@ export default function MealMerchantDashboard() {
                       onWheel={(e) => e.currentTarget.blur()}
                       min="100"
                       required
-                      className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                      className="pw-input !py-2.5 !text-xs pw-num"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-zinc-300 block">Customer Points Cost</label>
+                    <label className="text-xs font-semibold text-foreground block">Customer Points Cost</label>
                     <input
                       type="number"
                       value={newPointsCost}
@@ -1569,12 +1582,12 @@ export default function MealMerchantDashboard() {
                       onWheel={(e) => e.currentTarget.blur()}
                       min="0"
                       required
-                      className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                      className="pw-input !py-2.5 !text-xs pw-num"
                     />
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-zinc-300 block">Campaign Budget (₦)</label>
+                    <label className="text-xs font-semibold text-foreground block">Campaign Budget (₦)</label>
                     <input
                       type="number"
                       value={newBudget}
@@ -1583,22 +1596,22 @@ export default function MealMerchantDashboard() {
                       min="1000"
                       max="200000"
                       required
-                      className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                      className="pw-input !py-2.5 !text-xs pw-num"
                     />
                   </div>
                 </div>
 
                 {!campaignValidation.valid && !createCampaignError && (
-                  <div className="p-3 bg-amber-950/30 border border-amber-500/30 rounded-xl text-xs text-amber-300">
+                  <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-700 dark:text-amber-300">
                     {campaignValidation.error}
                   </div>
                 )}
 
                 {createCampaignError && (
-                  <div className="p-3 bg-red-950/40 border border-red-500/40 rounded-xl text-xs text-red-200 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
+                  <div className="p-3 bg-destructive/10 border border-destructive/30 rounded-xl text-xs text-destructive flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
                     <div>
-                      <strong className="block font-semibold text-red-300">Campaign Creation Failed</strong>
+                      <strong className="block font-semibold">Campaign Creation Failed</strong>
                       <span>{createCampaignError}</span>
                     </div>
                   </div>
@@ -1609,14 +1622,14 @@ export default function MealMerchantDashboard() {
                     type="button"
                     onClick={() => setIsCreateModalOpen(false)}
                     disabled={isSubmittingCampaign}
-                    className="flex-1 py-2.5 rounded-xl bg-[#141824] hover:bg-[#1e2333] disabled:opacity-50 border border-[#23293a] text-xs font-bold text-zinc-300"
+                    className="flex-1 py-2.5 rounded-xl pw-panel hover:bg-muted disabled:opacity-50 text-xs font-bold text-foreground transition"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={isSubmittingCampaign}
-                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs transition shadow-lg shadow-emerald-950/40 active:scale-95"
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs transition shadow-lg shadow-emerald-600/20 active:scale-95"
                   >
                     {isSubmittingCampaign ? "Allocating Budget..." : createCampaignError ? "Retry Publish" : "Publish Campaign"}
                   </button>
@@ -1630,28 +1643,28 @@ export default function MealMerchantDashboard() {
             TOP UP BUDGET MODAL
             ========================================================================= */}
         {isTopUpModalOpen && activeCampaignForTopUp && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="w-full max-w-md bg-[#0e111a] border border-[#202738] rounded-3xl p-6 shadow-2xl space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
-                <h3 className="text-sm font-bold text-white">Top Up Campaign Budget</h3>
+          <div className="fixed inset-0 z-50 bg-black/65 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+            <div className="pw-glass-hero w-full max-w-md bg-card/95 p-6 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-border/60">
+                <h3 className="text-sm font-bold text-foreground">Top Up Campaign Budget</h3>
                 <button
                   type="button"
                   onClick={() => setIsTopUpModalOpen(false)}
-                  className="p-1 rounded text-zinc-500 hover:text-white"
+                  className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition"
                 >
                   ✕
                 </button>
               </div>
 
-              <div className="p-3 bg-[#141824] border border-[#23293a] rounded-xl text-xs space-y-1 text-zinc-400">
-                <span className="font-bold text-white block">{activeCampaignForTopUp.title}</span>
+              <div className="p-3.5 pw-panel rounded-xl text-xs space-y-1 text-muted-foreground">
+                <span className="font-bold text-foreground block">{activeCampaignForTopUp.title}</span>
                 <div className="flex justify-between">
                   <span>Current Budget:</span>
-                  <span className="text-white font-bold">₦{safeNum(activeCampaignForTopUp.campaignBudgetNaira).toLocaleString()}</span>
+                  <span className="pw-num text-foreground font-bold">₦{safeNum(activeCampaignForTopUp.campaignBudgetNaira).toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Spent + Reserved:</span>
-                  <span className="text-amber-400">
+                  <span className="pw-num text-amber-600 dark:text-amber-400 font-semibold">
                     ₦{(safeNum(activeCampaignForTopUp.campaignSpentNaira) + safeNum(activeCampaignForTopUp.campaignReservedNaira)).toLocaleString()}
                   </span>
                 </div>
@@ -1659,7 +1672,7 @@ export default function MealMerchantDashboard() {
 
               <form onSubmit={handleTopUpSubmit} className="space-y-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-zinc-300 block">New Total Budget (₦)</label>
+                  <label className="text-xs font-semibold text-foreground block">New Total Budget (₦)</label>
                   <input
                     type="number"
                     value={topUpAmount}
@@ -1668,12 +1681,12 @@ export default function MealMerchantDashboard() {
                     min="1000"
                     max="200000"
                     required
-                    className="w-full px-3.5 py-2.5 bg-[#141824] border border-[#23293a] rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500 font-mono font-bold"
+                    className="pw-input !py-2.5 !text-xs font-mono font-bold"
                   />
                 </div>
 
                 {!topUpValidation.valid && (
-                  <div className="p-2.5 bg-red-950/30 border border-red-500/30 rounded-xl text-[11px] text-red-300">
+                  <div className="p-2.5 bg-destructive/10 border border-destructive/30 rounded-xl text-[11px] text-destructive">
                     {topUpValidation.error}
                   </div>
                 )}
@@ -1682,7 +1695,7 @@ export default function MealMerchantDashboard() {
                   <button
                     type="button"
                     onClick={() => setIsTopUpModalOpen(false)}
-                    className="flex-1 py-2.5 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-xs font-bold text-zinc-300"
+                    className="flex-1 py-2.5 rounded-xl pw-panel hover:bg-muted text-xs font-bold text-foreground transition"
                   >
                     Cancel
                   </button>

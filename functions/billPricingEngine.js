@@ -23,6 +23,172 @@ export function floorToWholeNairaKobo(kobo) {
   return Math.floor(num / 100) * 100;
 }
 
+export const DEFAULT_DATA_PROFIT_CASHBACK_RATE = 0.40;
+export const MAX_DATA_PROFIT_CASHBACK_RATE = 0.70;
+export const DATA_CASHBACK_MODEL_VERSION = "profit_share_v2";
+
+export const DEFAULT_DATA_PRICING_CONFIG = {
+  cashbackModel: DATA_CASHBACK_MODEL_VERSION,
+  networks: {
+    MTN: { marginRate: 0.30, cashbackRate: DEFAULT_DATA_PROFIT_CASHBACK_RATE },
+    GLO: { marginRate: 0.20, cashbackRate: DEFAULT_DATA_PROFIT_CASHBACK_RATE },
+    AIRTEL: { marginRate: 0.28, cashbackRate: DEFAULT_DATA_PROFIT_CASHBACK_RATE },
+    "9MOBILE": { marginRate: 0.15, cashbackRate: DEFAULT_DATA_PROFIT_CASHBACK_RATE },
+  },
+  undercutSpreadMin: 20,
+  undercutDiscount: 10,
+  largePlanThreshold: 10000,
+  heroCashbackRate: DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+};
+
+export function clampDataProfitCashbackRate(
+  rawRate,
+  fallback = DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+) {
+  const num = Number(rawRate);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(MAX_DATA_PROFIT_CASHBACK_RATE, Math.max(0, Math.round(num * 10000) / 10000));
+}
+
+export function normalizeDataPricingConfig(rawConfig = {}) {
+  const s = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
+  const d = DEFAULT_DATA_PRICING_CONFIG;
+  const isV2 = s.cashbackModel === DATA_CASHBACK_MODEL_VERSION;
+
+  const normalizeNet = (key) => {
+    const rawNet = s.networks?.[key] || {};
+    const defNet = d.networks[key];
+    const marginRate = Number.isFinite(Number(rawNet.marginRate))
+      ? Number(rawNet.marginRate)
+      : defNet.marginRate;
+    const rawCb = isV2 ? rawNet.cashbackRate : defNet.cashbackRate;
+    return {
+      marginRate,
+      cashbackRate: clampDataProfitCashbackRate(rawCb, defNet.cashbackRate),
+    };
+  };
+
+  return {
+    ...d,
+    ...s,
+    cashbackModel: DATA_CASHBACK_MODEL_VERSION,
+    networks: {
+      MTN: normalizeNet("MTN"),
+      GLO: normalizeNet("GLO"),
+      AIRTEL: normalizeNet("AIRTEL"),
+      "9MOBILE": normalizeNet("9MOBILE"),
+    },
+    undercutSpreadMin: Number.isFinite(Number(s.undercutSpreadMin))
+      ? Number(s.undercutSpreadMin)
+      : d.undercutSpreadMin,
+    undercutDiscount: Number.isFinite(Number(s.undercutDiscount))
+      ? Number(s.undercutDiscount)
+      : d.undercutDiscount,
+    largePlanThreshold: Number.isFinite(Number(s.largePlanThreshold))
+      ? Number(s.largePlanThreshold)
+      : d.largePlanThreshold,
+    heroCashbackRate: clampDataProfitCashbackRate(
+      isV2 ? s.heroCashbackRate : d.heroCashbackRate,
+      d.heroCashbackRate,
+    ),
+  };
+}
+
+export function calculateDataPlanPricing(
+  costPrice,
+  network,
+  competitorPrice = null,
+  customDisplayPrice = null,
+  overrideMode = "AUTOMATIC",
+  config = DEFAULT_DATA_PRICING_CONFIG,
+) {
+  const cfg = normalizeDataPricingConfig(config);
+  const netUpper = String(network || "MTN").toUpperCase();
+  const netKey = netUpper.includes("GLO")
+    ? "GLO"
+    : netUpper.includes("AIRTEL")
+      ? "AIRTEL"
+      : netUpper.includes("9MOB") || netUpper.includes("ETISALAT") || netUpper.includes("T2")
+        ? "9MOBILE"
+        : "MTN";
+
+  const netConfig = cfg.networks[netKey] || cfg.networks.MTN;
+  const undercutSpreadMin = Number(cfg.undercutSpreadMin ?? 20);
+  const undercutDiscount = Number(cfg.undercutDiscount ?? 10);
+  const largePlanThreshold = Number(cfg.largePlanThreshold ?? 10000);
+  const heroCashbackRate = clampDataProfitCashbackRate(cfg.heroCashbackRate, DEFAULT_DATA_PROFIT_CASHBACK_RATE);
+  const standardMarginRate = Number(netConfig?.marginRate ?? 0.30);
+  const standardCashbackRate = clampDataProfitCashbackRate(
+    netConfig?.cashbackRate,
+    DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+  );
+
+  const numCost = Number(costPrice || 0);
+  const numComp =
+    competitorPrice !== null && competitorPrice !== undefined && competitorPrice !== ""
+      ? Number(competitorPrice)
+      : null;
+  const numCustom =
+    customDisplayPrice !== null && customDisplayPrice !== undefined && customDisplayPrice !== ""
+      ? Number(customDisplayPrice)
+      : null;
+
+  let displayPrice = 0;
+  let isHero = false;
+  let ruleApplied = "STANDARD_MARGIN";
+
+  if (overrideMode === "MANUAL" && numCustom && numCustom > 0) {
+    displayPrice = numCustom;
+    isHero = numComp !== null && !isNaN(numComp) && numComp > 0;
+    ruleApplied = "MANUAL_OVERRIDE";
+  } else if (numComp !== null && !isNaN(numComp) && numComp > 0) {
+    const spread = numComp - numCost;
+    if (numComp >= largePlanThreshold) {
+      displayPrice = numComp;
+      isHero = true;
+      ruleApplied = "LARGE_PLAN_MATCH";
+    } else if (spread > undercutSpreadMin) {
+      const floorTarget = Math.round((numCost * 1.01) / 10) * 10;
+      const undercutTarget = numComp - undercutDiscount;
+      displayPrice = Math.max(floorTarget, undercutTarget);
+      isHero = true;
+      ruleApplied = "COMPETITOR_UNDERCUT";
+    } else if (spread > 0) {
+      displayPrice = numComp;
+      isHero = true;
+      ruleApplied = "TIGHT_MARGIN_MATCH";
+    } else {
+      displayPrice = Math.round((numCost * (1 + standardMarginRate)) / 10) * 10;
+      isHero = false;
+      ruleApplied = "LOSS_PREVENTION_FALLBACK";
+    }
+  } else {
+    displayPrice = Math.round((numCost * (1 + standardMarginRate)) / 10) * 10;
+    isHero = false;
+    ruleApplied = "STANDARD_MARGIN";
+  }
+
+  const displayKobo = toKobo(displayPrice);
+  const costKobo = toKobo(numCost);
+  const grossProfitKobo = Math.max(0, displayKobo - costKobo);
+  const cashbackRate = isHero ? heroCashbackRate : standardCashbackRate;
+  const rawCashbackKobo = Math.round(grossProfitKobo * cashbackRate);
+  const cashbackKobo = Math.min(floorToWholeNairaKobo(rawCashbackKobo), grossProfitKobo);
+  const profitKobo = displayKobo - costKobo - cashbackKobo;
+
+  return {
+    displayPrice,
+    costPrice: numCost,
+    competitorPrice: numComp,
+    isHero,
+    grossProfit: toNairaNumber(grossProfitKobo),
+    cashbackRate,
+    cashbackAmount: toNairaNumber(cashbackKobo),
+    profit: toNairaNumber(profitKobo),
+    ruleApplied,
+  };
+}
+
 export const DEFAULT_BILL_PRICING_CONFIG = {
   ruleVersion: "v1.0.0",
   defaultGatewayCostKobo: 0,
@@ -99,6 +265,7 @@ export const DEFAULT_BILL_PRICING_CONFIG = {
   data: {
     enabled: true,
     feeNaira: 0,
+    cashbackShareOfProfit: DEFAULT_DATA_PROFIT_CASHBACK_RATE,
   },
   water: {
     enabled: false,
@@ -425,6 +592,31 @@ export function computeBillPricingAndEarnings({
     ? toKobo(gatewayCostNaira)
     : Number(cfg.defaultGatewayCostKobo || 0);
   const gatewayCostFlagged = !hasExplicitGatewayCost && Boolean(cfg.gatewayCostFlaggedByDefault ?? true);
+
+  if (catLower.includes("data")) {
+    const distributableKobo = Math.max(0, grossGainKobo - gatewayCostKobo);
+    const hasExplicitBaseDataCb =
+      baseDataCashbackNaira !== null &&
+      baseDataCashbackNaira !== undefined &&
+      baseDataCashbackNaira !== "";
+    if (hasExplicitBaseDataCb) {
+      const requestedKobo = floorToWholeNairaKobo(
+        toKobo(Math.max(0, Number(baseDataCashbackNaira))),
+      );
+      baseCashbackKobo = hasActualProviderCost
+        ? Math.min(requestedKobo, distributableKobo)
+        : requestedKobo;
+    } else {
+      const share = clampDataProfitCashbackRate(
+        cfg.data?.cashbackShareOfProfit,
+        DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+      );
+      baseCashbackKobo = Math.min(
+        floorToWholeNairaKobo(Math.round(distributableKobo * share)),
+        distributableKobo,
+      );
+    }
+  }
 
   const funding = computeCashbackFundingSplit({
     totalPayableKobo,

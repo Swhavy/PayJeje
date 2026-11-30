@@ -30,6 +30,8 @@ import {
   resolveBundledMealImage,
 } from "@/lib/mealOfferUtils";
 import { MEAL_CATEGORIES } from "@/fixtures/mealFixtures";
+import { useLedgerStats } from "@/components/hooks/useLedgerStats";
+import PaywakaLoader from "@/components/ui/PaywakaLoader";
 
 const HERO_PHRASES = [
   { text: "Something Delicious", type: "ember" },
@@ -43,6 +45,7 @@ export default function MealsPage() {
   const navigate = useNavigate();
   const user = useSelector((state) => state.user?.user);
   const currentUid = user?.uid || auth.currentUser?.uid;
+  const { weeklyPoints } = useLedgerStats(currentUid);
   const [livePoints, setLivePoints] = useState(null);
   const [pointsLoading, setPointsLoading] = useState(true);
 
@@ -99,8 +102,8 @@ export default function MealsPage() {
     typeof livePoints === "number"
       ? livePoints
       : typeof user?.points === "number"
-      ? user.points
-      : null;
+        ? user.points
+        : null;
 
   const pointsBalance = spendablePoints ?? 0;
 
@@ -231,7 +234,7 @@ export default function MealsPage() {
         });
         setVendorsMap(map);
       },
-      () => {}
+      () => { }
     );
     return () => unsubVendors();
   }, []);
@@ -312,8 +315,8 @@ export default function MealsPage() {
         const activeExpiresAtMs = cData.activeVoucherExpiresAt?.toMillis
           ? cData.activeVoucherExpiresAt.toMillis()
           : cData.activeVoucherExpiresAt?.toDate
-          ? cData.activeVoucherExpiresAt.toDate().getTime()
-          : new Date(cData.activeVoucherExpiresAt || 0).getTime();
+            ? cData.activeVoucherExpiresAt.toDate().getTime()
+            : new Date(cData.activeVoucherExpiresAt || 0).getTime();
 
         const vId = cData.activeVoucherId;
         const liveVchStatus = vId ? vouchersStatusById[vId] : null;
@@ -362,7 +365,7 @@ export default function MealsPage() {
         vouchersStatusById = nextStatuses;
         recomputeClaims();
       },
-      () => {}
+      () => { }
     );
 
     return () => {
@@ -393,23 +396,23 @@ export default function MealsPage() {
 
   return (
     <DashboardLayout>
-      <div className="w-full bg-[#111317] text-[#e2e2e8] font-sans pb-16 sm:pb-20 rounded-2xl sm:rounded-3xl border border-[#282a2e]/60 p-3 sm:p-5 lg:p-7 shadow-2xl overflow-hidden">
+      <div className="pw-meal-shell pb-16 sm:pb-20 p-3 sm:p-5 lg:p-7 overflow-hidden">
         {/* TOP STATUS BAR ROW & IN-FLOW SUB-NAVIGATION */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#282a2e]/70">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-border/80">
           <div className="flex items-center gap-3">
             <Link
               to="/dashboard"
-              className="w-10 h-10 rounded-full bg-[#1a1c20] hover:bg-[#282a2e] border border-[#282a2e] flex items-center justify-center text-[#e2e2e8] transition-colors flex-shrink-0"
+              className="w-10 h-10 rounded-full pw-meal-icon-btn flex items-center justify-center flex-shrink-0"
               aria-label="Back to dashboard"
             >
               <ArrowLeft className="w-5 h-5" />
             </Link>
             <div>
-              <span className="text-[10px] uppercase font-bold tracking-widest text-[#44e092] flex items-center gap-1.5 leading-none">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#44e092] shadow-[0_0_8px_rgba(68,224,146,0.8)]" />
+              <span className="text-[10px] uppercase font-bold tracking-widest text-brand-400 flex items-center gap-1.5 leading-none">
+                <span className="w-1.5 h-1.5 rounded-full bg-brand-400 shadow-[0_0_8px_rgba(16,185,129,0.75)]" />
                 PayWaka Rewards
               </span>
-              <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight mt-1">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-foreground tracking-tight mt-1">
                 Meal Marketplace
               </h1>
             </div>
@@ -636,7 +639,7 @@ export default function MealsPage() {
                 <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center border-t sm:border-t-0 border-white/10 pt-2 sm:pt-0 relative z-10">
                   <span className="text-xs text-[#44e092] flex items-center gap-1 font-bold whitespace-nowrap">
                     <TrendingUp className="w-3.5 h-3.5 flex-shrink-0" />
-                    +180 pts
+                    {weeklyPoints > 0 ? `+${weeklyPoints.toLocaleString("en-NG")} pts` : "0 pts"}
                   </span>
                   <span className="text-[10px] sm:text-[11px] text-zinc-400 whitespace-nowrap">this week</span>
                 </div>
@@ -666,29 +669,32 @@ export default function MealsPage() {
 
         {/* REAL-TIME MARKETPLACE CONTENT */}
         {offersLoading ? (
-          <div className="py-16 flex flex-col items-center justify-center gap-4 text-center">
-            <div className="w-12 h-12 rounded-full border-2 border-[#44e092] border-t-transparent animate-spin" />
-            <span className="text-zinc-400 text-sm font-medium">Discovering live meal rewards from verified partners...</span>
+          <div className="py-12 flex items-center justify-center">
+            <PaywakaLoader
+              variant="inline"
+              size="md"
+              label="Discovering live meal rewards from verified partners..."
+            />
           </div>
         ) : offersError ? (
-          <div className="my-6 p-6 rounded-2xl bg-[#2a0d13]/60 border border-[#ff4d6d]/40 text-center flex flex-col items-center gap-3">
-            <AlertTriangle className="w-8 h-8 text-[#ff8093]" />
-            <p className="text-sm text-zinc-200">{offersError}</p>
+          <div className="my-6 p-6 rounded-2xl bg-destructive/10 border border-destructive/30 text-center flex flex-col items-center gap-3">
+            <AlertTriangle className="w-8 h-8 text-destructive" />
+            <p className="text-sm text-foreground">{offersError}</p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-full bg-[#1a1c20] hover:bg-[#282a2e] text-xs font-bold text-white border border-zinc-700 transition-colors"
+              className="px-4 py-2 rounded-full pw-meal-icon-btn text-xs font-bold"
             >
               Retry
             </button>
           </div>
         ) : offers.length === 0 ? (
-          <div className="my-8 p-10 rounded-3xl bg-gradient-to-b from-[#0e1713] to-[#121418] border border-[#282a2e] text-center flex flex-col items-center gap-3 shadow-xl">
-            <div className="w-14 h-14 rounded-full bg-[#1a1c20] text-zinc-400 flex items-center justify-center border border-zinc-700">
+          <div className="my-8 p-10 rounded-3xl pw-meal-card text-center flex flex-col items-center gap-3">
+            <div className="w-14 h-14 rounded-full pw-meal-subcard text-muted-foreground flex items-center justify-center">
               <Store className="w-7 h-7" />
             </div>
-            <h3 className="text-lg font-bold text-white">No Meal Offers Available</h3>
-            <p className="text-xs text-zinc-400 max-w-sm leading-relaxed">
+            <h3 className="text-lg font-bold text-foreground">No Meal Offers Available</h3>
+            <p className="text-xs text-muted-foreground max-w-sm leading-relaxed">
               Our partner restaurants are preparing new promotions. Check back soon for exclusive food rewards!
             </p>
           </div>
@@ -707,22 +713,22 @@ export default function MealsPage() {
                 <section className="py-4">
                   <div className="flex items-center justify-between mb-3.5">
                     <div className="flex items-center gap-2">
-                      <CheckCircle className="w-5 h-5 text-[#44e092]" />
-                      <h3 className="text-lg font-bold text-white tracking-tight">Featured Partner</h3>
+                      <CheckCircle className="w-5 h-5 text-brand-400" />
+                      <h3 className="text-lg font-bold text-foreground tracking-tight">Featured Partner</h3>
                     </div>
-                    <span className="text-[11px] text-zinc-400 uppercase tracking-wider font-semibold whitespace-nowrap">
+                    <span className="text-[11px] text-muted-foreground uppercase tracking-wider font-semibold whitespace-nowrap">
                       Curated Selection
                     </span>
                   </div>
 
-                  <div className="relative overflow-hidden rounded-[26px] bg-gradient-to-b from-[#0b1c14] via-[#0f1d17] to-[#14171a] shadow-2xl border border-[#44e092]/35 transition-all hover:border-[#44e092]/65 hover:shadow-[0_16px_40px_rgba(68,224,146,0.15)]">
+                  <div className="relative overflow-hidden rounded-[26px] pw-meal-card hover:border-brand-400/50">
                     <div className="relative w-full h-56 sm:h-64 lg:h-72 overflow-hidden">
                       <img
                         src={featuredOffer.image}
                         alt={featuredOffer.title}
                         className="w-full h-full object-cover transform hover:scale-105 transition-transform duration-500"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#0b1c14] via-[#0b1c14]/40 to-transparent" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
 
                       <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-1.5">
                         <span className={`px-3.5 py-1.5 rounded-full text-xs font-bold shadow-sm flex items-center gap-1.5 border whitespace-nowrap backdrop-blur-md ${getBadgeClass(featuredOffer.availability.badgeStyle)}`}>
@@ -730,16 +736,16 @@ export default function MealsPage() {
                           {featuredOffer.availability.badgeLabel}
                         </span>
 
-                        <span className="px-3.5 py-1.5 rounded-full bg-[#05140e]/90 text-xs font-semibold text-zinc-300 border border-white/10 whitespace-nowrap shadow-sm">
+                        <span className="px-3.5 py-1.5 rounded-full bg-[#05140e]/85 text-xs font-semibold text-zinc-200 border border-white/15 whitespace-nowrap shadow-sm backdrop-blur-md">
                           {featLifetimeClaims}/2 Claims Used
                         </span>
                       </div>
 
                       <div className="absolute bottom-3 left-4 flex items-baseline gap-2">
-                        <span className="text-3xl sm:text-4xl font-black text-[#ff6b00] tracking-tight leading-none drop-shadow-[0_2px_16px_rgba(255,107,0,0.35)]">
+                        <span className="text-3xl sm:text-4xl font-black text-[#ff6b00] tracking-tight leading-none drop-shadow-[0_2px_16px_rgba(255,107,0,0.4)]">
                           {featuredOffer.discountDisplay}
                         </span>
-                        <span className="text-xs bg-[#05140e]/85 px-3 py-1 rounded-full text-zinc-300 font-medium border border-white/10 whitespace-nowrap shadow-sm">
+                        <span className="text-xs bg-[#05140e]/85 px-3 py-1 rounded-full text-zinc-200 font-medium border border-white/15 whitespace-nowrap shadow-sm backdrop-blur-md">
                           Instant Voucher
                         </span>
                       </div>
@@ -748,7 +754,7 @@ export default function MealsPage() {
                     <div className="p-5 sm:p-6 flex flex-col gap-3.5">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-11 h-11 rounded-xl bg-[#004729]/70 border border-[#44e092]/30 flex items-center justify-center text-xl flex-shrink-0 overflow-hidden shadow-inner">
+                          <div className="w-11 h-11 rounded-xl bg-brand-tint border border-brand-400/30 flex items-center justify-center text-xl flex-shrink-0 overflow-hidden shadow-inner">
                             {vendorsMap[featuredOffer.vendorId]?.logoUrl || featuredOffer.vendorLogoUrl ? (
                               <img
                                 src={vendorsMap[featuredOffer.vendorId]?.logoUrl || featuredOffer.vendorLogoUrl}
@@ -760,25 +766,25 @@ export default function MealsPage() {
                             )}
                           </div>
                           <div className="min-w-0">
-                            <h4 className="text-lg font-bold text-white truncate">{featuredOffer.vendorName}</h4>
-                            <div className="flex items-center gap-1 text-zinc-400 text-xs mt-0.5">
-                              <MapPin className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
+                            <h4 className="text-lg font-bold text-foreground truncate">{featuredOffer.vendorName}</h4>
+                            <div className="flex items-center gap-1 text-muted-foreground text-xs mt-0.5">
+                              <MapPin className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
                               <span className="truncate">{featuredOffer.branch}</span>
                             </div>
                           </div>
                         </div>
                         <div className="text-right flex-shrink-0">
-                          <span className="text-lg font-black text-white">{featuredOffer.pointsCost} pts</span>
-                          <div className="text-xs text-zinc-400">required</div>
+                          <span className="text-lg font-black text-foreground">{featuredOffer.pointsCost} pts</span>
+                          <div className="text-xs text-muted-foreground">required</div>
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between text-zinc-300 text-xs bg-gradient-to-r from-[#07170f] via-[#0b1d14] to-[#101915] px-4 py-3 rounded-xl border border-[#44e092]/25">
+                      <div className="flex items-center justify-between text-foreground/90 text-xs pw-meal-subcard px-4 py-3 rounded-xl">
                         <span className="flex items-center gap-1.5">
-                          <Receipt className="w-4 h-4 text-zinc-400" />
+                          <Receipt className="w-4 h-4 text-muted-foreground" />
                           Min. purchase: ₦{featuredOffer.minSpend?.toLocaleString()}
                         </span>
-                        <span className="text-[#44e092] flex items-center gap-1 font-bold whitespace-nowrap">
+                        <span className="text-brand-400 flex items-center gap-1 font-bold whitespace-nowrap">
                           <CheckCircle className="w-3.5 h-3.5" />
                           {featHasEnough ? "Sufficient Balance" : "Need points"}
                         </span>
@@ -788,7 +794,7 @@ export default function MealsPage() {
                         <button
                           type="button"
                           onClick={() => navigate(`/services/meals/voucher/${featActiveVoucherId}`)}
-                          className="w-full mt-1 py-3.5 px-4 rounded-full bg-[#004729] hover:bg-[#00522f] border border-[#44e092]/40 text-[#44e092] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-[0_4px_16px_rgba(68,224,146,0.25)] transition-all whitespace-nowrap"
+                          className="w-full mt-1 py-3.5 px-4 rounded-full bg-brand-500 hover:brightness-110 text-brand-500-foreground font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition-all whitespace-nowrap"
                         >
                           <Ticket className="w-4 h-4 flex-shrink-0" />
                           <span className="whitespace-nowrap">Active Voucher in Wallet (Show Ticket)</span>
@@ -797,7 +803,7 @@ export default function MealsPage() {
                         <button
                           type="button"
                           disabled
-                          className="w-full mt-1 py-3.5 px-4 rounded-full bg-[#282a2e] text-zinc-500 border border-[#333539] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-not-allowed whitespace-nowrap"
+                          className="w-full mt-1 py-3.5 px-4 rounded-full bg-muted text-muted-foreground border border-border font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-not-allowed whitespace-nowrap"
                         >
                           <AlertTriangle className="w-4 h-4 flex-shrink-0" />
                           <span className="whitespace-nowrap">Lifetime Claim Limit Reached (2/2)</span>
@@ -806,7 +812,7 @@ export default function MealsPage() {
                         <button
                           type="button"
                           disabled
-                          className="w-full mt-1 py-3.5 px-4 rounded-full bg-[#1f2125] text-zinc-400 border border-zinc-700 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-not-allowed whitespace-nowrap"
+                          className="w-full mt-1 py-3.5 px-4 rounded-full bg-muted text-muted-foreground border border-border font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-not-allowed whitespace-nowrap"
                         >
                           <span>{featuredOffer.availability.buttonText}</span>
                         </button>
@@ -814,11 +820,10 @@ export default function MealsPage() {
                         <button
                           type="button"
                           onClick={() => navigate(`/services/meals/coupon/${featuredOffer.id}`)}
-                          className={`w-full mt-1 py-3.5 px-4 rounded-full font-bold text-sm flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
-                            featHasEnough
-                              ? "bg-[#ff6b00] hover:bg-[#ff7a1a] text-white shadow-[0_4px_20px_rgba(255,107,0,0.35)] active:scale-[0.98]"
-                              : "bg-[#1e2024] text-zinc-400 hover:bg-[#282a2e]"
-                          }`}
+                          className={`w-full mt-1 py-3.5 px-4 rounded-full font-bold text-sm flex items-center justify-center gap-2 transition-all whitespace-nowrap ${featHasEnough
+                            ? "bg-[#ff6b00] hover:bg-[#ff7a1a] text-white shadow-[0_4px_20px_rgba(255,107,0,0.35)] active:scale-[0.98]"
+                            : "bg-muted text-muted-foreground hover:bg-muted/80 border border-border"
+                            }`}
                         >
                           <span className="whitespace-nowrap">
                             {featHasEnough ? "Redeem Reward" : `Need ${featuredOffer.pointsCost - pointsBalance} More Points`}
@@ -835,8 +840,8 @@ export default function MealsPage() {
             {/* SECTION 3: CATEGORY FILTER CHIPS */}
             <section className="py-4">
               <div className="flex items-center justify-between mb-3">
-                <span className="text-sm font-bold text-white">Categories</span>
-                <span className="text-xs text-zinc-400 font-medium">Verified Partner Spots</span>
+                <span className="text-sm font-bold text-foreground">Categories</span>
+                <span className="text-xs text-muted-foreground font-medium">Verified Partner Spots</span>
               </div>
 
               <div className="flex gap-2.5 overflow-x-auto pb-2 scrollbar-none snap-x">
@@ -847,11 +852,10 @@ export default function MealsPage() {
                       key={cat.id}
                       type="button"
                       onClick={() => setSelectedCategory(cat.id)}
-                      className={`snap-start flex-shrink-0 px-4 py-2.5 rounded-full text-xs font-bold transition-all whitespace-nowrap ${
-                        active
-                          ? "bg-[#004729] border border-[#44e092] text-[#44e092] shadow-[0_0_12px_rgba(68,224,146,0.25)]"
-                          : "bg-gradient-to-b from-[#091b13] to-[#121815] hover:bg-[#1a201c] text-zinc-300 border border-[#44e092]/20"
-                      }`}
+                      className={`snap-start flex-shrink-0 px-4 py-2.5 rounded-full text-xs font-bold transition-all whitespace-nowrap ${active
+                        ? "bg-brand-tint border border-brand-400 text-brand-400 shadow-sm"
+                        : "pw-meal-subcard hover:border-brand-400/40 text-muted-foreground hover:text-foreground"
+                        }`}
                     >
                       {cat.label}
                     </button>
@@ -864,16 +868,16 @@ export default function MealsPage() {
             <section className="pt-2 pb-6">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-2">
-                  <Store className="w-5 h-5 text-[#44e092]" />
-                  <h3 className="text-lg font-bold text-white tracking-tight">Available Meal Offers</h3>
+                  <Store className="w-5 h-5 text-brand-400" />
+                  <h3 className="text-lg font-bold text-foreground tracking-tight">Available Meal Offers</h3>
                 </div>
-                <span className="text-xs text-zinc-400">
+                <span className="text-xs text-muted-foreground">
                   {filteredOffers.length} {filteredOffers.length === 1 ? "Offer" : "Offers"}
                 </span>
               </div>
 
               {filteredOffers.length === 0 ? (
-                <div className="py-8 text-center text-zinc-400 text-xs">
+                <div className="py-8 text-center text-muted-foreground text-xs">
                   No offers found in this category.
                 </div>
               ) : (
@@ -889,7 +893,7 @@ export default function MealsPage() {
                     return (
                       <div
                         key={offer.id}
-                        className="rounded-2xl bg-gradient-to-b from-[#0a1b13] via-[#0e1a15] to-[#141619] border border-[#44e092]/25 hover:border-[#44e092]/50 shadow-lg hover:shadow-[0_10px_28px_rgba(68,224,146,0.14)] transition-all flex flex-col overflow-hidden"
+                        className="rounded-2xl pw-meal-card hover:border-brand-400/50 flex flex-col overflow-hidden"
                       >
                         <div className="relative w-full h-40 overflow-hidden">
                           <img
@@ -897,19 +901,19 @@ export default function MealsPage() {
                             alt={offer.title}
                             className="w-full h-full object-cover transform hover:scale-105 transition-transform duration-500"
                           />
-                          <div className="absolute inset-0 bg-gradient-to-t from-[#0a1b13] via-[#0a1b13]/30 to-transparent" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
 
                           <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between">
                             <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap shadow-sm backdrop-blur-md ${getBadgeClass(offer.availability.badgeStyle)}`}>
                               {offer.availability.badgeLabel}
                             </span>
-                            <span className="px-2.5 py-1 rounded-full bg-[#05140e]/85 text-[11px] font-semibold text-zinc-300 border border-white/10 whitespace-nowrap shadow-sm">
+                            <span className="px-2.5 py-1 rounded-full bg-[#05140e]/85 text-[11px] font-semibold text-zinc-200 border border-white/15 whitespace-nowrap shadow-sm backdrop-blur-md">
                               {lifetimeClaims}/2
                             </span>
                           </div>
 
                           <div className="absolute bottom-2.5 left-3">
-                            <span className="text-2xl font-black text-[#ff6b00] tracking-tight drop-shadow-[0_2px_12px_rgba(255,107,0,0.3)]">
+                            <span className="text-2xl font-black text-[#ff6b00] tracking-tight drop-shadow-[0_2px_12px_rgba(255,107,0,0.35)]">
                               {offer.discountDisplay}
                             </span>
                           </div>
@@ -917,10 +921,10 @@ export default function MealsPage() {
 
                         <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                           <div>
-                            <h4 className="text-sm font-bold text-white truncate">{offer.title}</h4>
-                            <div className="flex items-center justify-between text-xs text-zinc-400 mt-1.5 gap-2">
+                            <h4 className="text-sm font-bold text-foreground truncate">{offer.title}</h4>
+                            <div className="flex items-center justify-between text-xs text-muted-foreground mt-1.5 gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="w-5 h-5 rounded-md bg-[#004729]/70 border border-[#44e092]/30 flex items-center justify-center text-[11px] flex-shrink-0 overflow-hidden">
+                                <span className="w-5 h-5 rounded-md bg-brand-tint border border-brand-400/30 flex items-center justify-center text-[11px] flex-shrink-0 overflow-hidden">
                                   {vendorsMap[offer.vendorId]?.logoUrl || offer.vendorLogoUrl ? (
                                     <img
                                       src={vendorsMap[offer.vendorId]?.logoUrl || offer.vendorLogoUrl}
@@ -937,17 +941,17 @@ export default function MealsPage() {
                             </div>
                           </div>
 
-                          <div className="flex items-center justify-between pt-2 border-t border-[#44e092]/20">
+                          <div className="flex items-center justify-between pt-2 border-t border-border/70">
                             <div className="flex flex-col">
-                              <span className="text-xs font-black text-white">{offer.pointsCost} pts</span>
-                              <span className="text-[10px] text-zinc-400">Reward cost</span>
+                              <span className="text-xs font-black text-foreground">{offer.pointsCost} pts</span>
+                              <span className="text-[10px] text-muted-foreground">Reward cost</span>
                             </div>
 
                             {hasActive ? (
                               <button
                                 type="button"
                                 onClick={() => navigate(`/services/meals/voucher/${activeVoucherId}`)}
-                                className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#004729] text-[#44e092] border border-[#44e092]/40 hover:brightness-110 transition-all whitespace-nowrap shadow-sm"
+                                className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-brand-tint text-brand-400 border border-brand-400/40 hover:brightness-110 transition-all whitespace-nowrap shadow-sm"
                               >
                                 View Active
                               </button>
@@ -955,7 +959,7 @@ export default function MealsPage() {
                               <button
                                 type="button"
                                 disabled
-                                className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#282a2e] text-zinc-500 border border-[#333539] cursor-not-allowed whitespace-nowrap"
+                                className="px-3 py-1.5 rounded-full text-xs font-bold bg-muted text-muted-foreground border border-border cursor-not-allowed whitespace-nowrap"
                               >
                                 Limit Reached
                               </button>
@@ -963,7 +967,7 @@ export default function MealsPage() {
                               <button
                                 type="button"
                                 disabled
-                                className="px-3 py-1.5 rounded-full text-xs font-bold bg-[#1f2125] text-zinc-400 border border-zinc-700 cursor-not-allowed whitespace-nowrap"
+                                className="px-3 py-1.5 rounded-full text-xs font-bold bg-muted text-muted-foreground border border-border cursor-not-allowed whitespace-nowrap"
                               >
                                 {offer.availability.badgeLabel}
                               </button>
@@ -971,11 +975,10 @@ export default function MealsPage() {
                               <button
                                 type="button"
                                 onClick={() => navigate(`/services/meals/coupon/${offer.id}`)}
-                                className={`px-4 py-2 rounded-full text-xs font-bold transition-all whitespace-nowrap ${
-                                  hasEnough
-                                    ? "bg-[#ff6b00] text-white shadow-[0_2px_10px_rgba(255,107,0,0.35)] hover:brightness-110 active:scale-95"
-                                    : "bg-[#1e2024] text-zinc-400 hover:bg-[#282a2e]"
-                                }`}
+                                className={`px-4 py-2 rounded-full text-xs font-bold transition-all whitespace-nowrap ${hasEnough
+                                  ? "bg-[#ff6b00] text-white shadow-[0_2px_10px_rgba(255,107,0,0.35)] hover:brightness-110 active:scale-95"
+                                  : "bg-muted text-muted-foreground hover:bg-muted/80 border border-border"
+                                  }`}
                               >
                                 Unlock
                               </button>
@@ -991,25 +994,25 @@ export default function MealsPage() {
           </>
         )}
 
-        {/* SECTION 5: MOTIVATIONAL "ALMOST THERE" REWARD CARD (SMOOTH EMERALD GRADIENT) */}
+        {/* SECTION 5: MOTIVATIONAL "ALMOST THERE" REWARD CARD */}
         <section className="py-3">
-          <div className="relative overflow-hidden rounded-2xl sm:rounded-[22px] bg-gradient-to-r from-[#071c12] via-[#0c2217] to-[#131917] p-4 sm:p-6 shadow-xl border border-[#44e092]/40">
+          <div className="relative overflow-hidden rounded-2xl sm:rounded-[22px] pw-meal-card p-4 sm:p-6">
             <div className="flex items-start gap-3 sm:gap-3.5">
-              <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-[#004729]/60 text-[#44e092] flex-shrink-0 flex items-center justify-center border border-[#44e092]/30 shadow-[0_0_12px_rgba(68,224,146,0.2)]">
+              <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl pw-tile flex-shrink-0">
                 <PartyPopper className="w-5 h-5 sm:w-6 sm:h-6" />
               </div>
               <div className="flex flex-col gap-1 min-w-0">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#44e092]">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-brand-400">
                   PayWaka Points Goal
                 </span>
-                <h4 className="text-base font-bold text-white">Unlock ₦1,500 Gourmet Feast</h4>
-                <p className="text-xs text-zinc-300 leading-relaxed">
+                <h4 className="text-base font-bold text-foreground">Unlock ₦1,500 Gourmet Feast</h4>
+                <p className="text-xs text-muted-foreground leading-relaxed">
                   Earn points every time you pay for airtime, data, electricity, and cable on PayWaka (1 point for every ₦50 spent).
                 </p>
                 <div className="mt-1 flex items-center gap-2">
                   <Link
                     to="/earn"
-                    className="inline-flex items-center gap-1 text-xs font-bold text-[#44e092] hover:text-white transition-colors"
+                    className="inline-flex items-center gap-1 text-xs font-bold text-brand-400 hover:underline transition-colors"
                   >
                     <span>Earn More Points</span>
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -1020,41 +1023,41 @@ export default function MealsPage() {
           </div>
         </section>
 
-        {/* SECTION 6: HOW IT WORKS INFOGRAPHIC STRIP (EXPLICITLY KEPT ON CLEAN OBSIDIAN WITHOUT EMERALD GRADIENT PER USER REQUEST) */}
+        {/* SECTION 6: HOW IT WORKS INFOGRAPHIC STRIP */}
         <section className="py-5">
           <div className="flex items-center justify-between mb-3.5">
-            <h3 className="text-lg font-bold text-white">How It Works</h3>
-            <span className="text-xs text-zinc-400">3 Easy Steps</span>
+            <h3 className="text-lg font-bold text-foreground">How It Works</h3>
+            <span className="text-xs text-muted-foreground">3 Easy Steps</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            <div className="flex items-center gap-3.5 p-4 sm:p-5 rounded-2xl bg-[#16181d] border border-[#282a2e] shadow-sm">
-              <div className="w-9 h-9 rounded-full bg-[#282a2e] text-white flex items-center justify-center font-extrabold text-sm flex-shrink-0 border border-[#383a40]">
+            <div className="flex items-center gap-3.5 p-4 sm:p-5 rounded-2xl pw-meal-card">
+              <div className="w-9 h-9 rounded-full bg-muted text-foreground flex items-center justify-center font-extrabold text-sm flex-shrink-0 border border-border">
                 1
               </div>
               <div className="flex flex-col min-w-0">
-                <span className="text-xs sm:text-sm font-bold text-white">Pick a Merchant</span>
-                <span className="text-xs text-zinc-400 truncate mt-0.5">Choose a participating diner or café.</span>
+                <span className="text-xs sm:text-sm font-bold text-foreground">Pick a Merchant</span>
+                <span className="text-xs text-muted-foreground truncate mt-0.5">Choose a participating diner or café.</span>
               </div>
             </div>
 
-            <div className="flex items-center gap-3.5 p-4 sm:p-5 rounded-2xl bg-[#16181d] border border-[#282a2e] shadow-sm">
+            <div className="flex items-center gap-3.5 p-4 sm:p-5 rounded-2xl pw-meal-card">
               <div className="w-9 h-9 rounded-full bg-[#ff6b00] text-white flex items-center justify-center font-extrabold text-sm flex-shrink-0 shadow-md">
                 2
               </div>
               <div className="flex flex-col min-w-0">
-                <span className="text-xs sm:text-sm font-bold text-white">Unlock with Points</span>
-                <span className="text-xs text-zinc-400 truncate mt-0.5">Redeem instant ₦ discount voucher.</span>
+                <span className="text-xs sm:text-sm font-bold text-foreground">Unlock with Points</span>
+                <span className="text-xs text-muted-foreground truncate mt-0.5">Redeem instant ₦ discount voucher.</span>
               </div>
             </div>
 
-            <div className="flex items-center gap-3.5 p-4 sm:p-5 rounded-2xl bg-[#16181d] border border-[#282a2e] shadow-sm">
-              <div className="w-9 h-9 rounded-full bg-[#004729] text-[#44e092] flex items-center justify-center font-extrabold text-sm flex-shrink-0 border border-[#44e092]/30">
+            <div className="flex items-center gap-3.5 p-4 sm:p-5 rounded-2xl pw-meal-card">
+              <div className="w-9 h-9 rounded-full bg-brand-tint text-brand-400 flex items-center justify-center font-extrabold text-sm flex-shrink-0 border border-brand-400/30">
                 3
               </div>
               <div className="flex flex-col min-w-0">
-                <span className="text-xs sm:text-sm font-bold text-white">Show QR at Counter</span>
-                <span className="text-xs text-zinc-400 truncate mt-0.5">Present QR or PIN, pay discounted bill.</span>
+                <span className="text-xs sm:text-sm font-bold text-foreground">Show QR at Counter</span>
+                <span className="text-xs text-muted-foreground truncate mt-0.5">Present QR or PIN, pay discounted bill.</span>
               </div>
             </div>
           </div>
@@ -1062,37 +1065,37 @@ export default function MealsPage() {
 
         {/* HOW IT WORKS MODAL */}
         {showHowItWorksModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-            <div className="w-full max-w-md bg-[#16181d] border border-[#282a2e] rounded-3xl p-6 shadow-2xl flex flex-col gap-4 text-left animate-in zoom-in-95 duration-200">
-              <div className="flex items-center justify-between pb-3 border-b border-[#282a2e]">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+            <div className="w-full max-w-md pw-glass-hero p-6 shadow-2xl flex flex-col gap-4 text-left animate-in zoom-in-95 duration-200">
+              <div className="flex items-center justify-between pb-3 border-b border-border">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-[#44e092]" />
-                  <h3 className="text-lg font-bold text-white">How Meal Rewards Work</h3>
+                  <Sparkles className="w-5 h-5 text-brand-400" />
+                  <h3 className="text-lg font-bold text-foreground">How Meal Rewards Work</h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowHowItWorksModal(false)}
-                  className="w-8 h-8 rounded-full bg-[#282a2e] text-zinc-400 hover:text-white flex items-center justify-center transition-colors"
+                  className="w-8 h-8 rounded-full pw-meal-icon-btn flex items-center justify-center"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="space-y-3 text-xs text-zinc-400 leading-relaxed">
-                <div className="p-3.5 sm:p-4 bg-[#0c0e12] rounded-2xl border border-[#282a2e]">
-                  <strong className="text-white block mb-1">1. Earn Points Automatically</strong>
+              <div className="space-y-3 text-xs text-muted-foreground leading-relaxed">
+                <div className="p-3.5 sm:p-4 pw-meal-subcard rounded-2xl">
+                  <strong className="text-foreground block mb-1">1. Earn Points Automatically</strong>
                   Earn 1 PayWaka Point for every ₦50 spent on Airtime, Data, Electricity, and Cable TV bills.
                 </div>
-                <div className="p-3.5 sm:p-4 bg-[#0c0e12] rounded-2xl border border-[#282a2e]">
-                  <strong className="text-white block mb-1">2. Unlock Meal Coupons</strong>
+                <div className="p-3.5 sm:p-4 pw-meal-subcard rounded-2xl">
+                  <strong className="text-foreground block mb-1">2. Unlock Meal Coupons</strong>
                   Exchange your accumulated points for instant cash discounts (e.g. ₦500 OFF, ₦1,000 OFF) at partner food vendors.
                 </div>
-                <div className="p-3.5 sm:p-4 bg-[#0c0e12] rounded-2xl border border-[#282a2e]">
-                  <strong className="text-white block mb-1">3. Fair Usage Rules</strong>
+                <div className="p-3.5 sm:p-4 pw-meal-subcard rounded-2xl">
+                  <strong className="text-foreground block mb-1">3. Fair Usage Rules</strong>
                   You can claim a specific deal up to 2 times across the lifetime of the campaign, and hold 1 active voucher per offer at any time.
                 </div>
-                <div className="p-3.5 sm:p-4 bg-[#0c0e12] rounded-2xl border border-[#282a2e]">
-                  <strong className="text-white block mb-1">4. Redeem at Counter</strong>
+                <div className="p-3.5 sm:p-4 pw-meal-subcard rounded-2xl">
+                  <strong className="text-foreground block mb-1">4. Redeem at Counter</strong>
                   Each unlocked voucher generates a secure digital QR code and 4-digit PIN. Present this to the cashier before paying to deduct your discount.
                 </div>
               </div>
@@ -1100,7 +1103,7 @@ export default function MealsPage() {
               <button
                 type="button"
                 onClick={() => setShowHowItWorksModal(false)}
-                className="w-full py-3 rounded-full bg-[#004729] hover:bg-[#005430] border border-[#44e092]/40 text-[#44e092] hover:text-white font-bold text-xs shadow-md mt-2 transition-colors"
+                className="w-full py-3 rounded-full bg-brand-500 hover:brightness-110 text-brand-500-foreground font-bold text-xs shadow-md mt-2 transition-all"
               >
                 Got It
               </button>

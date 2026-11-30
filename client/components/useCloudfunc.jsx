@@ -51,13 +51,176 @@ const useCloudfunc = () => {
   const updateMerchantCampaignStatusCall = httpsCallable(functions, "updateMerchantCampaignStatus", { timeout: 300000 });
   const updateMerchantCampaignBudgetCall = httpsCallable(functions, "updateMerchantCampaignBudget", { timeout: 300000 });
   const adminProvisionVendorUserCall = httpsCallable(functions, "adminProvisionVendorUser", { timeout: 300000 });
+  const adminLookupMerchantCandidateCall = httpsCallable(functions, "adminLookupMerchantCandidate");
   const adminRegisterVendorStoreCall = httpsCallable(functions, "adminRegisterVendorStore", { timeout: 300000 });
   const updateVendorProfileCall = httpsCallable(functions, "updateVendorProfile", { timeout: 300000 });
   const updateVendorCampaignImageCall = httpsCallable(functions, "updateVendorCampaignImage", { timeout: 300000 });
   const adminSetCampaignFeaturedCall = httpsCallable(functions, "adminSetCampaignFeatured", { timeout: 300000 });
+  const initTotpSetupCall = httpsCallable(functions, "initTotpSetup");
+  const confirmTotpEnrollmentCall = httpsCallable(functions, "confirmTotpEnrollment");
+  const verifyTotpLoginCodeCall = httpsCallable(functions, "verifyTotpLoginCode");
+  const disableTotpCall = httpsCallable(functions, "disableTotp");
+  const adminSendNotificationCall = httpsCallable(functions, "adminSendNotification");
+  const adminGetNotificationHistoryCall = httpsCallable(functions, "adminGetNotificationHistory");
+  const requestPasswordResetEmailCall = httpsCallable(functions, "requestPasswordResetEmail");
+  const notifyPasswordResetCompletedCall = httpsCallable(functions, "notifyPasswordResetCompleted");
+  const checkCanonicalEmailAvailabilityCall = httpsCallable(functions, "checkCanonicalEmailAvailability");
+  const requestEmailVerificationCall = httpsCallable(functions, "requestEmailVerification");
+  const reconcileGoogleOAuthAccountCall = httpsCallable(functions, "reconcileGoogleOAuthAccount");
+  const openDisputeCall = httpsCallable(functions, "openDispute");
+  const padiChatCall = httpsCallable(functions, "padiChat");
+  const adminResolveDisputeCall = httpsCallable(functions, "adminResolveDispute");
+  const adminListDisputesCall = httpsCallable(functions, "adminListDisputes");
+  const submitFeedbackCall = httpsCallable(functions, "submitFeedback");
+  const adminListFeedbackCall = httpsCallable(functions, "adminListFeedback");
+  const adminUpdateFeedbackStatusCall = httpsCallable(functions, "adminUpdateFeedbackStatus");
+  const adminTriggerDailySettlementCall = httpsCallable(functions, "adminTriggerDailySettlement");
+  const adminGetUserDetailCall = httpsCallable(functions, "adminGetUserDetail");
+  const adminSetUserRestrictionsCall = httpsCallable(functions, "adminSetUserRestrictions");
+  const adminGetReconciliationQueueCall = httpsCallable(functions, "adminGetReconciliationQueue");
+  const adminListAdminsCall = httpsCallable(functions, "adminListAdmins");
+  const adminGrantRoleCall = httpsCallable(functions, "adminGrantRole");
+  const adminRevokeRoleCall = httpsCallable(functions, "adminRevokeRole");
+  const adminGetPlatformSettingsCall = httpsCallable(functions, "adminGetPlatformSettings");
+  const adminUpdatePlatformSettingsCall = httpsCallable(functions, "adminUpdatePlatformSettings");
 
   const adminGetDashboardData = async () => {
     const res = await adminGetDashboardDataCall();
+    return res.data;
+  };
+
+  const initTotpSetup = async () => {
+    const res = await initTotpSetupCall();
+    return res.data;
+  };
+
+  const confirmTotpEnrollment = async (payload) => {
+    const res = await confirmTotpEnrollmentCall(payload);
+    return res.data;
+  };
+
+  const verifyTotpLoginCode = async (payload) => {
+    const res = await verifyTotpLoginCodeCall(payload);
+    return res.data;
+  };
+
+  const disableTotp = async (payload) => {
+    const res = await disableTotpCall(payload);
+    return res.data;
+  };
+
+  const adminSendNotification = async (payload) => {
+    const res = await adminSendNotificationCall(payload);
+    return res.data;
+  };
+
+  const adminGetNotificationHistory = async () => {
+    const res = await adminGetNotificationHistoryCall();
+    return res.data;
+  };
+
+  const requestPasswordResetEmail = async (payload) => {
+    const res = await requestPasswordResetEmailCall(payload);
+    return res.data;
+  };
+
+  const notifyPasswordResetCompleted = async (payload) => {
+    const res = await notifyPasswordResetCompletedCall(payload);
+    return res.data;
+  };
+
+  const checkCanonicalEmailAvailability = async (payload) => {
+    const res = await checkCanonicalEmailAvailabilityCall(payload);
+    return res.data;
+  };
+
+  const requestEmailVerification = async (payload) => {
+    const res = await requestEmailVerificationCall(payload);
+    return res.data;
+  };
+
+  const reconcileGoogleOAuthAccount = async (payload) => {
+    const res = await reconcileGoogleOAuthAccountCall(payload);
+    return res.data;
+  };
+
+  const openDispute = async (payload) => {
+    const res = await openDisputeCall(payload);
+    return res.data;
+  };
+
+  const padiChat = async (payload) => {
+    const res = await padiChatCall(payload);
+    return res.data;
+  };
+
+  const adminResolveDispute = async (payload) => {
+    const res = await adminResolveDisputeCall(payload);
+    return res.data;
+  };
+
+  const adminListDisputes = async (payload) => {
+    const res = await adminListDisputesCall(payload);
+    return res.data;
+  };
+
+  const submitFeedback = async (payload) => {
+    const res = await submitFeedbackCall(payload);
+    return res.data;
+  };
+
+  const adminListFeedback = async (payload) => {
+    const res = await adminListFeedbackCall(payload);
+    return res.data;
+  };
+
+  const adminUpdateFeedbackStatus = async (payload) => {
+    const res = await adminUpdateFeedbackStatusCall(payload);
+    return res.data;
+  };
+
+  const adminTriggerDailySettlement = async (payload) => {
+    const res = await adminTriggerDailySettlementCall(payload);
+    return res.data;
+  };
+
+  const adminGetUserDetail = async (payload) => {
+    const res = await adminGetUserDetailCall(payload);
+    return res.data;
+  };
+
+  const adminSetUserRestrictions = async (payload) => {
+    const res = await adminSetUserRestrictionsCall(payload);
+    return res.data;
+  };
+
+  const adminGetReconciliationQueue = async (payload) => {
+    const res = await adminGetReconciliationQueueCall(payload);
+    return res.data;
+  };
+
+  const adminListAdmins = async (payload) => {
+    const res = await adminListAdminsCall(payload);
+    return res.data;
+  };
+
+  const adminGrantRole = async (payload) => {
+    const res = await adminGrantRoleCall(payload);
+    return res.data;
+  };
+
+  const adminRevokeRole = async (payload) => {
+    const res = await adminRevokeRoleCall(payload);
+    return res.data;
+  };
+
+  const adminGetPlatformSettings = async (payload) => {
+    const res = await adminGetPlatformSettingsCall(payload);
+    return res.data;
+  };
+
+  const adminUpdatePlatformSettings = async (payload) => {
+    const res = await adminUpdatePlatformSettingsCall(payload);
     return res.data;
   };
 
@@ -393,10 +556,9 @@ const useCloudfunc = () => {
     }
   };
 
-  const getWalletBalance = async (accReference) => {
-    const payload = accReference || accountReference;
+  const getWalletBalance = async () => {
     try {
-      const res = await fetchBalanceCall({ accountReference: payload });
+      const res = await fetchBalanceCall({});
       if (res.data?.status !== "error") {
         return {
           status: "success",
@@ -548,6 +710,11 @@ const useCloudfunc = () => {
     return res.data;
   };
 
+  const adminLookupMerchantCandidate = async (payload) => {
+    const res = await adminLookupMerchantCandidateCall(payload);
+    return res.data;
+  };
+
   const adminRegisterVendorStore = async (payload) => {
     const res = await adminRegisterVendorStoreCall(payload);
     return res.data;
@@ -617,10 +784,38 @@ const useCloudfunc = () => {
     updateMerchantCampaignStatus,
     updateMerchantCampaignBudget,
     adminProvisionVendorUser,
+    adminLookupMerchantCandidate,
     adminRegisterVendorStore,
     updateVendorProfile,
     updateVendorCampaignImage,
     adminSetCampaignFeatured,
+    initTotpSetup,
+    confirmTotpEnrollment,
+    verifyTotpLoginCode,
+    disableTotp,
+    adminSendNotification,
+    adminGetNotificationHistory,
+    requestPasswordResetEmail,
+    notifyPasswordResetCompleted,
+    checkCanonicalEmailAvailability,
+    requestEmailVerification,
+    reconcileGoogleOAuthAccount,
+    openDispute,
+    padiChat,
+    adminResolveDispute,
+    adminListDisputes,
+    submitFeedback,
+    adminListFeedback,
+    adminUpdateFeedbackStatus,
+    adminTriggerDailySettlement,
+    adminGetUserDetail,
+    adminSetUserRestrictions,
+    adminGetReconciliationQueue,
+    adminListAdmins,
+    adminGrantRole,
+    adminRevokeRole,
+    adminGetPlatformSettings,
+    adminUpdatePlatformSettings,
   };
 };
 

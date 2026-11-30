@@ -1,6 +1,7 @@
 import { useRef, useState, useEffect, useCallback } from "react";
 import { useTheme } from "@/components/ThemeProvider";
 import DashboardLayout from "@/components/DashboardLayout";
+import PadiHelpDrawer from "@/components/padi/PadiHelpDrawer";
 import {
   Card,
   CardContent,
@@ -13,6 +14,7 @@ import {
   reauthenticateWithCredential,
   EmailAuthProvider,
   onAuthStateChanged,
+  multiFactor,
   signOut,
 } from "firebase/auth";
 import { addUserCred, clearState } from "@/Features/userSlice";
@@ -92,9 +94,30 @@ export default function SettingsPage() {
     lastName: userData ? userData.lastName || "" : "",
     email: userData ? userData.userEmail || "" : "",
     phone: userData ? userData.userPhone || "" : "",
-    dateOfBirth: "1998-06-15",
-    location: userData ? userData.userState || "Lagos, Nigeria" : "Lagos, Nigeria",
+    dateOfBirth: userData?.dateOfBirth || "",
+    location: userData?.userState || "",
   });
+
+  useEffect(() => {
+    if (!userData) return;
+    setProfile((prev) => ({
+      ...prev,
+      firstName: userData.firstName || userData.userName || prev.firstName || "",
+      lastName: userData.lastName || prev.lastName || "",
+      email: userData.userEmail || prev.email || "",
+      phone: userData.userPhone || prev.phone || "",
+      dateOfBirth: userData.dateOfBirth || prev.dateOfBirth || "",
+      location: userData.userState || prev.location || "",
+    }));
+  }, [
+    userData?.firstName,
+    userData?.lastName,
+    userData?.userName,
+    userData?.userEmail,
+    userData?.userPhone,
+    userData?.dateOfBirth,
+    userData?.userState,
+  ]);
 
   const [notifications, setNotifications] = useState({
     email: true,
@@ -181,7 +204,7 @@ export default function SettingsPage() {
 
       try {
         const prefDocRef = doc(db, "users", uid, "preferences", uid);
-        await updateDoc(prefDocRef, data);
+        await setDoc(prefDocRef, data, { merge: true });
         await handleTimeoutChange(
           security.sessionTimeout,
           security.loginAlerts,
@@ -236,36 +259,50 @@ export default function SettingsPage() {
     }
     notification
       ? dispatch(
-          addUserCred({
-            emailNotifications: notifications.email,
-            pushNotifications: notifications.push,
-            smsNotifications: notifications.sms,
-            marketingNotifications: notifications.marketing,
-            surveyNotifications: notifications.surveys,
-            rewardNotifications: notifications.rewards,
-          }),
-        )
+        addUserCred({
+          emailNotifications: notifications.email,
+          pushNotifications: notifications.push,
+          smsNotifications: notifications.sms,
+          marketingNotifications: notifications.marketing,
+          surveyNotifications: notifications.surveys,
+          rewardNotifications: notifications.rewards,
+        }),
+      )
       : dispatch(
-          addUserCred({
-            sessionTimeout: timeoutValue,
-            loginAlerts: loginAlert,
-            twoFactor: twoFA,
-            emailNotifications: notifications.email,
-            pushNotifications: notifications.push,
-            smsNotifications: notifications.sms,
-            marketingNotifications: notifications.marketing,
-            surveyNotifications: notifications.surveys,
-            rewardNotifications: notifications.rewards,
-          }),
-        );
+        addUserCred({
+          sessionTimeout: timeoutValue,
+          loginAlerts: loginAlert,
+          twoFactor: twoFA,
+          emailNotifications: notifications.email,
+          pushNotifications: notifications.push,
+          smsNotifications: notifications.sms,
+          marketingNotifications: notifications.marketing,
+          surveyNotifications: notifications.surveys,
+          rewardNotifications: notifications.rewards,
+        }),
+      );
   };
+
+  const userInfo = useSelector((state) => state.user?.user || {});
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      if (firebaseUser) {
+        try {
+          const legacyEnrolled = (multiFactor(firebaseUser)?.enrolledFactors?.length || 0) > 0;
+          const serverEnrolled = Boolean(userInfo?.twoFactorEnabled || userInfo?.twoFactor);
+          const enrolled = legacyEnrolled || serverEnrolled;
+          setSecurity((prev) => ({ ...prev, twoFactor: enrolled }));
+          dispatch(addUserCred({ twoFactor: enrolled }));
+        } catch {
+          const serverEnrolled = Boolean(userInfo?.twoFactorEnabled || userInfo?.twoFactor);
+          setSecurity((prev) => ({ ...prev, twoFactor: serverEnrolled }));
+        }
+      }
     });
     return () => unsub();
-  }, []);
+  }, [dispatch, uid, userInfo?.twoFactorEnabled, userInfo?.twoFactor]);
 
   useEffect(() => {
     const unsubScribe = onAuthStateChanged(auth, () => {
@@ -339,11 +376,8 @@ export default function SettingsPage() {
       }
     } catch (error) {
       setUploading(false);
-      const mockURL =
-        "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=face";
-      dispatch(addUserCred({ userPhoto: mockURL }));
-      toast.success("Photo updated successfully! (Mock Mode)");
-      console.log("cloudinary upload bypassed or handled", error);
+      toast.error("Failed to upload profile photo. Please try again.");
+      console.error("Cloudinary upload error:", error);
     }
   };
 
@@ -386,7 +420,7 @@ export default function SettingsPage() {
 
         {/* Sentence-case Apple Segmented Tabs */}
         <Tabs defaultValue="profile" className="space-y-5">
-          <TabsList className="pw-segmented grid grid-cols-4 w-full h-auto gap-0.5 sm:gap-1">
+          <TabsList className="pw-segmented grid grid-cols-5 w-full h-auto gap-0.5 sm:gap-1">
             <TabsTrigger
               value="profile"
               className="min-h-9 px-1 sm:px-3 rounded-pill text-[11px] sm:text-xs font-semibold text-muted-foreground data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap truncate"
@@ -410,6 +444,12 @@ export default function SettingsPage() {
               className="min-h-9 px-1 sm:px-3 rounded-pill text-[11px] sm:text-xs font-semibold text-muted-foreground data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap truncate"
             >
               Preferences
+            </TabsTrigger>
+            <TabsTrigger
+              value="help"
+              className="min-h-9 px-1 sm:px-3 rounded-pill text-[11px] sm:text-xs font-semibold text-muted-foreground data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap truncate"
+            >
+              Help
             </TabsTrigger>
           </TabsList>
 
@@ -1098,6 +1138,10 @@ export default function SettingsPage() {
               </CardContent>
             </Card>
           </TabsContent>
+
+          <TabsContent value="help" className="space-y-5">
+            <PadiHelpDrawer />
+          </TabsContent>
         </Tabs>
 
         <PasswordResetModal
@@ -1120,9 +1164,22 @@ export default function SettingsPage() {
             onEnrolled={() => {
               toast.success("2FA enabled!");
               setSecurity((prev) => ({ ...prev, twoFactor: true }));
+              dispatch(addUserCred({ twoFactor: true }));
+              if (uid) {
+                setDoc(
+                  doc(db, "users", uid, "preferences", uid),
+                  { twoFactor: true },
+                  { merge: true },
+                ).catch(() => { });
+              }
             }}
             onCancelled={() => {
-              setSecurity((prev) => ({ ...prev, twoFactor: false }));
+              const enrolled = Boolean(
+                userInfo?.twoFactorEnabled ||
+                userInfo?.twoFactor ||
+                (user ? (multiFactor(user)?.enrolledFactors?.length || 0) > 0 : false),
+              );
+              setSecurity((prev) => ({ ...prev, twoFactor: enrolled }));
               toast.info("2FA setup was not completed");
             }}
             onEnrollmentFailed={() => {
@@ -1130,12 +1187,24 @@ export default function SettingsPage() {
               toast.error("2FA setup failed. Please try again.");
             }}
             onError={() => {
-              setSecurity((prev) => ({ ...prev, twoFactor: true }));
-              toast.error("2FA disabling failed. Please try again.");
+              const enrolled = Boolean(
+                userInfo?.twoFactorEnabled ||
+                userInfo?.twoFactor ||
+                (user ? (multiFactor(user)?.enrolledFactors?.length || 0) > 0 : false),
+              );
+              setSecurity((prev) => ({ ...prev, twoFactor: enrolled }));
+              toast.error("2FA update failed. Please try again.");
             }}
             onUnenrolled={() => {
               setSecurity((prev) => ({ ...prev, twoFactor: false }));
-              SignOut();
+              dispatch(addUserCred({ twoFactor: false }));
+              if (uid) {
+                setDoc(
+                  doc(db, "users", uid, "preferences", uid),
+                  { twoFactor: false },
+                  { merge: true },
+                ).catch(() => { });
+              }
             }}
           />
         )}
@@ -1154,6 +1223,14 @@ export default function SettingsPage() {
             }}
             onSuccess={() => {
               setSecurity((prev) => ({ ...prev, twoFactor: false }));
+              dispatch(addUserCred({ twoFactor: false }));
+              if (uid) {
+                setDoc(
+                  doc(db, "users", uid, "preferences", uid),
+                  { twoFactor: false },
+                  { merge: true },
+                ).catch(() => { });
+              }
             }}
             onError={() =>
               setTimeout(() => {

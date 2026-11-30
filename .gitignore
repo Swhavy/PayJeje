@@ -24,15 +24,26 @@ dist-ssr
 *.sw?
 
 .config/
-!.env
 .firebaserc
 .env
+.env.*
+!.env.example
+functions/.env
+functions/.env.*
 #firebase.json
 firestore.indexes.json
 # functions/package.json
 # functions/package-lock.json
 functions/serviceAccountKey.json
-client/firebaseConfig.js
 vite.config.server.ts
 playwright-report/
 test-results/
+
+# Personal/internal markdown notes & docs (never track)
+docs/**/*.md
+client/**/*.md
+PAYWAKA_*.md
+*.local.md
+*.secret*
+*.pem
+*.key

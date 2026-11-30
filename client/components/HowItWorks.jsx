@@ -37,7 +37,7 @@ export default function HowItWorks() {
             Up and running in <span className="text-emerald-400">3 steps</span>
           </h2>
           <p className="text-slate-400 text-sm sm:text-base leading-relaxed mt-4 max-w-lg">
-            No complicated verifications or hidden terms. Simply hook up your account, process payments, and stack earnings instantly.
+            No paid tiers or complicated onboarding. Create your free account, fund your wallet, and start earning cashback on everyday utilities.
           </p>
         </div>
 

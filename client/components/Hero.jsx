@@ -1,14 +1,11 @@
 import React, { useState, useEffect } from "react";
-import { ArrowRight, Star, ChevronDown, CheckCircle } from "lucide-react";
+import { ArrowRight, ChevronDown, ShieldCheck } from "lucide-react";
+import { Link } from "react-router-dom";
 
 export default function Hero() {
   const [particles, setParticles] = useState([]);
-  const [email, setEmail] = useState("");
-  const [isSubmitted, setIsSubmitted] = useState(false);
-  const [splineLoaded, setSplineLoaded] = useState(false);
 
   useEffect(() => {
-    // Generate random background drifting particles
     const generated = Array.from({ length: 20 }).map((_, i) => ({
       id: i,
       left: `${Math.random() * 100}%`,
@@ -18,21 +15,7 @@ export default function Hero() {
       color: i % 3 === 0 ? "bg-emerald-300" : "bg-emerald-500",
     }));
     setParticles(generated);
-
-    // Simulate spline load
-    const timer = setTimeout(() => {
-      setSplineLoaded(true);
-    }, 1500);
-
-    return () => clearTimeout(timer);
   }, []);
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (email.trim() && email.includes("@")) {
-      setIsSubmitted(true);
-    }
-  };
 
   const handleScrollDown = () => {
     const partnersSection = document.getElementById("partners");
@@ -68,69 +51,50 @@ export default function Hero() {
       <div className="max-w-7xl mx-auto px-6 w-full relative z-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center flex-grow">
         {/* Left Column: Core Content */}
         <div className="lg:col-span-7 flex flex-col justify-center text-left">
-          {/* Join Badge (Frosted Glass) */}
+          {/* Prelaunch Early Access Badge (Frosted Glass) */}
           <div className="inline-flex items-center gap-2 self-start px-3.5 py-1.5 rounded-full bg-white/[0.05] backdrop-blur-xl border border-emerald-400/25 text-xs font-semibold tracking-wide text-slate-100 mb-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-emerald-400">✦</span> Join 50,000+ users earning daily
+            <span className="text-emerald-400">✦</span> Prelaunch Early Access · Now Open
           </div>
 
           {/* Heading */}
           <h1 className="font-display font-extrabold text-4xl sm:text-5xl md:text-6xl xl:text-7xl tracking-tight leading-[1.06] text-white mb-6">
-            Earn Money <br />
-            <span
-              className="text-emerald-400 relative inline-block drop-shadow-[0_0_40px_rgba(16,185,129,0.35)]"
-            >
-              While You Pay Bills
+            Pay Everyday Bills. <br />
+            <span className="text-emerald-400 relative inline-block drop-shadow-[0_0_40px_rgba(16,185,129,0.35)]">
+              Earn Real Rewards.
             </span>
           </h1>
 
           {/* Subtext */}
           <p className="text-slate-300 text-base sm:text-lg md:text-xl leading-relaxed max-w-xl mb-8">
-            Complete simple tasks, earn points, and use them to pay your bills, buy airtime, or convert directly to cash. It's that simple.
+            Pay for airtime, mobile data, electricity, and cable TV from one sleek Nigerian wallet. Earn automatic cashback into your Cashback Vault and collect PayWaka Points for meal vouchers — completely free with no paid tiers.
           </p>
 
-          {/* Interactive Form with Obsidian Glassmorphism */}
-          <div className="max-w-lg w-full mb-8">
-            {!isSubmitted ? (
-              <form
-                onSubmit={handleSubmit}
-                className="flex flex-col sm:flex-row gap-3 p-2 rounded-2xl bg-white/[0.04] backdrop-blur-2xl border border-white/[0.10] shadow-[0_24px_56px_-18px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.1)] focus-within:border-emerald-400/50 transition-all duration-300"
-              >
-                <input
-                  type="email"
-                  required
-                  placeholder="Phone number or email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="bg-transparent text-white placeholder-slate-400 px-4 py-3 rounded-xl flex-grow focus:outline-none text-sm font-medium"
-                />
-                <button
-                  type="submit"
-                  className="px-6 py-3 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#02261E] font-bold text-sm flex items-center justify-center gap-2 shadow-[0_12px_28px_-10px_rgba(16,185,129,0.55),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-300 hover:-translate-y-0.5 active:scale-95 cursor-pointer shrink-0"
-                >
-                  Get Started
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
-            ) : (
-              <div className="flex items-center gap-4 p-4 rounded-2xl bg-emerald-950/60 border border-emerald-400/30 backdrop-blur-xl animate-float">
-                <CheckCircle className="w-6 h-6 text-emerald-400 shrink-0" />
-                <div>
-                  <h4 className="font-semibold text-sm text-white">Welcome to the family!</h4>
-                  <p className="text-xs text-slate-300">We've sent a link to {email} to unlock your bonus.</p>
-                </div>
-              </div>
-            )}
+          {/* Direct Action CTAs */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 max-w-lg w-full mb-8">
+            <Link
+              to="/auth/register"
+              className="min-h-12 px-6 py-3.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#02261E] font-bold text-sm flex items-center justify-center gap-2 shadow-[0_12px_28px_-10px_rgba(16,185,129,0.55),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-300 hover:-translate-y-0.5 active:scale-95"
+            >
+              <span>Create Free Account</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+            <Link
+              to="/auth/login"
+              className="min-h-12 px-6 py-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.12] text-white font-semibold text-sm flex items-center justify-center transition-all duration-300 backdrop-blur-xl"
+            >
+              Sign In to Wallet
+            </Link>
           </div>
 
-          {/* Trust Stars Row — Real User Avatars */}
+          {/* Honest Prelaunch Community Row */}
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex -space-x-2.5">
               {[
-                { src: "/landing/avatar-1.jpg", alt: "PayWaka member Adaeze" },
-                { src: "/landing/avatar-2.jpg", alt: "PayWaka member Tunde" },
-                { src: "/landing/avatar-3.jpg", alt: "PayWaka member Chioma" },
-                { src: "/landing/avatar-4.jpg", alt: "PayWaka member Emeka" },
+                { src: "/landing/avatar-1.jpg", alt: "PayWaka early access portrait 1" },
+                { src: "/landing/avatar-2.jpg", alt: "PayWaka early access portrait 2" },
+                { src: "/landing/avatar-3.jpg", alt: "PayWaka early access portrait 3" },
+                { src: "/landing/avatar-4.jpg", alt: "PayWaka early access portrait 4" },
               ].map((av) => (
                 <img
                   key={av.src}
@@ -141,13 +105,13 @@ export default function Hero() {
               ))}
             </div>
             <div className="text-sm">
-              <div className="flex items-center gap-1 mb-0.5">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <Star key={i} className="w-4 h-4 fill-amber-400 stroke-none" />
-                ))}
-                <span className="font-semibold text-white ml-1">4.8★</span>
+              <div className="flex items-center gap-1.5 mb-0.5 text-white font-semibold">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Open Prelaunch · Built for Nigeria</span>
               </div>
-              <p className="text-xs text-slate-400">Trusted by 50,000+ Nigerians nationwide</p>
+              <p className="text-xs text-slate-400">
+                No paid subscriptions · Dedicated virtual account · Verifiable QR receipts
+              </p>
             </div>
           </div>
         </div>
@@ -172,7 +136,7 @@ export default function Hero() {
               <div className="relative aspect-[4/5] rounded-[22px] overflow-hidden">
                 <img
                   src="/landing/hero-user.jpg"
-                  alt="Nigerian PayWaka user paying bills effortlessly with her smartphone"
+                  alt="Nigerian PayWaka user managing bills from her smartphone"
                   className="w-full h-full object-cover object-top"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#040806]/90 via-transparent to-black/15 pointer-events-none" />
@@ -180,21 +144,21 @@ export default function Hero() {
                 {/* Floating Glass Telemetry Badge Top Right */}
                 <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#060E0A]/75 backdrop-blur-xl border border-white/15 text-[11px] font-bold text-white shadow-lg absolute top-3.5 right-3.5">
                   <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>Zero Fee · 0.8s</span>
+                  <span>Prelaunch · PWA Ready</span>
                 </div>
 
-                {/* Floating Frosted Cashback Pill Bottom Left */}
+                {/* Floating Frosted Cashback Pill Bottom */}
                 <div className="absolute bottom-3.5 inset-x-3.5 rounded-2xl bg-[#07110C]/80 backdrop-blur-2xl border border-emerald-400/25 px-4 py-3 flex items-center justify-between gap-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-300 block">
-                      Instant Reward
+                      Cashback Vault
                     </span>
                     <span className="text-sm font-extrabold text-white tabular-nums">
-                      +₦1,250 Cashback
+                      Up to 3% on Airtime
                     </span>
                   </div>
                   <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-[10px] font-extrabold text-emerald-300 uppercase tracking-wider shrink-0">
-                    Settled
+                    No Paid Tier
                   </span>
                 </div>
               </div>

@@ -42,6 +42,7 @@
     --brand-50: 152 81% 95%;
     --brand-950: 160 75% 11%;
     --brand-tint: var(--brand-50);
+    --padi-brand: hsl(var(--brand-500));
 
     --primary: var(--brand-500);
     --primary-foreground: var(--brand-500-foreground);
@@ -83,6 +84,7 @@
     /* Layout */
     --header-h: 3.5rem;
     --bottom-nav-h: 4rem;
+    --pw-meal-cutout-bg: #F3F8F5;
 
     color-scheme: light;
   }
@@ -117,6 +119,7 @@
     --brand-400: 153 86% 52%;
     /* #1BF292 luminous emerald accent */
     --brand-tint: var(--brand-950);
+    --padi-brand: hsl(var(--brand-500));
 
     --destructive: 0 91% 71%;
     /* #F87171 */
@@ -140,6 +143,7 @@
       inset 0 1px 0 0 rgb(255 255 255 / 0.10);
     --shadow-emerald-glow: 0 22px 50px -14px rgb(0 200 106 / 0.36);
     --shadow-sheet: 0 -16px 48px -12px rgb(0 0 0 / 0.75);
+    --pw-meal-cutout-bg: #050C09;
 
     color-scheme: dark;
   }
@@ -148,6 +152,12 @@
 @layer base {
   * {
     @apply border-border;
+  }
+
+  select option,
+  select optgroup {
+    background-color: hsl(var(--popover));
+    color: hsl(var(--popover-foreground));
   }
 
   html {
@@ -176,11 +186,38 @@
       color 0.2s ease;
   }
 
-  /* iOS Safari zooms any focused field below 16px. Utilities can still override on desktop. */
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-  select,
-  textarea {
-    font-size: 1rem;
+  :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) {
+    font-size: 0.875rem;
+  }
+
+  @media (max-width: 640px) {
+    :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) {
+      font-size: 16px;
+    }
+  }
+
+  img,
+  button,
+  a,
+  nav {
+    -webkit-touch-callout: none;
+  }
+
+  nav,
+  header,
+  button,
+  .pw-no-select {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input,
+  textarea,
+  code,
+  .pw-code,
+  .pw-num {
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   /* Tabular numerals for crisp money alignment + monospace codes for references */
@@ -418,6 +455,89 @@
   /* Minimum touch target */
   .pw-tap {
     @apply min-h-11 min-w-11;
+  }
+
+  /* =====================================================================
+   * PAYWAKA MEAL VOUCHER ADAPTIVE SURFACES (Light Pearl + Dark Obsidian Emerald)
+   * ===================================================================== */
+  .pw-meal-shell {
+    @apply w-full font-sans rounded-2xl sm:rounded-3xl text-foreground transition-colors;
+    background: linear-gradient(165deg, rgb(255 255 255 / 0.90) 0%, #f3f8f5 100%);
+    border: 1px solid rgb(4 120 87 / 0.14);
+    box-shadow: var(--shadow-card);
+  }
+
+  .dark .pw-meal-shell {
+    background: linear-gradient(165deg, #050d09 0%, #07120d 55%, #040907 100%);
+    border-color: rgb(52 211 153 / 0.16);
+    box-shadow: var(--shadow-hero);
+  }
+
+  .pw-meal-card {
+    @apply text-card-foreground transition-all;
+    background: linear-gradient(165deg, #ffffff 0%, #f4faf7 100%);
+    border: 1px solid rgb(4 120 87 / 0.15);
+    box-shadow: var(--shadow-card);
+  }
+
+  .dark .pw-meal-card {
+    background: linear-gradient(165deg, #091812 0%, #0b1b14 55%, #08120e 100%);
+    border-color: rgb(68 224 146 / 0.24);
+    box-shadow:
+      0 18px 42px -18px rgb(0 0 0 / 0.78),
+      inset 0 1px 0 0 rgb(255 255 255 / 0.06);
+  }
+
+  .pw-meal-subcard {
+    background: rgb(4 120 87 / 0.05);
+    border: 1px solid rgb(4 120 87 / 0.14);
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.75);
+  }
+
+  .dark .pw-meal-subcard {
+    background: linear-gradient(165deg, #06130d 0%, #0a1812 100%);
+    border-color: rgb(68 224 146 / 0.20);
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.04);
+  }
+
+  .pw-meal-pill-nav {
+    background: rgb(255 255 255 / 0.92);
+    border: 1px solid rgb(15 23 42 / 0.10);
+    box-shadow: var(--shadow-glass);
+    color: hsl(var(--foreground));
+  }
+
+  .dark .pw-meal-pill-nav {
+    background: #08140f;
+    border-color: rgb(52 211 153 / 0.20);
+    box-shadow: 0 12px 28px -12px rgb(0 0 0 / 0.72);
+    color: #e2e8f0;
+  }
+
+  .pw-meal-icon-btn {
+    @apply bg-white hover:bg-emerald-500/10 border border-border text-foreground shadow-sm transition-colors;
+  }
+
+  .dark .pw-meal-icon-btn {
+    background: #0b1913;
+    border-color: rgb(52 211 153 / 0.22);
+    color: #f1f5f9;
+  }
+
+  .dark .pw-meal-icon-btn:hover {
+    background: #11261d;
+  }
+
+  .pw-meal-dock {
+    background: rgb(255 255 255 / 0.94);
+    border-top: 1px solid rgb(15 23 42 / 0.09);
+    box-shadow: 0 -8px 28px rgb(15 23 42 / 0.08);
+  }
+
+  .dark .pw-meal-dock {
+    background: rgb(5 13 9 / 0.95);
+    border-top-color: rgb(52 211 153 / 0.20);
+    box-shadow: 0 -8px 28px rgb(0 0 0 / 0.75);
   }
 }
 
@@ -707,4 +827,191 @@ input[type="number"] {
 .btn-loading::after {
   content: "";
   @apply inline-block w-4 h-4 ml-2 border-2 border-current border-t-transparent rounded-full animate-spin;
+}
+
+/* Branded PayWaka Orbital Logo Loader */
+.pw-loader-stage {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pw-loader-ambient-glow {
+  position: absolute;
+  inset: 14px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(16, 185, 129, 0.26) 0%,
+    rgba(16, 185, 129, 0.06) 55%,
+    transparent 75%
+  );
+  animation: pwAuraPulse 1.15s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.pw-loader-ripple-ring {
+  position: absolute;
+  inset: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  animation: pwRippleOut 1.15s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.pw-loader-orbit-svg {
+  position: absolute;
+  inset: 0;
+  width: 148px;
+  height: 148px;
+  pointer-events: none;
+  transform-origin: center center;
+}
+
+.pw-loader-orbit-primary {
+  animation: pwSpinSwift 1.15s cubic-bezier(0.55, 0.08, 0.35, 0.96) infinite;
+  will-change: transform;
+}
+
+.pw-loader-orbit-secondary {
+  animation: pwSpinCounter 1.7s linear infinite;
+  will-change: transform;
+}
+
+.pw-loader-orbit-track {
+  fill: none;
+  stroke: rgba(16, 185, 129, 0.14);
+  stroke-width: 1.75;
+}
+
+.pw-loader-orbit-arc-primary {
+  fill: none;
+  stroke-width: 2.75;
+  stroke-linecap: round;
+  stroke-dasharray: 120 285;
+}
+
+.pw-loader-orbit-arc-secondary {
+  fill: none;
+  stroke: rgba(52, 211, 153, 0.42);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-dasharray: 38 320;
+}
+
+.pw-loader-emblem-disc {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 35% 28%,
+    rgba(20, 36, 29, 0.92),
+    rgba(7, 12, 10, 0.98)
+  );
+  border: 1px solid rgba(52, 211, 153, 0.2);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.pw-loader-emblem-disc::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  background: linear-gradient(
+    120deg,
+    transparent 38%,
+    rgba(110, 231, 183, 0.22) 50%,
+    transparent 62%
+  );
+  transform: translateX(-110%) translateY(35%);
+  animation: pwSheenGlide 1.15s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.pw-loader-logo-mark {
+  position: relative;
+  z-index: 1;
+  width: 72px;
+  height: auto;
+  object-fit: contain;
+  animation: pwLogoBreath 1.15s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, filter;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+@keyframes pwSpinSwift {
+  0% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(270deg);
+  }
+}
+
+@keyframes pwSpinCounter {
+  0% {
+    transform: rotate(270deg);
+  }
+  100% {
+    transform: rotate(-90deg);
+  }
+}
+
+@keyframes pwLogoBreath {
+  0%,
+  100% {
+    transform: scale(0.95) translateY(2px);
+    filter: drop-shadow(0 0 8px rgba(16, 185, 129, 0.22));
+  }
+  45% {
+    transform: scale(1.04) translateY(-2.5px);
+    filter: drop-shadow(0 0 18px rgba(52, 211, 153, 0.52));
+  }
+}
+
+@keyframes pwAuraPulse {
+  0%,
+  100% {
+    transform: scale(0.9);
+    opacity: 0.55;
+  }
+  45% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+}
+
+@keyframes pwRippleOut {
+  0% {
+    transform: scale(0.84);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+@keyframes pwSheenGlide {
+  0% {
+    transform: translateX(-120%) translateY(40%);
+  }
+  60%,
+  100% {
+    transform: translateX(120%) translateY(-40%);
+  }
 }

@@ -18,18 +18,20 @@ export default function Footer() {
               onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
               className="flex items-center gap-3 mb-6 group cursor-pointer"
             >
-              <div className="w-9 h-9 bg-[#10B981] rounded-xl flex items-center justify-center font-display font-extrabold text-xl text-[#02261E] shadow-lg shadow-emerald-500/20">
-                P
-              </div>
+              <img
+                src="/logo.png"
+                alt="PayWaka Logo"
+                className="h-9 w-9 object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
+              />
               <span className="font-display font-black text-xl tracking-tight text-white">
                 Pay<span className="text-emerald-400">waka</span>
               </span>
             </button>
             <p className="text-slate-400 text-sm leading-relaxed max-w-sm mb-6">
-              Nigeria's premiere financial super app. Earn high-yield points, settle electricity, DSTV, and airtime with absolute convenience and zero extra charge.
+              PayWaka is a prelaunch Nigerian wallet, bill payments, and cashback rewards web app — currently in open early access with no paid tiers.
             </p>
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-emerald-400/20 text-xs font-semibold text-emerald-400 backdrop-blur-xl">
-              <Shield className="w-3.5 h-3.5" /> Licensed by CBN & NDIC Insured
+              <Shield className="w-3.5 h-3.5" /> Prelaunch Early Access · PIN &amp; 2FA Protected
             </div>
           </div>
 
@@ -38,9 +40,9 @@ export default function Footer() {
             <h4 className="text-white font-bold text-sm tracking-wide uppercase mb-6">Product</h4>
             <ul className="flex flex-col gap-3.5">
               <li><a href="#features" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Bill Payments</a></li>
-              <li><a href="#features" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Waka Rewards</a></li>
-              <li><a href="#app-showcase" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Mobile App</a></li>
-              <li><a href="#pricing" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Subscription Tier</a></li>
+              <li><a href="#features" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Cashback &amp; Points</a></li>
+              <li><a href="#app-showcase" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Web App (PWA)</a></li>
+              <li><a href="#early-access" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Prelaunch Status</a></li>
             </ul>
           </div>
 
@@ -48,21 +50,21 @@ export default function Footer() {
           <div className="text-left">
             <h4 className="text-white font-bold text-sm tracking-wide uppercase mb-6">Company</h4>
             <ul className="flex flex-col gap-3.5">
-              <li><a href="#" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">About Us</a></li>
-              <li><a href="#" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Careers</a></li>
-              <li><a href="#" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Press Kit</a></li>
-              <li><a href="#" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Trust & Safety</a></li>
+              <li><a href="#early-access" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Roadmap</a></li>
+              <li><a href="#how-it-works" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">How It Works</a></li>
+              <li><a href="#partners" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Supported Rails</a></li>
+              <li><a href="#cta" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Early Access</a></li>
             </ul>
           </div>
 
           {/* Column 3: Legal */}
           <div className="text-left">
-            <h4 className="text-white font-bold text-sm tracking-wide uppercase mb-6">Legal</h4>
+            <h4 className="text-white font-bold text-sm tracking-wide uppercase mb-6">Account</h4>
             <ul className="flex flex-col gap-3.5">
-              <li><a href="#" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Terms of Service</a></li>
-              <li><a href="#" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Privacy Policy</a></li>
-              <li><a href="#" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Cookies Settings</a></li>
-              <li><a href="#" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">NDPR Compliance</a></li>
+              <li><a href="/auth/register" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Create Free Account</a></li>
+              <li><a href="/auth/login" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Sign In</a></li>
+              <li><a href="#features" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Meal Rewards</a></li>
+              <li><a href="#features" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">PIN &amp; 2FA Security</a></li>
             </ul>
           </div>
 
@@ -71,7 +73,6 @@ export default function Footer() {
             <h4 className="text-white font-bold text-sm tracking-wide uppercase mb-6">Connect</h4>
             <ul className="flex flex-col gap-3.5">
               <li><a href="mailto:support@paywaka.com" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">support@paywaka.com</a></li>
-              <li><span className="text-sm text-slate-400">+234 (0) 1 450 9924</span></li>
               <li><span className="text-sm text-slate-400">Lagos, Nigeria</span></li>
             </ul>
           </div>
@@ -83,7 +84,7 @@ export default function Footer() {
         {/* Bottom bar */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-6">
           <div className="text-xs text-slate-400 flex items-center gap-1">
-            <span>© {currentYear} PayWaka Technologies Limited. All rights reserved.</span>
+            <span>© {currentYear} PayWaka. Prelaunch Early Access.</span>
           </div>
 
           {/* Made with love in Nigeria */}

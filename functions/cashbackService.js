@@ -62,6 +62,7 @@ export function createCashbackService({
   recordPendingSettlement,
   cancelPendingSettlement,
   awardTransactionPointsCore,
+  awardQualifiedReferralBonusCore = null,
   verifyUserPinCore,
   verifyClubKonnectOrderStatus,
   cancelClubKonnectOrder = null,
@@ -227,6 +228,12 @@ export function createCashbackService({
         userData = userDoc.data() || {};
       } else {
         throw new Error("User account not found or has zero balance.");
+      }
+
+      if (userData.withdrawalsLocked === true) {
+        throw new Error(
+          "Outgoing transactions are temporarily locked for your account's security. Please contact PayWaka Support.",
+        );
       }
 
       const walletBalanceKobo =
@@ -560,6 +567,17 @@ export function createCashbackService({
         amount: faceAmountNaira,
       });
 
+      if (typeof awardQualifiedReferralBonusCore === "function") {
+        await awardQualifiedReferralBonusCore({
+          referredUid: uid,
+          requestId,
+          faceAmountNaira,
+          walletContributionNaira,
+        }).catch((refErr) => {
+          logger.error(`Referral bonus check failed for ${uid} (${requestId}):`, refErr);
+        });
+      }
+
       return {
         pointsEarned: ptsRes.pointsEarned || 0,
         cashbackEarned: finalCashbackEarned,
@@ -580,7 +598,14 @@ export function createCashbackService({
    * Keeps an order in PENDING when ClubKonnect returns ORDER_RECEIVED (100) / ORDER_ONHOLD.
    * Reserves C and W cleanly, does NOT credit earned cashback yet.
    */
-  async function keepPurchasePendingCore({ uid, requestId, category, provider, ckResult }) {
+  async function keepPurchasePendingCore({
+    uid,
+    requestId,
+    category,
+    provider,
+    ckResult,
+    statusOverride = "PENDING_PROVIDER_CALLBACK",
+  }) {
     const userRef = db.collection("users").doc(uid);
     const txDocRef = userRef.collection("Transactions").doc(requestId);
     const orderId = ckResult?.orderid || ckResult?.order_id || ckResult?.OrderID || ckResult?.orderId || null;
@@ -623,7 +648,7 @@ export function createCashbackService({
             faceAmount: txData.amount || 0,
             walletContribution,
             cashbackApplied: txData.cashbackApplied || 0,
-            status: "PENDING_PROVIDER_CALLBACK",
+            status: statusOverride,
             createdAt: now,
             created_at: isoNow,
           }),
@@ -973,6 +998,18 @@ export function createCashbackService({
       isReversal: wasCompleted,
     });
 
+    await db
+      .collection("admin_pending_clubkonnect_orders")
+      .doc(resolvedReqId)
+      .set(
+        {
+          status: wasCompleted ? "REVERSED_REFUNDED" : "FAILED_REFUNDED",
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      )
+      .catch(() => {});
+
     return {
       status: wasCompleted ? "reversed" : "failed",
       refunded: true,
@@ -1014,6 +1051,12 @@ export function createCashbackService({
         throw new HttpsError("not-found", "User account not found.");
       }
       userData = userSnap.data() || {};
+      if (userData.withdrawalsLocked === true) {
+        throw new HttpsError(
+          "permission-denied",
+          "Outgoing transactions are temporarily locked for your account's security. Please contact PayWaka Support.",
+        );
+      }
       const cbKobo =
         userData.cashbackBalanceKobo !== undefined
           ? Number(userData.cashbackBalanceKobo || 0)
@@ -1218,6 +1261,7 @@ export function createCashbackService({
     const userMap = new Map();
     let totalUserCashbackLiabilityKobo = 0;
     let totalWalletFloatKobo = 0;
+    let totalPointsLiability = 0;
 
     usersSnap.forEach((docSnap) => {
       const u = docSnap.data() || {};
@@ -1226,11 +1270,14 @@ export function createCashbackService({
         u.fullName ||
         u.userName ||
         u.email ||
+        u.userEmail ||
         "PayWaka User";
       const walletBal = Number(u.walletBalance || 0);
       const cbBal = Number(u.cashbackBalance || 0);
+      const pts = Number(u.points || 0);
       totalWalletFloatKobo += u.walletBalanceKobo !== undefined ? Number(u.walletBalanceKobo || 0) : toKobo(walletBal);
       totalUserCashbackLiabilityKobo += u.cashbackBalanceKobo !== undefined ? Number(u.cashbackBalanceKobo || 0) : toKobo(cbBal);
+      totalPointsLiability += pts;
 
       let joinedStr = "—";
       if (u.createdAt?.toDate) {
@@ -1239,19 +1286,40 @@ export function createCashbackService({
         joinedStr = new Date(u.created_at).toLocaleDateString("en-NG");
       }
 
+      let lastLoginIso = null;
+      if (u.lastLogin?.toDate) {
+        lastLoginIso = u.lastLogin.toDate().toISOString();
+      } else if (typeof u.lastLogin === "string") {
+        lastLoginIso = u.lastLogin;
+      }
+
+      const isUserAdmin = Boolean(u.isAdmin || u.role === "admin" || u.adminRole);
+      const effectiveAdminRole = isUserAdmin
+        ? u.adminRole || "super_admin"
+        : null;
+
       const formattedUser = {
         id: docSnap.id,
         name: fullName,
         email: u.email || u.userEmail || "—",
         phone: u.phoneNumber || u.userPhone || u.phone || "—",
-        role: u.isAdmin || u.role === "admin" ? "Admin" : u.vendorId ? "Merchant" : "Customer",
-        isAdmin: Boolean(u.isAdmin || u.role === "admin"),
+        avatarUrl: u.userPhoto || u.DP || u.photoURL || null,
+        role: isUserAdmin ? "Admin" : u.vendorId ? "Merchant" : "Customer",
+        isAdmin: isUserAdmin,
+        adminRole: effectiveAdminRole,
         kycTier: u.kycTier || (u.bvnVerified ? "Tier 2" : "Tier 1"),
         walletBalance: walletBal,
         cashbackBalance: cbBal,
+        points: pts,
+        streak: Number(u.streak || 0),
+        referralsCount: Number(u.refferalsCount || u.referralsCount || 0),
+        withdrawalsLocked: Boolean(u.withdrawalsLocked),
+        withdrawalsLockedReason: u.withdrawalsLockedReason || null,
+        twoFactorEnabled: Boolean(u.twoFactorEnabled || u.twoFactor),
         accountNumber: u.accountNumber || "—",
         bankName: u.bankName || "Wema Bank",
         joined: joinedStr,
+        lastLoginIso,
         status: u.status || "Active",
       };
       users.push(formattedUser);
@@ -1462,6 +1530,7 @@ export function createCashbackService({
         totalGatewayCost: toNairaNumber(totalGatewayCostKobo),
         totalUserCashbackLiability: toNairaNumber(totalUserCashbackLiabilityKobo),
         totalWalletFloat: toNairaNumber(totalWalletFloatKobo),
+        totalPointsLiability,
         actualCommissionCount,
         fallbackCommissionCount,
         negativeNetCount,

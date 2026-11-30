@@ -23,6 +23,7 @@ import {
   Key,
 } from "lucide-react";
 import MerchantLayout from "@/components/MerchantLayout";
+import MerchantFeedbackButton from "@/components/padi/MerchantFeedbackButton";
 import useCloudfunc from "@/components/useCloudfunc";
 import { toast } from "sonner";
 import { useSelector } from "react-redux";
@@ -90,7 +91,7 @@ export default function MealMerchantTerminal() {
                 if (vSnap.exists()) {
                   setVendorData({ id: d.vendorId, ...vSnap.data() });
                 }
-              } catch (err) {}
+              } catch (err) { }
             }
           } else {
             setCashierRoleActive(false);
@@ -142,6 +143,7 @@ export default function MealMerchantTerminal() {
   const [isScanningFile, setIsScanningFile] = useState(false);
   const html5QrCodeRef = useRef(null);
   const qrFileInputRef = useRef(null);
+  const billInputRef = useRef(null);
 
   const selectedVendor = vendorData || {
     id: selectedVendorId || "merchant",
@@ -173,13 +175,13 @@ export default function MealMerchantTerminal() {
 
       if (res?.success) {
         setValidationResult(res);
-        // Pre-fill minimum spend if bill amount is empty
-        if (!billAmountInput && res.voucher?.minSpendNaira) {
-          setBillAmountInput(String(res.voucher.minSpendNaira));
-        }
+        // Never assume minimum spend — require the cashier to enter the actual meal price at counter
+        setBillAmountInput("");
+        setCustomerClaimPin("");
         toast.success("Voucher verified!", {
-          description: `₦${res.voucher.discountNaira.toLocaleString()} discount ready to apply.`,
+          description: `Enter customer meal price (min. ₦${Number(res.voucher?.minSpendNaira || 0).toLocaleString()}) and 4-digit PIN to apply ₦${Number(res.voucher?.discountNaira || 0).toLocaleString()} off.`,
         });
+        setTimeout(() => billInputRef.current?.focus(), 80);
       } else {
         throw new Error(res?.message || "Validation failed.");
       }
@@ -213,7 +215,7 @@ export default function MealMerchantTerminal() {
     }
     try {
       instance.clear();
-    } catch (_) {}
+    } catch (_) { }
   };
 
   const handleDecodedQrText = async (decodedText, scannerInstance) => {
@@ -224,7 +226,7 @@ export default function MealMerchantTerminal() {
       const parsed = JSON.parse(decodedText);
       if (parsed.voucherCode) code = parsed.voucherCode;
       else if (parsed.code) code = parsed.code;
-    } catch (_) {}
+    } catch (_) { }
 
     const normalizedCode = code.toUpperCase();
     setVoucherCodeInput(normalizedCode);
@@ -298,17 +300,17 @@ export default function MealMerchantTerminal() {
 
         if (cameras.length === 1) {
           // Single-camera device (e.g. PC laptop webcam): bind directly to its ID so it never fails on 'environment'
-          await startWithTimeout(cameras[0].id, scanConfig, onScanSuccess, () => {});
+          await startWithTimeout(cameras[0].id, scanConfig, onScanSuccess, () => { });
         } else if (cameras.length > 1) {
           const safeIdx = selectedCameraIndex < cameras.length ? selectedCameraIndex : 0;
-          await startWithTimeout(cameras[safeIdx].id, scanConfig, onScanSuccess, () => {});
+          await startWithTimeout(cameras[safeIdx].id, scanConfig, onScanSuccess, () => { });
         } else {
           // Fallback to facingMode with automatic user-camera fallback
           try {
-            await startWithTimeout({ facingMode: scannerFacingMode }, scanConfig, onScanSuccess, () => {});
+            await startWithTimeout({ facingMode: scannerFacingMode }, scanConfig, onScanSuccess, () => { });
           } catch (_) {
             const fallbackMode = scannerFacingMode === "environment" ? "user" : "environment";
-            await startWithTimeout({ facingMode: fallbackMode }, scanConfig, onScanSuccess, () => {});
+            await startWithTimeout({ facingMode: fallbackMode }, scanConfig, onScanSuccess, () => { });
           }
         }
       } catch (err) {
@@ -427,7 +429,7 @@ export default function MealMerchantTerminal() {
       const decodedText = await fileScanner.scanFile(optimizedFile, false);
       try {
         fileScanner.clear();
-      } catch (_) {}
+      } catch (_) { }
 
       await handleDecodedQrText(decodedText, null);
     } catch (err) {
@@ -442,15 +444,45 @@ export default function MealMerchantTerminal() {
     }
   };
 
-  // Bill & PIN Calculations
-  const billAmount = Number(billAmountInput || 0);
+  // Bill & PIN Calculations (strictly require explicit cashier meal price input)
+  const rawBillTrimmed = String(billAmountInput ?? "").trim();
+  const hasEnteredBill = rawBillTrimmed !== "";
+  const billAmount = hasEnteredBill ? Number(rawBillTrimmed) : 0;
   const minSpend = Number(validationResult?.voucher?.minSpendNaira || 0);
   const nominalDiscount = Number(validationResult?.voucher?.discountNaira || 0);
-  const actualDiscount = Math.min(nominalDiscount, billAmount);
-  const finalPayable = Math.max(0, billAmount - actualDiscount);
-  const isBillValid = billAmount >= minSpend && billAmount > 0;
+  const isBillBelowMinSpend =
+    hasEnteredBill && (!Number.isFinite(billAmount) || billAmount <= 0 || billAmount < minSpend);
+  const isBillValid =
+    hasEnteredBill && Number.isFinite(billAmount) && billAmount >= minSpend && billAmount > 0;
+  const actualDiscount = isBillValid ? Math.min(nominalDiscount, billAmount) : 0;
+  const finalPayable = isBillValid ? Math.max(0, billAmount - actualDiscount) : Math.max(0, billAmount);
   const isPinValid = /^\d{4}$/.test(customerClaimPin.trim());
   const canSettle = isBillValid && isPinValid;
+
+  const handleAttemptProceedToSettle = () => {
+    if (!hasEnteredBill) {
+      toast.error("Please enter the customer's meal price (₦) before applying this discount.");
+      billInputRef.current?.focus();
+      return;
+    }
+    if (!Number.isFinite(billAmount) || billAmount <= 0) {
+      toast.error("Discount rejected: Please enter a valid positive meal price.");
+      billInputRef.current?.focus();
+      return;
+    }
+    if (billAmount < minSpend) {
+      toast.error(
+        `Discount rejected: Customer meal price (₦${billAmount.toLocaleString()}) is below the minimum spend of ₦${minSpend.toLocaleString()}.`,
+      );
+      billInputRef.current?.focus();
+      return;
+    }
+    if (!isPinValid) {
+      toast.error("Please enter the customer's 4-digit voucher claim PIN.");
+      return;
+    }
+    setShowConfirmModal(true);
+  };
 
   // Execute Final Atomic Redemption
   const handleExecuteRedemption = async () => {
@@ -509,28 +541,31 @@ export default function MealMerchantTerminal() {
     >
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Terminal Sub-Header & Live Operational Context */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#1b202e]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-border/60">
           <div>
-            <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
-              <ScanLine className="w-6 h-6 text-emerald-400" />
+            <h1 className="text-xl sm:text-2xl font-black text-foreground tracking-tight flex items-center gap-2">
+              <ScanLine className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
               <span>Cashier Redemption POS</span>
             </h1>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Live counter verification, customer QR scanning, and atomic settlement.
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Live counter verification, customer QR scanning, and atomic voucher redemption.
             </p>
           </div>
 
-          <Link
-            to="/merchant/meals"
-            className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-xs font-semibold text-zinc-300 hover:text-white transition shadow-sm"
-          >
-            <span>View Marketing Campaigns</span>
-            <ArrowRight className="w-3.5 h-3.5 text-zinc-400" />
-          </Link>
+          <div className="flex items-center gap-3 self-start sm:self-auto">
+            <MerchantFeedbackButton className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl pw-panel hover:bg-muted text-xs font-semibold text-brand-400 transition shadow-sm" />
+            <Link
+              to="/merchant/meals"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl pw-panel hover:bg-muted text-xs font-semibold text-foreground transition shadow-sm"
+            >
+              <span>View Marketing Campaigns</span>
+              <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
+            </Link>
+          </div>
         </div>
 
         {/* CASHIER OPERATIONAL STATUS BAR */}
-        <div className="w-full bg-[#0e111a] border border-[#1c2233] rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-lg">
+        <div className="pw-glass-hero w-full p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-2xl flex-shrink-0 shadow-inner overflow-hidden">
               {selectedVendor.logoUrl ? (
@@ -540,30 +575,28 @@ export default function MealMerchantTerminal() {
               )}
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-white">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-bold text-foreground">
                   {selectedVendor.name}
                 </span>
                 <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                    cashierRoleActive
-                      ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                      : "bg-zinc-800 text-zinc-400 border border-zinc-700"
-                  }`}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${cashierRoleActive
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30"
+                      : "bg-muted text-muted-foreground border border-border"
+                    }`}
                 >
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      cashierRoleActive ? "bg-emerald-400 animate-pulse" : "bg-zinc-500"
-                    }`}
+                    className={`w-1.5 h-1.5 rounded-full ${cashierRoleActive ? "bg-emerald-500 dark:bg-emerald-400 animate-pulse" : "bg-muted-foreground"
+                      }`}
                   />
                   {cashierRoleActive ? "POS Ready" : "Terminal Inactive"}
                 </span>
               </div>
-              <p className="text-xs text-zinc-400 mt-0.5 flex items-center gap-1.5">
-                <Building className="w-3.5 h-3.5 text-zinc-500" />
-                <span className="text-zinc-300">{cashierBranch}</span>
-                <span className="text-zinc-600">•</span>
-                <span>Staff: <strong className="text-zinc-200 font-semibold">{cashierName}</strong></span>
+              <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1.5">
+                <Building className="w-3.5 h-3.5 text-muted-foreground/70" />
+                <span className="text-foreground/85">{cashierBranch}</span>
+                <span className="text-muted-foreground/50">•</span>
+                <span>Staff: <strong className="text-foreground font-semibold">{cashierName}</strong></span>
               </p>
             </div>
           </div>
@@ -571,7 +604,7 @@ export default function MealMerchantTerminal() {
           <div className="flex items-center gap-2">
             <button
               onClick={() => setIsScannerOpen(true)}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-md shadow-emerald-950/40 active:scale-95 flex items-center gap-1.5"
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-md shadow-emerald-600/20 active:scale-95 flex items-center gap-1.5"
             >
               <Camera className="w-4 h-4" />
               <span>Scan Customer QR</span>
@@ -583,16 +616,16 @@ export default function MealMerchantTerminal() {
             LIVE CAMERA QR SCANNER VIEWPORT MODAL
             ========================================================================= */}
         {isScannerOpen && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="w-full max-w-md bg-[#0e111a] border border-[#202738] rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
+          <div className="fixed inset-0 z-50 bg-black/65 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+            <div className="pw-glass-hero w-full max-w-md bg-card/95 p-5 sm:p-6 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-border/60">
                 <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                  <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
                     <Camera className="w-4 h-4" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-white">Live Customer QR Scanner</h3>
-                    <p className="text-[11px] text-zinc-400">Aim camera at customer voucher ticket</p>
+                    <h3 className="text-sm font-bold text-foreground">Live Customer QR Scanner</h3>
+                    <p className="text-[11px] text-muted-foreground">Aim camera at customer voucher ticket</p>
                   </div>
                 </div>
 
@@ -600,20 +633,20 @@ export default function MealMerchantTerminal() {
                   {availableCameras.length > 1 ? (
                     <button
                       onClick={toggleCameraFacingMode}
-                      className="p-2 rounded-lg bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-zinc-400 hover:text-white transition"
+                      className="p-2 rounded-lg pw-panel hover:bg-muted text-muted-foreground hover:text-foreground transition"
                       title="Flip Camera (Front/Rear)"
                       aria-label="Flip Camera"
                     >
                       <SwitchCamera className="w-4 h-4" />
                     </button>
                   ) : availableCameras.length === 1 ? (
-                    <span className="text-[10px] text-zinc-500 px-2 py-1 bg-zinc-800/60 rounded border border-zinc-700/50 select-none">
+                    <span className="text-[10px] text-muted-foreground px-2 py-1 bg-muted rounded border border-border select-none">
                       1 Cam
                     </span>
                   ) : null}
                   <button
                     onClick={handleCloseScanner}
-                    className="p-2 rounded-lg bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-zinc-400 hover:text-white transition"
+                    className="p-2 rounded-lg pw-panel hover:bg-muted text-muted-foreground hover:text-foreground transition"
                     title="Close Scanner"
                     aria-label="Close Scanner"
                   >
@@ -623,7 +656,7 @@ export default function MealMerchantTerminal() {
               </div>
 
               {/* Viewport Frame */}
-              <div className="relative w-full aspect-square max-h-[320px] rounded-2xl overflow-hidden bg-black border border-[#23293a] flex items-center justify-center">
+              <div className="relative w-full aspect-square max-h-[320px] rounded-2xl overflow-hidden bg-black border border-border flex items-center justify-center">
                 <div id="terminal-qr-reader" className="w-full h-full object-cover" />
 
                 {/* Laser Sweep Guide Overlay */}
@@ -635,7 +668,7 @@ export default function MealMerchantTerminal() {
               </div>
 
               {scannerError && (
-                <div className="p-3 bg-red-950/40 border border-red-500/30 rounded-xl text-xs text-red-200">
+                <div className="p-3 bg-destructive/10 border border-destructive/30 rounded-xl text-xs text-destructive">
                   {scannerError}
                 </div>
               )}
@@ -652,26 +685,26 @@ export default function MealMerchantTerminal() {
                 type="button"
                 onClick={() => qrFileInputRef.current?.click()}
                 disabled={isScanningFile}
-                className="w-full py-2.5 px-4 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95"
+                className="w-full py-2.5 px-4 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 transition active:scale-95"
               >
                 {isScanningFile ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
+                    <RefreshCw className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400" />
                     <span>Decoding QR Photo...</span>
                   </>
                 ) : (
                   <>
-                    <Camera className="w-4 h-4 text-emerald-400" />
+                    <Camera className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                     <span>Snap QR with Phone Camera / Upload Image</span>
                   </>
                 )}
               </button>
 
-              <div className="flex items-center justify-between text-xs text-zinc-400 pt-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
                 <span>Hold voucher ticket steady</span>
                 <button
                   onClick={handleCloseScanner}
-                  className="font-bold text-zinc-300 hover:text-white"
+                  className="font-bold text-foreground hover:opacity-80"
                 >
                   Cancel / Type Manually
                 </button>
@@ -682,29 +715,29 @@ export default function MealMerchantTerminal() {
 
         {/* REDEMPTION SUCCESS STATE */}
         {redemptionSuccess && (
-          <div className="w-full bg-[#0a1610] border border-emerald-500/40 rounded-3xl p-6 sm:p-8 flex flex-col items-center text-center gap-5 shadow-[0_8px_32px_rgba(16,185,129,0.15)] animate-fadeIn">
-            <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 border border-emerald-500/50 flex items-center justify-center text-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.3)] animate-pulse">
+          <div className="pw-glass-hero w-full border-emerald-500/40 p-6 sm:p-8 flex flex-col items-center text-center gap-5 shadow-[0_8px_32px_rgba(16,185,129,0.12)] animate-fadeIn">
+            <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.25)] animate-pulse">
               <CheckCircle className="w-10 h-10" />
             </div>
 
             <div className="space-y-1">
-              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
-                Redemption Settled
+              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/25">
+                Redemption Completed
               </span>
-              <h2 className="text-2xl font-black text-white tracking-tight mt-2">
+              <h2 className="pw-num text-2xl font-black text-foreground tracking-tight mt-2">
                 ₦{(redemptionSuccess.discountNaira ?? redemptionSuccess.discountAppliedNaira ?? 0).toLocaleString()} Discount Applied
               </h2>
-              <p className="text-xs text-zinc-400 max-w-md mx-auto">
+              <p className="text-xs text-muted-foreground max-w-md mx-auto">
                 Customer voucher verified and discount deducted from final bill.
               </p>
             </div>
 
             {/* Receipt Summary Card */}
-            <div className="w-full max-w-md bg-[#090b10] border border-[#1b202e] rounded-2xl p-5 flex flex-col gap-3 text-xs text-left shadow-inner">
-              <div className="flex justify-between items-center pb-2 border-b border-[#1b202e]">
-                <span className="text-zinc-500">Transaction Ref</span>
+            <div className="w-full max-w-md pw-panel rounded-2xl p-5 flex flex-col gap-3 text-xs text-left shadow-inner">
+              <div className="flex justify-between items-center pb-2 border-b border-border/60">
+                <span className="text-muted-foreground">Transaction Ref</span>
                 <div className="flex items-center gap-1.5">
-                  <span className="font-mono font-bold text-white">
+                  <span className="font-mono font-bold text-foreground">
                     {redemptionSuccess.redemptionReference}
                   </span>
                   <button
@@ -715,28 +748,28 @@ export default function MealMerchantTerminal() {
                       toast.success("Reference copied");
                       setTimeout(() => setCopiedRef(false), 2000);
                     }}
-                    className="p-1 rounded hover:bg-[#141824] text-zinc-400 hover:text-white"
+                    className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition"
                   >
-                    {copiedRef ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedRef ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                   </button>
                 </div>
               </div>
 
               <div className="flex justify-between">
-                <span className="text-zinc-500">Gross Bill</span>
-                <span className="font-bold text-zinc-300">
+                <span className="text-muted-foreground">Gross Bill</span>
+                <span className="pw-num font-bold text-foreground">
                   ₦{redemptionSuccess.billAmountNaira?.toLocaleString()}
                 </span>
               </div>
-              <div className="flex justify-between text-emerald-400">
+              <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
                 <span className="font-medium">Promotional Discount</span>
-                <span className="font-black">
+                <span className="pw-num font-black">
                   -₦{(redemptionSuccess.discountNaira ?? redemptionSuccess.discountAppliedNaira ?? 0).toLocaleString()}
                 </span>
               </div>
-              <div className="flex justify-between pt-2 border-t border-[#1b202e] text-sm font-bold text-white">
+              <div className="flex justify-between pt-2 border-t border-border/60 text-sm font-bold text-foreground">
                 <span>Customer Amount Due:</span>
-                <span className="text-xl font-black text-emerald-400">
+                <span className="pw-num text-xl font-black text-emerald-600 dark:text-emerald-400">
                   ₦{redemptionSuccess.finalPayableNaira?.toLocaleString()}
                 </span>
               </div>
@@ -745,7 +778,7 @@ export default function MealMerchantTerminal() {
             <button
               type="button"
               onClick={handleResetTerminal}
-              className="w-full max-w-md py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition shadow-lg shadow-emerald-950/40 active:scale-95 flex items-center justify-center gap-2"
+              className="w-full max-w-md py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition shadow-lg shadow-emerald-600/20 active:scale-95 flex items-center justify-center gap-2"
             >
               <RefreshCw className="w-4 h-4" />
               <span>Next Customer in Queue</span>
@@ -755,14 +788,14 @@ export default function MealMerchantTerminal() {
 
         {/* MAIN VOUCHER LOOKUP & COUNTER VERIFICATION FORM */}
         {!redemptionSuccess && (
-          <div className="w-full bg-[#0e111a] border border-[#1c2233] rounded-3xl p-5 sm:p-7 flex flex-col gap-6 shadow-xl">
+          <div className="pw-glass-hero w-full p-5 sm:p-7 flex flex-col gap-6">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                  <ScanLine className="w-5 h-5 text-emerald-400" />
+                <h2 className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
+                  <ScanLine className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
                   <span>Customer Voucher Lookup</span>
                 </h2>
-                <p className="text-xs text-zinc-400">
+                <p className="text-xs text-muted-foreground">
                   Scan customer QR or enter ticket voucher code manually.
                 </p>
               </div>
@@ -770,7 +803,7 @@ export default function MealMerchantTerminal() {
               <button
                 type="button"
                 onClick={() => setIsScannerOpen(true)}
-                className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-xs font-bold text-emerald-400 transition"
+                className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-xl pw-panel hover:bg-muted text-xs font-bold text-emerald-600 dark:text-emerald-400 transition"
               >
                 <Camera className="w-4 h-4" />
                 <span>Open Scanner</span>
@@ -779,20 +812,20 @@ export default function MealMerchantTerminal() {
 
             <form onSubmit={handleValidateVoucher} className="flex flex-col sm:flex-row gap-3">
               <div className="relative flex-1">
-                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
                 <input
                   type="text"
                   value={voucherCodeInput}
                   onChange={(e) => setVoucherCodeInput(e.target.value.toUpperCase())}
                   placeholder="Enter PWK-XXXX-YYYY or Voucher Code..."
-                  className="w-full bg-[#141824] border border-[#23293a] focus:border-emerald-500 rounded-xl pl-10 pr-4 py-3 text-sm font-mono font-bold text-white placeholder:text-zinc-600 focus:outline-none transition-colors"
+                  className="pw-input pl-10 pr-4 py-3 text-sm font-mono font-bold"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={isValidating || !voucherCodeInput.trim()}
-                className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold transition-all shadow-md shadow-emerald-950/40 active:scale-95 flex items-center justify-center gap-2 whitespace-nowrap"
+                className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold transition-all shadow-md shadow-emerald-600/20 active:scale-95 flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 {isValidating ? (
                   <>
@@ -810,10 +843,10 @@ export default function MealMerchantTerminal() {
 
             {/* VALIDATION ERROR DISPLAY */}
             {validationError && (
-              <div className="w-full bg-red-950/30 border border-red-500/30 rounded-2xl p-4 flex items-start gap-3 text-red-200 text-xs shadow-md">
-                <XCircle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
+              <div className="w-full bg-destructive/10 border border-destructive/30 rounded-2xl p-4 flex items-start gap-3 text-destructive text-xs shadow-sm">
+                <XCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
                 <div className="flex flex-col gap-0.5">
-                  <span className="font-bold text-red-300">Voucher Lookup Failed</span>
+                  <span className="font-bold">Voucher Lookup Failed</span>
                   <span>{validationError}</span>
                 </div>
               </div>
@@ -821,36 +854,36 @@ export default function MealMerchantTerminal() {
 
             {/* VALIDATION SUCCESS & BILL ENTRY PANEL */}
             {validationResult && validationResult.voucher && (
-              <div className="w-full bg-[#121520] border border-emerald-500/30 rounded-2xl p-5 sm:p-6 flex flex-col gap-5 shadow-lg animate-fadeIn">
-                <div className="flex items-center justify-between pb-3 border-b border-[#1e2436]">
+              <div className="w-full pw-panel border-emerald-500/35 rounded-2xl p-5 sm:p-6 flex flex-col gap-5 shadow-md animate-fadeIn">
+                <div className="flex items-center justify-between pb-3 border-b border-border/60">
                   <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-pulse" />
+                    <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                       Voucher Valid & Active
                     </span>
                   </div>
-                  <span className="text-xs font-mono font-bold text-zinc-300">
+                  <span className="pw-code text-xs font-mono font-bold text-foreground">
                     {validationResult.voucher.voucherCode}
                   </span>
                 </div>
 
                 {/* Offer Details */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="bg-[#141824] p-3 rounded-xl border border-[#23293a]">
-                    <span className="text-[11px] text-zinc-500 block">Promotional Discount</span>
-                    <span className="text-lg font-black text-emerald-400">
+                  <div className="pw-card p-3">
+                    <span className="text-[11px] text-muted-foreground block">Promotional Discount</span>
+                    <span className="pw-num text-lg font-black text-emerald-600 dark:text-emerald-400">
                       ₦{validationResult.voucher.discountNaira.toLocaleString()}
                     </span>
                   </div>
-                  <div className="bg-[#141824] p-3 rounded-xl border border-[#23293a]">
-                    <span className="text-[11px] text-zinc-500 block">Min. Bill Spend</span>
-                    <span className="text-lg font-black text-white">
+                  <div className="pw-card p-3">
+                    <span className="text-[11px] text-muted-foreground block">Min. Bill Spend</span>
+                    <span className="pw-num text-lg font-black text-foreground">
                       ₦{validationResult.voucher.minSpendNaira.toLocaleString()}
                     </span>
                   </div>
-                  <div className="bg-[#141824] p-3 rounded-xl border border-[#23293a]">
-                    <span className="text-[11px] text-zinc-500 block">Offer Title</span>
-                    <span className="text-xs font-bold text-zinc-200 truncate block mt-1">
+                  <div className="pw-card p-3">
+                    <span className="text-[11px] text-muted-foreground block">Offer Title</span>
+                    <span className="text-xs font-bold text-foreground truncate block mt-1">
                       {validationResult.voucher.title || "Meal Discount"}
                     </span>
                   </div>
@@ -860,26 +893,38 @@ export default function MealMerchantTerminal() {
                 <div className="space-y-4 pt-2">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-zinc-300 block">
-                        Counter Bill Total (₦)
+                      <label className="text-xs font-bold text-foreground flex items-center justify-between">
+                        <span>Customer Meal / Order Price (₦)</span>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                          Required
+                        </span>
                       </label>
                       <input
+                        ref={billInputRef}
                         type="number"
+                        min="1"
+                        step="any"
+                        required
                         value={billAmountInput}
                         onChange={(e) => setBillAmountInput(e.target.value)}
                         onWheel={(e) => e.currentTarget.blur()}
-                        placeholder={`Enter bill (min. ₦${validationResult.voucher.minSpendNaira})`}
-                        className="w-full bg-[#141824] border border-[#23293a] focus:border-emerald-500 rounded-xl px-4 py-3 text-lg font-mono font-black text-white focus:outline-none"
+                        placeholder={`Enter actual meal price (min. ₦${minSpend.toLocaleString()})`}
+                        className={`pw-input px-4 py-3 text-lg font-mono font-black ${
+                          isBillBelowMinSpend ? "border-destructive/60 focus:border-destructive" : ""
+                        }`}
                       />
+                      <p className="text-[10px] text-muted-foreground">
+                        Must be at least ₦{minSpend.toLocaleString()} for the ₦{nominalDiscount.toLocaleString()} discount to apply.
+                      </p>
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-zinc-300 flex items-center justify-between">
+                      <label className="text-xs font-bold text-foreground flex items-center justify-between">
                         <span className="flex items-center gap-1.5">
-                          <Key className="w-3.5 h-3.5 text-emerald-400" />
+                          <Key className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                           <span>4-Digit Customer Claim PIN</span>
                         </span>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                           Required
                         </span>
                       </label>
@@ -895,37 +940,53 @@ export default function MealMerchantTerminal() {
                         value={customerClaimPin}
                         onChange={(e) => setCustomerClaimPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
                         placeholder="•••• (4-digit PIN)"
-                        className="w-full bg-[#141824] border border-[#23293a] focus:border-emerald-500 rounded-xl px-4 py-3 text-lg font-mono font-black tracking-[0.25em] text-emerald-400 placeholder:text-zinc-600 placeholder:tracking-normal focus:outline-none"
+                        className="pw-input px-4 py-3 text-lg font-mono font-black tracking-[0.25em] text-emerald-600 dark:text-emerald-400 placeholder:tracking-normal"
                       />
-                      <p className="text-[10px] text-zinc-500">
+                      <p className="text-[10px] text-muted-foreground">
                         Ask customer for the 4-digit PIN displayed on their voucher ticket to confirm presence.
                       </p>
                     </div>
                   </div>
 
-                  {billAmount > 0 && billAmount < minSpend && (
-                    <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                  {!hasEnteredBill && (
+                    <div className="p-3 rounded-xl pw-card text-xs text-muted-foreground flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                       <span>
-                        Bill total (₦{billAmount.toLocaleString()}) is below the required minimum spend of ₦{minSpend.toLocaleString()}.
+                        Enter the customer&apos;s meal price above to check eligibility (minimum spend:{" "}
+                        <strong className="text-foreground">₦{minSpend.toLocaleString()}</strong>).
                       </span>
                     </div>
                   )}
 
+                  {isBillBelowMinSpend && (
+                    <div
+                      data-testid="meal-discount-rejected-banner"
+                      className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/35 text-xs text-destructive flex items-start gap-2.5"
+                    >
+                      <XCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <strong className="block font-bold">Discount Rejected — Below Minimum Spend</strong>
+                        <span>
+                          Customer meal price (₦{(Number.isFinite(billAmount) ? billAmount : 0).toLocaleString()}) is below the required minimum spend of ₦{minSpend.toLocaleString()} for this ₦{nominalDiscount.toLocaleString()} voucher.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Discount Computation Preview */}
-                  {billAmount >= minSpend && (
-                    <div className="bg-[#141824] border border-[#23293a] rounded-2xl p-4 flex flex-col gap-2.5 text-xs">
-                      <div className="flex justify-between text-zinc-400">
+                  {isBillValid && (
+                    <div className="pw-card rounded-2xl p-4 flex flex-col gap-2.5 text-xs">
+                      <div className="flex justify-between text-muted-foreground">
                         <span>Original Bill Total</span>
-                        <span className="font-bold text-white">₦{billAmount.toLocaleString()}</span>
+                        <span className="pw-num font-bold text-foreground">₦{billAmount.toLocaleString()}</span>
                       </div>
-                      <div className="flex justify-between text-emerald-400">
+                      <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
                         <span>Promotional Discount Applied</span>
-                        <span className="font-black">-₦{actualDiscount.toLocaleString()}</span>
+                        <span className="pw-num font-black">-₦{actualDiscount.toLocaleString()}</span>
                       </div>
-                      <div className="pt-2 border-t border-[#1c2233] flex justify-between items-center text-sm font-bold text-white">
+                      <div className="pt-2 border-t border-border/60 flex justify-between items-center text-sm font-bold text-foreground">
                         <span>Customer Amount Due:</span>
-                        <span className="text-2xl font-black text-emerald-400">
+                        <span className="pw-num text-2xl font-black text-emerald-600 dark:text-emerald-400">
                           ₦{finalPayable.toLocaleString()}
                         </span>
                       </div>
@@ -936,17 +997,28 @@ export default function MealMerchantTerminal() {
                     <button
                       type="button"
                       onClick={handleResetTerminal}
-                      className="px-4 py-3 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-xs font-bold text-zinc-300"
+                      className="px-4 py-3 rounded-xl pw-card hover:bg-muted text-xs font-bold text-foreground transition"
                     >
                       Clear
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowConfirmModal(true)}
-                      disabled={!canSettle}
-                      className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs transition shadow-lg shadow-emerald-950/40 active:scale-95 flex items-center justify-center gap-2"
+                      onClick={handleAttemptProceedToSettle}
+                      className={`flex-1 py-3 rounded-xl font-black text-xs transition active:scale-95 flex items-center justify-center gap-2 ${
+                        canSettle
+                          ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20"
+                          : isBillBelowMinSpend
+                            ? "bg-destructive/15 hover:bg-destructive/20 border border-destructive/35 text-destructive"
+                            : "bg-emerald-600/75 hover:bg-emerald-600 text-white/95"
+                      }`}
                     >
-                      <span>Proceed to Settle (Due: ₦{finalPayable.toLocaleString()})</span>
+                      <span>
+                        {isBillValid
+                          ? `Proceed to Redeem (Customer Pays: ₦${finalPayable.toLocaleString()})`
+                          : isBillBelowMinSpend
+                            ? `Discount Rejected (Min. ₦${minSpend.toLocaleString()})`
+                            : "Enter Meal Price to Redeem"}
+                      </span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -958,54 +1030,54 @@ export default function MealMerchantTerminal() {
 
         {/* CONFIRMATION MODAL */}
         {showConfirmModal && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="w-full max-w-md bg-[#0e111a] border border-[#202738] rounded-3xl p-6 shadow-2xl space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-[#1b202e]">
-                <h3 className="text-sm font-bold text-white">Confirm Counter Settlement</h3>
+          <div className="fixed inset-0 z-50 bg-black/65 dark:bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+            <div className="pw-glass-hero w-full max-w-md bg-card/95 p-6 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-border/60">
+                <h3 className="text-sm font-bold text-foreground">Confirm Voucher Redemption</h3>
                 <button
                   type="button"
                   onClick={() => setShowConfirmModal(false)}
-                  className="p-1 rounded text-zinc-500 hover:text-white"
+                  className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="bg-[#141824] border border-[#23293a] rounded-2xl p-4 flex flex-col gap-2.5 text-xs">
-                <div className="flex justify-between text-zinc-400">
+              <div className="pw-panel rounded-2xl p-4 flex flex-col gap-2.5 text-xs">
+                <div className="flex justify-between text-muted-foreground">
                   <span>Voucher Token</span>
-                  <span className="font-mono font-bold text-white">
+                  <span className="font-mono font-bold text-foreground">
                     {validationResult?.voucher?.voucherCode}
                   </span>
                 </div>
-                <div className="flex justify-between text-zinc-400">
+                <div className="flex justify-between text-muted-foreground">
                   <span>Customer Claim PIN</span>
-                  <span className="font-mono font-black tracking-widest text-emerald-400">
+                  <span className="font-mono font-black tracking-widest text-emerald-600 dark:text-emerald-400">
                     {customerClaimPin}
                   </span>
                 </div>
-                <div className="flex justify-between text-zinc-400">
+                <div className="flex justify-between text-muted-foreground">
                   <span>Merchant Branch</span>
-                  <span className="font-semibold text-white">{cashierBranch}</span>
+                  <span className="font-semibold text-foreground">{cashierBranch}</span>
                 </div>
-                <div className="flex justify-between text-zinc-400">
+                <div className="flex justify-between text-muted-foreground">
                   <span>Bill Total</span>
-                  <span className="font-bold text-white">₦{billAmount.toLocaleString()}</span>
+                  <span className="pw-num font-bold text-foreground">₦{billAmount.toLocaleString()}</span>
                 </div>
-                <div className="flex justify-between text-emerald-400">
+                <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
                   <span>Promotional Discount</span>
-                  <span className="font-black">-₦{actualDiscount.toLocaleString()}</span>
+                  <span className="pw-num font-black">-₦{actualDiscount.toLocaleString()}</span>
                 </div>
-                <div className="pt-2 border-t border-[#1c2233] flex justify-between items-center text-sm font-bold text-white">
+                <div className="pt-2 border-t border-border/60 flex justify-between items-center text-sm font-bold text-foreground">
                   <span>Customer Amount Due:</span>
-                  <span className="text-xl font-black text-emerald-400">
+                  <span className="pw-num text-xl font-black text-emerald-600 dark:text-emerald-400">
                     ₦{finalPayable.toLocaleString()}
                   </span>
                 </div>
               </div>
 
               {redemptionError && (
-                <div className="p-3 rounded-xl bg-red-950/40 border border-red-500/30 text-xs text-red-200">
+                <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-xs text-destructive">
                   {redemptionError}
                 </div>
               )}
@@ -1015,7 +1087,7 @@ export default function MealMerchantTerminal() {
                   type="button"
                   onClick={() => setShowConfirmModal(false)}
                   disabled={isRedeeming}
-                  className="flex-1 py-3 rounded-xl bg-[#141824] hover:bg-[#1e2333] border border-[#23293a] text-xs font-bold text-zinc-300"
+                  className="flex-1 py-3 rounded-xl pw-panel hover:bg-muted text-xs font-bold text-foreground transition"
                 >
                   Cancel
                 </button>
@@ -1023,7 +1095,7 @@ export default function MealMerchantTerminal() {
                   type="button"
                   onClick={handleExecuteRedemption}
                   disabled={isRedeeming}
-                  className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white shadow-lg shadow-emerald-950/40 active:scale-95 flex items-center justify-center gap-2"
+                  className="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white shadow-lg shadow-emerald-600/20 active:scale-95 flex items-center justify-center gap-2"
                 >
                   {isRedeeming ? (
                     <>

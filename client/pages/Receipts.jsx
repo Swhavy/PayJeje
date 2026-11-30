@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import DashboardLayout from "@/components/DashboardLayout";
 import PaywakaReceiptView from "@/components/receipts/PaywakaReceiptView";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
+import PaywakaLoader from "@/components/ui/PaywakaLoader";
 
 /**
  * Full-page Responsive Receipt View inside persistent PayWaka DashboardLayout navigation.
@@ -69,11 +70,12 @@ export default function Receipts() {
   return (
     <DashboardLayout>
       {loading ? (
-        <div className="min-h-[65vh] flex flex-col items-center justify-center gap-3">
-          <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
-          <p className="text-sm text-muted-foreground">
-            Loading PayWaka Official Receipt...
-          </p>
+        <div className="min-h-[65vh] flex items-center justify-center">
+          <PaywakaLoader
+            variant="inline"
+            size="md"
+            label="Loading PayWaka Official Receipt..."
+          />
         </div>
       ) : !transaction ? (
         <div className="min-h-[65vh] flex flex-col items-center justify-center p-6 text-center">

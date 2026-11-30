@@ -41,23 +41,69 @@ import {
   computeBillPricingAndEarnings,
   mergeBillPricingConfig,
   DEFAULT_BILL_PRICING_CONFIG,
+  DEFAULT_DATA_PRICING_CONFIG,
+  DATA_CASHBACK_MODEL_VERSION,
+  DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+  clampDataProfitCashbackRate,
+  normalizeDataPricingConfig,
+  calculateDataPlanPricing,
 } from "./billPricingEngine.js";
+import {
+  generateTotpSecret,
+  buildOtpAuthUri,
+  verifyTotpCode,
+  encryptSecret,
+  decryptSecret,
+  generateRecoveryCodes,
+  consumeRecoveryCode,
+} from "./totpService.js";
+import {
+  dispatchUserNotification,
+  dispatchBulkNotifications,
+} from "./notificationService.js";
+import {
+  getPasswordResetEmailHtml,
+  getPasswordChangedEmailHtml,
+  getEmailVerificationHtml,
+  getLoginAlertEmailHtml,
+  getPinSecurityEmailHtml,
+  getPaywakaLogoAttachment,
+  PAYWAKA_LOGO_CID,
+} from "./emailTemplates.js";
+import {
+  validateAndCanonicalizeEmail,
+  computeCanonicalEmailHash,
+} from "./emailCanonicalizer.js";
+import { createPadiDisputeService } from "./disputes/disputeService.js";
+import { ENFORCE_APP_CHECK } from "./disputes/config.js";
+import { createVerifyAdmin } from "./admin/rbac.js";
+import { createAdminService } from "./admin/adminService.js";
 
 if (!admin.apps.length) {
   admin.initializeApp();
 }
 const db = admin.firestore();
 
-// admin.projectConfigManager().updateProjectConfig({
-//   multiFactorConfig: {
-//     providerConfigs: [{
-//       state: "ENABLED",
-//       totpProviderConfig: {
-//         adjacentIntervals: 5 // accept codes from ±5 windows (handles clock drift)
-//       }
-//     }]
-//   }
-// });
+// NOTE: Firebase TOTP MFA is configured via Identity Platform / Authentication Settings.
+// Run via an authenticated admin call (or Firebase CLI) rather than module load so cold starts stay clean.
+export const enableTotpMfaConfig = onCall(async (request) => {
+  if (!request.auth?.token?.admin) {
+    throw new HttpsError("permission-denied", "Admin privileges required.");
+  }
+  await admin.auth().projectConfigManager().updateProjectConfig({
+    multiFactorConfig: {
+      providerConfigs: [
+        {
+          state: "ENABLED",
+          totpProviderConfig: {
+            adjacentIntervals: 5,
+          },
+        },
+      ],
+    },
+  });
+  return { status: "enabled", adjacentIntervals: 5 };
+});
 
 //dotenv.config();
 
@@ -73,6 +119,80 @@ export const PIN_PEPPER_SECRETS = {
 };
 export const PIN_PEPPER_SECRET = PIN_PEPPER_SECRETS[1];
 const ALL_PIN_SECRETS = Object.values(PIN_PEPPER_SECRETS);
+const REFERRAL_REWARD_POINTS = 20;
+const REFERRAL_MIN_BILL_AMOUNT_NAIRA = 1000;
+const DAILY_CHECKIN_POINTS = 3;
+const STREAK_20_MILESTONE_POINTS = 200;
+
+/**
+ * Computes authoritative Nigeria (Africa/Lagos, UTC+1) calendar date parts
+ * so client device clock / timezone changes can never affect check-ins or settlements.
+ */
+export function getLagosDateParts(baseDate = new Date()) {
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Lagos",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const dateKey = formatter.format(baseDate); // YYYY-MM-DD
+  const [yStr, mStr, dStr] = dateKey.split("-");
+  const noonUtc = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr), 12, 0, 0));
+  const yesterdayKey = formatter.format(new Date(noonUtc.getTime() - 86400000));
+  return {
+    dateKey,
+    yesterdayKey,
+    year: Number(yStr),
+    month: Number(mStr),
+    day: Number(dStr),
+  };
+}
+
+async function syncPsaAccountIndex(accountNumber, accountReference, uid) {
+  const cleanNum = String(accountNumber || "").trim();
+  const cleanRef = String(accountReference || "").trim();
+  if (!cleanNum || !uid) return;
+  await db
+    .collection("psa_accounts")
+    .doc(cleanNum)
+    .set(
+      {
+        uid,
+        accountNumber: cleanNum,
+        accountReference: cleanRef,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    )
+    .catch((err) => logger.warn(`PSA account index sync warning for ${uid}:`, err?.message));
+}
+
+function getTotpEncryptionKey() {
+  return (
+    process.env.TOTP_ENCRYPTION_KEY ||
+    getPinPepper(1) ||
+    "paywaka-emulator-totp-dev-key"
+  );
+}
+
+async function notifyUserSafe(payload) {
+  return await dispatchUserNotification({
+    db,
+    admin,
+    getMessaging,
+    logger,
+    ...payload,
+  });
+}
+
+export function assertAccountNotFrozen(userData = {}) {
+  if (userData?.withdrawalsLocked === true) {
+    throw new HttpsError(
+      "permission-denied",
+      "Outgoing transactions are temporarily locked for your account's security. Please contact PayWaka Support.",
+    );
+  }
+}
 
 export function getFlutterwaveMerchantId() {
   return FLW_MERCHANT_ID.value();
@@ -212,20 +332,43 @@ export const flutterwaveWebhook = onRequest(async (req, res) => {
   let transferRefMeta = null;
 
   if (isInboundTransfer || payload.event === "charge.completed") {
-    // 1. Inbound Deposit / Charge: Identify receiving user by their dedicated Virtual Account Number
+    // 1. Inbound Deposit / Charge: Resolve receiving user by server-managed accountReference or psa_accounts index first
+    const acctRef = String(
+      transactionData.account_reference ||
+      transactionData.meta?.account_reference ||
+      transactionData.account?.account_reference ||
+      "",
+    ).trim();
+    if (acctRef) {
+      const refUserQuery = await db
+        .collection("users")
+        .where("accountReference", "==", acctRef)
+        .limit(1)
+        .get();
+      if (!refUserQuery.empty) {
+        userID = refUserQuery.docs[0].id;
+      }
+    }
+
     const acctNum =
       transactionData.account_number ||
       transactionData.account?.account_number ||
       transactionData.accountNumber ||
       transactionData.virtual_account_number;
-    if (acctNum) {
-      const acctQuery = await db
-        .collection("users")
-        .where("accountNumber", "==", String(acctNum).trim())
-        .limit(1)
-        .get();
-      if (!acctQuery.empty) {
-        userID = acctQuery.docs[0].id;
+    if (!userID && acctNum) {
+      const cleanAcctNum = String(acctNum).trim();
+      const psaSnap = await db.collection("psa_accounts").doc(cleanAcctNum).get();
+      if (psaSnap.exists && psaSnap.data()?.uid) {
+        userID = psaSnap.data().uid;
+      } else {
+        const acctQuery = await db
+          .collection("users")
+          .where("accountNumber", "==", cleanAcctNum)
+          .limit(1)
+          .get();
+        if (!acctQuery.empty) {
+          userID = acctQuery.docs[0].id;
+        }
       }
     }
   }
@@ -330,6 +473,48 @@ export const flutterwaveWebhook = onRequest(async (req, res) => {
         transactionData.settlement_amount ||
         0,
       );
+
+      if (
+        isSuccessful &&
+        creditAmount > 0 &&
+        transactionData.id &&
+        process.env.FUNCTIONS_EMULATOR !== "true"
+      ) {
+        try {
+          const verifyRes = await fetch(
+            `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(transactionData.id)}/verify`,
+            {
+              method: "GET",
+              headers: {
+                Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
+                Accept: "application/json",
+              },
+            },
+          );
+          const verifyJson = await verifyRes.json().catch(() => null);
+          const verifiedStatus = String(verifyJson?.data?.status || "").toUpperCase();
+          const verifiedCurrency = String(verifyJson?.data?.currency || "").toUpperCase();
+          const verifiedAmount = Number(verifyJson?.data?.amount || 0);
+          if (
+            !verifyRes.ok ||
+            verifyJson?.status !== "success" ||
+            verifiedStatus !== "SUCCESSFUL" ||
+            verifiedCurrency !== "NGN" ||
+            verifiedAmount < creditAmount
+          ) {
+            logger.error(
+              `❌ [Webhook Verify Rejected]: flwId=${transactionData.id}, verifiedStatus=${verifiedStatus}, verifiedCurrency=${verifiedCurrency}, verifiedAmount=${verifiedAmount}, expected=${creditAmount}`,
+            );
+            return res.status(200).send("Transaction verification failed");
+          }
+        } catch (verifyErr) {
+          logger.error(
+            `❌ [Webhook Verify Error]: Could not verify flwId=${transactionData.id}:`,
+            verifyErr?.message || verifyErr,
+          );
+          return res.status(500).send("Temporary verification failure");
+        }
+      }
 
       const senderName =
         String(
@@ -483,6 +668,17 @@ export const flutterwaveWebhook = onRequest(async (req, res) => {
         logger.info(
           `✅ [charge.completed processed]: sessionId=${sessionId} for user ${userID}`,
         );
+        if (isSuccessful && creditAmount > 0) {
+          await notifyUserSafe({
+            uid: userID,
+            title: "Wallet Credited",
+            message: `₦${creditAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} from ${senderName} has been added to your wallet.`,
+            type: "success",
+            category: "wallet",
+            details: `Ref: ${paywakaRef}`,
+            link: "/wallet",
+          });
+        }
         return res.status(200).send("success");
       } catch (err) {
         logger.error("❌ [charge.completed failed to process]:", err);
@@ -717,6 +913,17 @@ export const flutterwaveWebhook = onRequest(async (req, res) => {
           logger.info(
             `✅ PSA deposit sessionId=${sessionId} processed cleanly for user ${userID}`,
           );
+          if (isTerminalSuccess && numAmount > 0) {
+            await notifyUserSafe({
+              uid: userID,
+              title: "Wallet Credited",
+              message: `₦${numAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} from ${senderName} was deposited into your wallet.`,
+              type: "success",
+              category: "wallet",
+              details: `Ref: ${paywakaRef}`,
+              link: "/wallet",
+            });
+          }
           return res.status(200).send("success");
         } catch (err) {
           logger.error("Failed to process inbound deposit transfer.completed:", err);
@@ -907,6 +1114,27 @@ export const flutterwaveWebhook = onRequest(async (req, res) => {
           logger.info(
             `✅ Withdrawal ${resolvedTxRef} updated to status ${incomingStatus} for user ${userID}`,
           );
+          if (isTerminalSuccess) {
+            await notifyUserSafe({
+              uid: userID,
+              title: "Transfer Successful",
+              message: `Your ₦${numAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} bank transfer is complete.`,
+              type: "success",
+              category: "transfer",
+              details: `Ref: ${resolvedTxRef}`,
+              link: `/Receipts/${resolvedTxRef}/${userID}`,
+            });
+          } else if (isTerminalFailure) {
+            await notifyUserSafe({
+              uid: userID,
+              title: "Transfer Failed & Refunded",
+              message: `Your ₦${numAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} transfer could not be completed and has been refunded to your wallet.`,
+              type: "alert",
+              category: "transfer",
+              details: `Ref: ${resolvedTxRef}`,
+              link: "/wallet",
+            });
+          }
           return res.status(200).send("success");
         } catch (err) {
           logger.error("Failed to process outbound withdrawal transfer.completed:", err);
@@ -1130,6 +1358,11 @@ export const createWallet = async (
               barter_id: fetchWallets?.barter_id,
               accountNumber: fetchWallets?.accountNumber,
             });
+            await syncPsaAccountIndex(
+              fetchWallets?.accountNumber,
+              fetchWallets?.accountReference,
+              uid,
+            );
             return {
               status: "success",
               message: "Wallet created successfull",
@@ -1209,6 +1442,11 @@ export const createWallet = async (
             barter_id: fetchWallets?.barter_id,
             accountNumber: fetchWallets?.nuban,
           });
+          await syncPsaAccountIndex(
+            fetchWallets?.nuban,
+            fetchWallets?.accountReference,
+            uid,
+          );
           return {
             status: "success",
             message: "Wallet created successfully",
@@ -1237,6 +1475,11 @@ export const createWallet = async (
               barter_id: fetchWallets?.barter_id,
               accountNumber: fetchWallets?.accountNumber,
             });
+            await syncPsaAccountIndex(
+              fetchWallets?.accountNumber,
+              fetchWallets?.accountReference,
+              uid,
+            );
             return {
               status: "success",
               message: "Wallet created successfull",
@@ -1429,6 +1672,7 @@ const createVirtualAccount = async (accountReference, uid) => {
                 psaStatus: psaData.status || "ACTIVE",
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
               });
+              await syncPsaAccountIndex(psaData.nuban, psaData.account_reference, uid);
               await db.collection("failedWallets").doc(uid).delete().catch(() => { });
               return {
                 status: "success",
@@ -1466,13 +1710,16 @@ const createVirtualAccount = async (accountReference, uid) => {
         );
 
         // Update database
+        const resolvedAccountNumber = wallet?.data?.static_account || wallet?.data?.nuban;
+        const resolvedAccountRef = wallet?.data?.account_reference || accountReference;
         await db.collection("users").doc(uid).update({
-          accountNumber: wallet?.data?.static_account || wallet?.data?.nuban,
+          accountNumber: resolvedAccountNumber,
           bankName: wallet?.data?.bank_name || "Wema Bank PLC",
           bankCode: wallet?.data?.bank_code || "035",
-          accountReference: wallet?.data?.account_reference || accountReference,
+          accountReference: resolvedAccountRef,
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         });
+        await syncPsaAccountIndex(resolvedAccountNumber, resolvedAccountRef, uid);
         await db.collection("failedWallets").doc(uid).delete().catch(() => { });
 
         return {
@@ -1515,6 +1762,7 @@ const createVirtualAccount = async (accountReference, uid) => {
                 psaStatus: psaData.status || "ACTIVE",
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
               });
+              await syncPsaAccountIndex(psaData.nuban, psaData.account_reference, uid);
               await db.collection("failedWallets").doc(uid).delete().catch(() => { });
               return {
                 status: "success",
@@ -1788,14 +2036,18 @@ export const getWallets = async (email) => {
 //Wallet Balances
 
 export const fetchBalance = onCall(async (req, context) => {
-  const uid = req.auth?.uid;
-  const payload = req.data;
-  if (!uid || !payload)
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+  const uid = req.auth?.uid || (isEmulator ? "dev_user_123" : null);
+  if (!uid)
     return { status: "error", message: "Unauthorized request" };
-  const { accountReference } = payload;
+  const userSnap = await db.collection("users").doc(uid).get();
+  const userData = userSnap.exists ? userSnap.data() || {} : {};
+  const accountReference = String(
+    userData.accountReference || userData.account_reference || "",
+  ).trim();
   if (!accountReference)
     return { status: "error", message: "Missing account reference" };
-  logger.info(`fetching wallet balance for user ${accountReference}`);
+  logger.info(`fetching wallet balance for user ${uid} (${accountReference})`);
   const url = `https://api.flutterwave.com/v3/payout-subaccounts/${accountReference}/balances`;
   //API timeout Controller
   const controller = new AbortController();
@@ -1972,13 +2224,13 @@ export const withdraw = onCall(
       account_bank,
       account_number,
       amount,
-      debit_subaccount,
       pin,
       narration,
       bankName,
       accountHolder,
+      idempotencyKey,
     } = payload;
-    if (!account_bank || !account_number || !amount || !debit_subaccount) {
+    if (!account_bank || !account_number || !amount) {
       throw new HttpsError("invalid-argument", "Missing required transfer parameters.");
     }
 
@@ -1996,11 +2248,41 @@ export const withdraw = onCall(
     const totalDebitKobo = amountKobo + feeKobo;
     const totalDebitNaira = toNairaNumber(totalDebitKobo);
 
-    // 3. Uniform PayWaka References (no dashes/underscores)
-    const reference = generatePaywakaRef("default");
-    const feeRef = generatePaywakaRef("fee");
-
     const userRef = db.collection("users").doc(uid);
+
+    // 2b. Authoritative Server-Side PSA Ownership Resolution (NEVER trust client debit_subaccount)
+    const preUserSnap = await userRef.get();
+    if (!preUserSnap.exists) {
+      throw new HttpsError("not-found", "User account not found.");
+    }
+    const preUserData = preUserSnap.data() || {};
+    assertAccountNotFrozen(preUserData);
+    const serverDebitSubaccount = String(
+      preUserData.accountReference || preUserData.account_reference || "",
+    ).trim();
+    if (!serverDebitSubaccount) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Your PayWaka wallet is not provisioned for bank withdrawals.",
+      );
+    }
+
+    // 3. Uniform PayWaka References (deterministic when client supplies idempotencyKey)
+    const cleanIdempKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
+    let reference;
+    let feeRef;
+    if (cleanIdempKey) {
+      const idempHash = crypto
+        .createHash("sha256")
+        .update(`${uid}:WITHDRAWAL:${cleanIdempKey}`)
+        .digest("hex");
+      reference = `pwkwd${idempHash.slice(0, 18)}`;
+      feeRef = `pwkfe${idempHash.slice(18, 36)}`;
+    } else {
+      reference = generatePaywakaRef("default");
+      feeRef = generatePaywakaRef("fee");
+    }
+
     const refLockDoc = db.collection("transfer_references").doc(reference);
 
     // 4. Reserve Reference in transfer_references collection for idempotency & O(1) webhook lookup
@@ -2011,6 +2293,7 @@ export const withdraw = onCall(
         uid,
         senderUid: uid,
         feeRef,
+        debit_subaccount: serverDebitSubaccount,
         amountKobo,
         feeKobo,
         totalDebitKobo,
@@ -2019,6 +2302,33 @@ export const withdraw = onCall(
       });
     } catch (e) {
       if (e.code === 6 || e.message?.includes("already exists")) {
+        const [existingRefSnap, existingTxSnap] = await Promise.all([
+          refLockDoc.get(),
+          userRef.collection("Transactions").doc(reference).get(),
+        ]);
+        const existingRefData = existingRefSnap.exists ? existingRefSnap.data() || {} : {};
+        const existingTxData = existingTxSnap.exists ? existingTxSnap.data() || {} : {};
+        const existingStatus = String(
+          existingTxData.status || existingRefData.status || "PENDING",
+        ).toUpperCase();
+        if (cleanIdempKey && (!existingRefData.uid || existingRefData.uid === uid)) {
+          return {
+            status: existingStatus === "FAILED" ? "error" : "success",
+            duplicate: true,
+            gatewayStatus: existingStatus,
+            message:
+              existingStatus === "FAILED"
+                ? existingTxData.failureReason || "Transfer was declined by payment processor"
+                : "Transfer request already processed.",
+            reference,
+            feeRef: existingRefData.feeRef || feeRef,
+            narration: existingTxData.narration || reference,
+            title: existingTxData.title || "Bank Transfer",
+            amount: existingTxData.amount || amountNaira,
+            fee: existingTxData.fee || feeNaira,
+            totalDebit: existingTxData.totalDebit || totalDebitNaira,
+          };
+        }
         throw new HttpsError("already-exists", "This transfer reference is already being processed.");
       }
       throw e;
@@ -2028,7 +2338,7 @@ export const withdraw = onCall(
     try {
       const flwSec = FLW_SECRET_KEY.value();
       const psaBalRes = await fetch(
-        `https://api.flutterwave.com/v3/payout-subaccounts/${debit_subaccount}/balances?currency=NGN`,
+        `https://api.flutterwave.com/v3/payout-subaccounts/${encodeURIComponent(serverDebitSubaccount)}/balances?currency=NGN`,
         {
           headers: {
             Authorization: `Bearer ${flwSec}`,
@@ -2059,6 +2369,15 @@ export const withdraw = onCall(
         const userDoc = await t.get(userRef);
         if (!userDoc.exists) throw new HttpsError("not-found", "User account not found.");
         const uData = userDoc.data() || {};
+        const txAccountRef = String(
+          uData.accountReference || uData.account_reference || "",
+        ).trim();
+        if (!txAccountRef || txAccountRef !== serverDebitSubaccount) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Wallet subaccount ownership verification failed.",
+          );
+        }
         senderName =
           `${uData.firstName || ""} ${uData.lastName || ""}`.trim() ||
           uData.displayName ||
@@ -2121,7 +2440,7 @@ export const withdraw = onCall(
       totalDebitKobo,
       account_bank,
       account_number: String(account_number),
-      debit_subaccount,
+      debit_subaccount: serverDebitSubaccount,
       title: txTitle,
       narration: finalNarration,
       type: "outflow",
@@ -2181,7 +2500,7 @@ export const withdraw = onCall(
           account_bank,
           account_number,
           amount: amountNaira,
-          debit_subaccount,
+          debit_subaccount: serverDebitSubaccount,
           narration: finalNarration,
           currency: "NGN",
           debit_currency: "NGN",
@@ -2258,6 +2577,16 @@ export const withdraw = onCall(
         writeUpperLevelTransaction(reference, { ...initialTxData, status: "FAILED", failureReason, refunded: true }),
         writeUpperLevelTransaction(feeRef, { ...feeTxData, status: "FAILED", failureReason, refunded: true }),
       ]);
+
+      await notifyUserSafe({
+        uid,
+        title: "Transfer Failed & Refunded",
+        message: `Your ₦${amountNaira.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} bank transfer was declined and refunded to your wallet.`,
+        type: "alert",
+        category: "transfer",
+        details: `Ref: ${reference}`,
+        link: "/wallet",
+      });
 
       return {
         status: "error",
@@ -2455,6 +2784,7 @@ export const transferPaywakaP2P = onCall(
     const senderDoc = await senderRef.get();
     if (!senderDoc.exists) throw new HttpsError("not-found", "Sender profile not found.");
     const senderData = senderDoc.data();
+    assertAccountNotFrozen(senderData);
 
     if (!senderData.accountReference) {
       throw new HttpsError("failed-precondition", "Your PayWaka wallet is not active for transfers.");
@@ -2718,6 +3048,27 @@ export const transferPaywakaP2P = onCall(
           }),
         ]);
 
+        await Promise.allSettled([
+          notifyUserSafe({
+            uid: senderUid,
+            title: "Transfer Sent",
+            message: `You sent ₦${amountNaira.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to ${recipientName}.`,
+            type: "success",
+            category: "transfer",
+            details: `Ref: ${reference}`,
+            link: `/Receipts/${reference}/${senderUid}`,
+          }),
+          notifyUserSafe({
+            uid: recipientRef.id,
+            title: "Money Received",
+            message: `${senderName} sent you ₦${amountNaira.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} via PayWaka P2P.`,
+            type: "success",
+            category: "wallet",
+            details: `Ref: ${reference}`,
+            link: `/Receipts/${reference}/${recipientRef.id}`,
+          }),
+        ]);
+
         return {
           status: "success",
           message: `₦${amountNaira.toLocaleString()} transferred successfully to ${recipientName}!`,
@@ -2870,6 +3221,7 @@ export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
     const isSuccess = flwStatus === "SUCCESSFUL";
     const isFailed = flwStatus === "FAILED" || flwStatus === "CANCELLED";
 
+    let transitionOutcome = null;
     if (isSuccess || isFailed) {
       await db.runTransaction(async (t) => {
         const userRef = db.collection("users").doc(uid);
@@ -2883,6 +3235,7 @@ export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
         }
 
         if (isSuccess) {
+          transitionOutcome = { type: "success", amount: Number(latest.amount || 0) };
           const patch = {
             status: "SUCCESSFUL",
             flwData: flwTransfer,
@@ -2903,6 +3256,7 @@ export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
           }
         } else if (isFailed) {
           const refundNaira = Number(latest.totalDebit || (Number(latest.amount || 0) + Number(latest.fee || 0)));
+          transitionOutcome = { type: "failed", amount: refundNaira };
           const refundKobo = toKobo(refundNaira);
           t.update(userRef, {
             walletBalance: admin.firestore.FieldValue.increment(refundNaira),
@@ -2938,6 +3292,28 @@ export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
             }, t);
           }
         }
+      });
+    }
+
+    if (transitionOutcome?.type === "success") {
+      await notifyUserSafe({
+        uid,
+        title: "Transfer Successful",
+        message: `Your bank transfer of ₦${Number(transitionOutcome.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} is complete.`,
+        type: "success",
+        category: "transfer",
+        details: `Ref: ${reference}`,
+        link: `/Receipts/${reference}/${uid}`,
+      });
+    } else if (transitionOutcome?.type === "failed") {
+      await notifyUserSafe({
+        uid,
+        title: "Transfer Failed & Refunded",
+        message: `Your transfer could not be completed and ₦${Number(transitionOutcome.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} has been refunded to your wallet.`,
+        type: "alert",
+        category: "transfer",
+        details: `Ref: ${reference}`,
+        link: "/wallet",
       });
     }
 
@@ -3549,6 +3925,14 @@ const validateCustomerCore = async (itemCode, customerID) => {
 
 // Validate Meter Number / Smartcard IUC (ClubKonnect Legacy V1 + legacy Flutterwave fallback)
 export const validateCustomer = onCall({ cors: true }, async (req) => {
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+  const uid = req.auth?.uid || (isEmulator ? "dev_user_123" : null);
+  if (!uid) {
+    throw new HttpsError(
+      "unauthenticated",
+      "Authentication required to validate customer details.",
+    );
+  }
   const payload = req.data || {};
   const billType = String(payload.billType || "").toLowerCase().trim();
   const provider = String(payload.provider || payload.company || payload.cableTV || "").trim();
@@ -3923,6 +4307,107 @@ export const handleNewRefferal = onDocumentCreated(
 
     const uid = event.params.userId;
 
+    // Enforce anti-duplicate canonical email & alias lock before provisioning wallet or referrals
+    let authUserRecord = null;
+    try {
+      authUserRecord = await admin.auth().getUser(uid);
+    } catch (authLookupErr) {
+      logger.warn(`[SignupGuard] Could not fetch Auth user ${uid}:`, authLookupErr?.message || authLookupErr);
+    }
+
+    const rawSignupEmail = String(
+      userData.userEmail || userData.email || authUserRecord?.email || "",
+    ).trim();
+
+    if (!rawSignupEmail) {
+      logger.warn(`[SignupGuard] Blocking profile creation without email for UID ${uid}`);
+      await db.collection("users").doc(uid).delete().catch(() => { });
+      return null;
+    }
+
+    const emailCheck = validateAndCanonicalizeEmail(rawSignupEmail);
+    if (!emailCheck.valid) {
+      logger.warn(`[SignupGuard] Rejected disallowed email (${emailCheck.code}) for UID ${uid}`);
+      await Promise.allSettled([
+        db.collection("admin_audit_logs").add({
+          action: "SIGNUP_EMAIL_POLICY_BLOCKED",
+          uid,
+          code: emailCheck.code,
+          reason: emailCheck.message,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        }),
+        db.collection("users").doc(uid).collection("preferences").doc(uid).delete(),
+        db.collection("users").doc(uid).collection("achievements").doc("stats").delete(),
+        db.collection("users").doc(uid).delete(),
+        admin.auth().deleteUser(uid),
+      ]);
+      return null;
+    }
+
+    const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
+    try {
+      // Check legacy users documents for existing canonical or exact match first
+      const [legacyCanonSnap, legacyEmailSnap, legacyUserEmailSnap] = await Promise.all([
+        db.collection("users").where("canonicalEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
+        db.collection("users").where("email", "==", emailCheck.canonicalEmail).limit(2).get(),
+        db.collection("users").where("userEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
+      ]);
+
+      const conflictingDoc = [
+        ...legacyCanonSnap.docs,
+        ...legacyEmailSnap.docs,
+        ...legacyUserEmailSnap.docs,
+      ].find((d) => d.id !== uid);
+
+      if (conflictingDoc) {
+        throw new Error(`DUPLICATE_LEGACY_USER:${conflictingDoc.id}`);
+      }
+
+      const uniqueEmailRef = db.collection("unique_emails").doc(canonicalHash);
+      await db.runTransaction(async (tx) => {
+        const lockSnap = await tx.get(uniqueEmailRef);
+        if (lockSnap.exists && lockSnap.data()?.uid && lockSnap.data().uid !== uid) {
+          throw new Error(`DUPLICATE_CANONICAL_LOCK:${lockSnap.data().uid}`);
+        }
+        tx.set(
+          uniqueEmailRef,
+          {
+            uid,
+            canonicalEmail: emailCheck.canonicalEmail,
+            rawEmail: emailCheck.normalizedEmail,
+            domain: emailCheck.canonicalDomain,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+        tx.set(
+          db.collection("users").doc(uid),
+          {
+            userEmail: emailCheck.normalizedEmail,
+            canonicalEmail: emailCheck.canonicalEmail,
+            canonicalEmailHash: canonicalHash,
+          },
+          { merge: true },
+        );
+      });
+    } catch (dupErr) {
+      logger.warn(`[SignupGuard] Duplicate account blocked for UID ${uid}:`, dupErr?.message || dupErr);
+      await Promise.allSettled([
+        db.collection("admin_audit_logs").add({
+          action: "DUPLICATE_CANONICAL_SIGNUP_BLOCKED",
+          uid,
+          canonicalEmailHash: canonicalHash,
+          reason: dupErr?.message || String(dupErr),
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        }),
+        db.collection("users").doc(uid).collection("preferences").doc(uid).delete(),
+        db.collection("users").doc(uid).collection("achievements").doc("stats").delete(),
+        db.collection("users").doc(uid).delete(),
+        admin.auth().deleteUser(uid),
+      ]);
+      return null;
+    }
+
     //Create User Preferences
     const userPreferences = await db
       .collection("users")
@@ -3946,14 +4431,53 @@ export const handleNewRefferal = onDocumentCreated(
       .collection("users")
       .doc(uid)
       .set({ twoFactor: false }, { merge: true });
-    const walletCreate = await createWallet(
-      userData.userEmail,
-      userData.userPhone,
-      userData.firstName,
-      userData.lastName,
-      "NG",
-      uid,
-    );
+    const shouldSkipWalletProvision =
+      userData.skipTriggerWalletProvision === true ||
+      Boolean(userData.accountReference) ||
+      Boolean(userData.accountNumber);
+
+    const rawFallbackName = String(
+      userData.userName || authUserRecord?.displayName || emailCheck.normalizedEmail.split("@")[0] || "PayWaka User",
+    ).trim();
+    const fallbackNameParts = rawFallbackName.split(/\s+/).filter(Boolean);
+    const resolvedFirstName = String(userData.firstName || fallbackNameParts[0] || "PayWaka").trim();
+    const resolvedLastName = String(
+      userData.lastName || fallbackNameParts.slice(1).join(" ") || "Member",
+    ).trim();
+    const resolvedPhone = String(
+      userData.userPhone || userData.phonenumber || userData.phoneNumber || authUserRecord?.phoneNumber || "08000000000",
+    ).trim();
+
+    if (!userData.firstName || !userData.lastName) {
+      await db
+        .collection("users")
+        .doc(uid)
+        .set(
+          {
+            firstName: resolvedFirstName,
+            lastName: resolvedLastName,
+            userName: userData.userName || rawFallbackName,
+            ...(userData.userPhone ? {} : { userPhone: authUserRecord?.phoneNumber || "" }),
+          },
+          { merge: true },
+        )
+        .catch(() => { });
+    }
+
+    const walletCreate = shouldSkipWalletProvision
+      ? {
+        status: "skipped",
+        accountReference: userData.accountReference || null,
+        accountNumber: userData.accountNumber || null,
+      }
+      : await createWallet(
+        userData.userEmail || emailCheck.normalizedEmail,
+        resolvedPhone,
+        resolvedFirstName,
+        resolvedLastName,
+        "NG",
+        uid,
+      );
     if (walletCreate && walletCreate.status === "success") {
       logger.info("virtual Wallet args:", walletCreate);
       if (walletCreate.accountNumber) {
@@ -3985,10 +4509,18 @@ export const handleNewRefferal = onDocumentCreated(
       await db.collection("users").doc(uid).update({ referralCode: newCode });
     }
 
-    //If the new user signed up with a referral code get the snapshot of the user that referred
+    //if the new user signed up with a referral code get the snapshot of the user that referred
     const referredByCode = userData.referredBy || null;
     if (!referredByCode) {
       await db.collection("users").doc(uid).update({ referralHandled: true });
+      await notifyUserSafe({
+        uid,
+        title: "Welcome to PayWaka!",
+        message: "Your PayWaka account is ready. Fund your wallet to pay bills and earn rewards.",
+        type: "info",
+        category: "system",
+        link: "/dashboard",
+      });
       return null;
     }
 
@@ -4004,14 +4536,20 @@ export const handleNewRefferal = onDocumentCreated(
         referredByInvalid: true,
         referredBy: referredByCode, // keep original used code for auditing
       });
+      await notifyUserSafe({
+        uid,
+        title: "Welcome to PayWaka!",
+        message: "Your PayWaka account is ready. Fund your wallet to pay bills and earn rewards.",
+        type: "info",
+        category: "system",
+        link: "/dashboard",
+      });
       return null;
     }
 
     //if the referrerSnapShot is not empty extract the uid of the referrer from the snapshot
     const referrerDoc = referrerSnapShot.docs[0];
     const referrerId = referrerDoc.id;
-    //firstLink Uid  refers to the person that referred the referrer(i.e the referrer is the person that just recently referred)
-    const firstLinkUid = referrerDoc.data()?.referredByUid;
 
     //avoid users referring themselves
     if (referrerId === uid) {
@@ -4022,9 +4560,9 @@ export const handleNewRefferal = onDocumentCreated(
       return null;
     }
 
-    //check  if the new user has been referred in the past.
+    //check if the new user has been referred in the past (standardized lowercase collection).
     const existingReferral = await db
-      .collection("Referrals")
+      .collection("referrals")
       .where("referredId", "==", uid)
       .limit(1)
       .get();
@@ -4036,77 +4574,45 @@ export const handleNewRefferal = onDocumentCreated(
       return null;
     }
 
-    // 4) Create referral record, increment counters, enqueue data top-up request
-    // We do this inside a transaction so the operations are atomic(To keep data consistent throughout)
+    // 4) Record pending referral atomically with deterministic doc IDs (20 pts awarded on first ₦1,000+ funded bill)
     try {
+      let alreadyRecorded = false;
       await db.runTransaction(async (tx) => {
-        //new user doc ref
         const newUserLastLogRef = db
           .collection("users")
           .doc(uid)
           .collection("lastLogin")
           .doc("details01");
-        //get the referrer's user data from the DB
-        const referrerDoc = db.collection("users").doc(referrerId);
-        //referrer's Referral Records
+        const referrerDocRef = db.collection("users").doc(referrerId);
         const referrerRefDocs = db
           .collection("users")
           .doc(referrerId)
           .collection("referrals")
           .doc(uid);
-        const referrerPstDoc = db
-          .collection("users")
-          .doc(referrerId)
-          .collection("points")
-          .doc();
+        const referralRef = db.collection("referrals").doc(uid);
 
-        // prepare a referral document if the user exists (stores the relation + status)
-        const referralRef = db.collection("referrals").doc(); // auto-id
-
-        const referrerSnap = await tx.get(referrerDoc);
-
-        if (!referrerSnap.exists)
+        const [referrerSnap, existingRefSnap] = await Promise.all([
+          tx.get(referrerDocRef),
+          tx.get(referralRef),
+        ]);
+        if (!referrerSnap.exists) {
           throw new Error("The referrer does not exists");
-
-        if (firstLinkUid) {
-          const firstLinkRef = db
-            .collection("users")
-            .doc(firstLinkUid)
-            .collection("referrals")
-            .doc(referrerId);
-          tx.set(
-            firstLinkRef,
-            { points: admin.firestore.FieldValue.increment(20) },
-            { merge: true },
-          );
+        }
+        if (existingRefSnap.exists) {
+          alreadyRecorded = true;
+          return;
         }
 
         tx.set(referralRef, {
-          referrerId: referrerId, // uid of who referred
-          referredId: uid, // new user's uid
-          status: "pending", // pending until we successfully deliver the 1GB
-          package: "₦100", // reward package
-          rewardType: "airtime",
+          referrerId,
+          referredId: uid,
+          status: "pending_first_bill",
+          points: 0,
+          targetPoints: REFERRAL_REWARD_POINTS,
+          minBillAmountNaira: REFERRAL_MIN_BILL_AMOUNT_NAIRA,
+          rewardType: "points",
           createdAt: admin.firestore.FieldValue.serverTimestamp(),
         });
-
-        // increment referrer's referralsCount
-        tx.update(referrerDoc, {
-          refferalsCount: admin.firestore.FieldValue.increment(1),
-          points: admin.firestore.FieldValue.increment(20),
-          lastReferralAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
-        //document users past referrals to display the user's referrals stats and assign 20points each time a user successfully referes
-        tx.set(
-          referrerPstDoc,
-          {
-            type: "referrals",
-            points: 20,
-            referredId: uid,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true },
-        );
 
         tx.set(
           newUserLastLogRef,
@@ -4116,40 +4622,47 @@ export const handleNewRefferal = onDocumentCreated(
           { merge: true },
         );
 
-        //this document shows some important details of a referred person in the db of the person who referred
         tx.set(
           referrerRefDocs,
           {
-            name: data.userName,
+            name: userData.userName || userData.firstName || "PayWaka Member",
+            status: "pending_first_bill",
             points: 0,
-            email: data.userEmail,
+            targetPoints: REFERRAL_REWARD_POINTS,
+            email: userData.userEmail || userData.email || "",
             referredOn: admin.firestore.FieldValue.serverTimestamp(),
           },
           { merge: true },
         );
 
-        // enqueue data top-up request — this will be processed by a separate function
-        const topupRef = db.collection("airtimeTopupRequests").doc(); // auto-id
-        // create a simple idempotency key to avoid double top-ups (referrerId + referredId + timestamp)
-        const idempotencyKey = `${referrerId}_${uid}_${Date.now()}`;
-
-        tx.set(topupRef, {
-          referrerId: referrerId, // who will receive the data
-          userPhone: referrerSnap.data().userPhone || null, // phone to top-up; must be set on referrer's profile
-          amount: "₦100", // requested package
-          status: "pending", // will transition to success/failed
-          referraldocId: referralRef.id, // Id of the particular referral doc
-          referrerId: referrerId, // uid of who referred
-          idempotencyKey: idempotencyKey,
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
-        // mark the new user's doc as handled and record the referrerUid for easy lookup later
         const newUserRef = db.collection("users").doc(uid);
         tx.update(newUserRef, {
           referredByUid: referrerId,
           referralHandled: true,
         });
-      }); //end of transaction
+      });
+
+      if (!alreadyRecorded) {
+        const invitedDisplay = userData.userName || userData.firstName || "A friend";
+        await Promise.allSettled([
+          notifyUserSafe({
+            uid: referrerId,
+            title: "Referral Joined!",
+            message: `${invitedDisplay} joined with your link. You'll earn +${REFERRAL_REWARD_POINTS} PayWaka points once they pay a bill of ₦${REFERRAL_MIN_BILL_AMOUNT_NAIRA.toLocaleString("en-NG")}+.`,
+            type: "info",
+            category: "referral",
+            link: "/referrals",
+          }),
+          notifyUserSafe({
+            uid,
+            title: "Welcome to PayWaka!",
+            message: "Your account is ready. Fund your wallet to pay bills and earn rewards.",
+            type: "info",
+            category: "system",
+            link: "/dashboard",
+          }),
+        ]);
+      }
     } catch (err) {
       // transaction failed — log and mark the user doc so you can debug
       console.error("referral transaction failed:", err);
@@ -4178,6 +4691,16 @@ export const processAirtimeTopupRequest = onDocumentCreated(
       return null;
     }
     const reqRef = event.params.reqId;
+
+    // Retire legacy referral ₦100 airtime payouts: referrals earn strictly 20 PayWaka points.
+    if (req.referraldocId) {
+      await db.collection("airtimeTopupRequests").doc(reqRef).update({
+        status: "retired_points_only",
+        retiredAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      logger.info(`Retired referral airtime top-up request ${reqRef} (points-only policy).`);
+      return null;
+    }
 
     logger.info("Processing new data top-up request...", req);
 
@@ -4333,34 +4856,165 @@ export const processAirtimeTopupRequest = onDocumentCreated(
   },
 );
 
-const streak = async (dates) => {
-  console.log("Dates yoo", dates);
-  const sorted = dates
-    .map((d) => new Date(d).setHours(0, 0, 0, 0))
-    .sort((a, b) => b - a);
-
-  let streak = 1;
-
-  for (let i = 1; i < sorted.length; i++) {
-    const prev = sorted[i - 1];
-    const current = sorted[i];
-
-    const diff = Math.abs((current - prev) / (1000 * 60 * 60 * 24));
-
-    if (diff === 1) streak++;
-    else {
-      break;
-    }
+/**
+ * Pure deterministic streak & check-in reward calculator.
+ * - Daily check-in reward: 3 points
+ * - Streak persists across month boundaries (never resets on the 1st of the month)
+ * - 20-day streak milestone: 200 points awarded strictly ONCE EVER per user
+ */
+export function computeCheckinOutcome({
+  userData = {},
+  alreadyCheckedInToday = false,
+  hadLegacyYesterday = false,
+  milestoneDocExists = false,
+  dateKey,
+  yesterdayKey,
+}) {
+  if (alreadyCheckedInToday) {
+    return { alreadyCheckedIn: true };
   }
-  return streak;
-};
+  const prevStreak = Math.max(0, Number(userData.streak || 0));
+  const isConsecutive =
+    userData.lastCheckinDate === yesterdayKey ||
+    (!userData.lastCheckinDate && prevStreak > 0 && hadLegacyYesterday);
+  const nextStreak = isConsecutive ? prevStreak + 1 : 1;
 
-//checking
-export const checkin = onCall(async (req, context) => {
-  //block access if user is not logged in
-  //users ID
-  const { id } = req.data;
-  const uid = id;
+  const alreadyAwardedMilestone =
+    Boolean(userData.streak20MilestoneAwarded) || Boolean(milestoneDocExists);
+  const milestoneBonus =
+    nextStreak >= 20 && !alreadyAwardedMilestone ? STREAK_20_MILESTONE_POINTS : 0;
+  const dailyPoints = DAILY_CHECKIN_POINTS;
+  const totalPointsAwarded = dailyPoints + milestoneBonus;
+
+  return {
+    alreadyCheckedIn: false,
+    dateKey,
+    nextStreak,
+    longestStreak: Math.max(Number(userData.longestStreak || 0), nextStreak),
+    dailyPoints,
+    milestoneBonus,
+    totalPointsAwarded,
+    milestoneUnlockedNow: milestoneBonus > 0,
+  };
+}
+
+/**
+ * Awards strictly 20 PayWaka points to the referrer once the referred user
+ * completes their first wallet-funded bill of >= ₦1,000.
+ * Uses deterministic doc IDs (referrals/{referredUid} and points/referral_{referredUid})
+ * inside a Firestore transaction so concurrent callbacks/retries cannot double-credit.
+ */
+export async function awardQualifiedReferralBonusCore({
+  referredUid,
+  requestId,
+  faceAmountNaira,
+  walletContributionNaira,
+  dbOverride = db,
+  notifyFn = notifyUserSafe,
+}) {
+  const faceAmt = Number(faceAmountNaira || 0);
+  const walletAmt = Number(walletContributionNaira || 0);
+  if (
+    !referredUid ||
+    !requestId ||
+    faceAmt < REFERRAL_MIN_BILL_AMOUNT_NAIRA ||
+    walletAmt <= 0
+  ) {
+    return { rewarded: false, reason: "threshold_not_met" };
+  }
+
+  const referralRef = dbOverride.collection("referrals").doc(referredUid);
+  let awardedReferrerId = null;
+
+  const txResult = await dbOverride.runTransaction(async (tx) => {
+    const refSnap = await tx.get(referralRef);
+    if (!refSnap.exists) {
+      return { rewarded: false, reason: "no_referral_record" };
+    }
+    const refData = refSnap.data() || {};
+    if (refData.status === "rewarded") {
+      return { rewarded: false, reason: "already_rewarded" };
+    }
+    const referrerId = String(refData.referrerId || "").trim();
+    if (!referrerId || referrerId === referredUid) {
+      return { rewarded: false, reason: "invalid_referrer" };
+    }
+
+    const referrerRef = dbOverride.collection("users").doc(referrerId);
+    const referrerPtsRef = referrerRef.collection("points").doc(`referral_${referredUid}`);
+    const referrerSubRef = referrerRef.collection("referrals").doc(referredUid);
+
+    const [referrerSnap, referrerPtsSnap] = await Promise.all([
+      tx.get(referrerRef),
+      tx.get(referrerPtsRef),
+    ]);
+    if (!referrerSnap.exists || referrerPtsSnap.exists) {
+      return { rewarded: false, reason: "already_credited_or_missing_referrer" };
+    }
+
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    tx.set(
+      referralRef,
+      {
+        status: "rewarded",
+        points: REFERRAL_REWARD_POINTS,
+        qualifiedTxRef: requestId,
+        qualifiedAmountNaira: faceAmt,
+        rewardedAt: now,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+
+    tx.create(referrerPtsRef, {
+      type: "referrals",
+      points: REFERRAL_REWARD_POINTS,
+      direction: "credit",
+      referredId: referredUid,
+      qualifiedTxRef: requestId,
+      createdAt: now,
+    });
+
+    tx.update(referrerRef, {
+      refferalsCount: admin.firestore.FieldValue.increment(1),
+      points: admin.firestore.FieldValue.increment(REFERRAL_REWARD_POINTS),
+      lastReferralAt: now,
+      updatedAt: now,
+    });
+
+    tx.set(
+      referrerSubRef,
+      {
+        status: "rewarded",
+        points: REFERRAL_REWARD_POINTS,
+        qualifiedTxRef: requestId,
+        rewardedAt: now,
+      },
+      { merge: true },
+    );
+
+    awardedReferrerId = referrerId;
+    return { rewarded: true, referrerId, points: REFERRAL_REWARD_POINTS };
+  });
+
+  if (txResult.rewarded && awardedReferrerId && typeof notifyFn === "function") {
+    await notifyFn({
+      uid: awardedReferrerId,
+      title: "Referral Bonus Earned!",
+      message: `+${REFERRAL_REWARD_POINTS} PayWaka points credited! Your referred friend completed a ₦${faceAmt.toLocaleString("en-NG")} bill payment.`,
+      type: "success",
+      category: "referral",
+      link: "/referrals",
+    }).catch(() => { });
+  }
+
+  return txResult;
+}
+
+// Authoritative server-time daily check-in (immune to client clock tampering & race conditions)
+export const checkin = onCall({ cors: true }, async (req) => {
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+  const uid = req.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
     throw new HttpsError(
       "unauthenticated",
@@ -4368,164 +5022,126 @@ export const checkin = onCall(async (req, context) => {
     );
   }
 
-  //server Time
-  const now = admin.firestore.Timestamp.now().toDate();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
-  const day = now.getDate();
-  const startOfMonthDate = new Date(year, month - 1, 1);
-  startOfMonthDate.setHours(0, 0, 0, 0);
-  const startOfNextMonthDate = new Date(year, month, 1);
-  startOfNextMonthDate.setHours(0, 0, 0, 0);
-  const startOfMonth = admin.firestore.Timestamp.fromDate(startOfMonthDate);
-  const startOfNextMonth =
-    admin.firestore.Timestamp.fromDate(startOfNextMonthDate);
+  // Strictly use authoritative Africa/Lagos server time (never trust client date/id)
+  const { dateKey, yesterdayKey, year, month, day } = getLagosDateParts(new Date());
+  const userRef = db.collection("users").doc(uid);
+  const checkinRef = userRef.collection("points").doc(`checkin_${dateKey}`);
+  const legacyTodayRef = userRef.collection("points").doc(dateKey);
+  const legacyYesterdayRef = userRef.collection("points").doc(yesterdayKey);
+  const milestoneRef = userRef.collection("points").doc("milestone_streak_20");
 
-  const dateId = now.toISOString().split("T")[0];
-  logger.info("now " + now);
-  //checkin document ref
-  const checkinRef = db
-    .collection("users")
-    .doc(uid)
-    .collection("points")
-    .doc(dateId);
+  const outcome = await db.runTransaction(async (tx) => {
+    const [userSnap, checkinSnap, legacyTodaySnap, legacyYesterdaySnap, milestoneSnap] =
+      await Promise.all([
+        tx.get(userRef),
+        tx.get(checkinRef),
+        tx.get(legacyTodayRef),
+        tx.get(legacyYesterdayRef),
+        tx.get(milestoneRef),
+      ]);
 
-  const existing = await checkinRef.get();
-  //prevent a user from checking in twice a day
-  if (existing.exists) {
-    throw new HttpsError("already-exists", "Already checked in today");
-  }
+    const userData = userSnap.exists ? userSnap.data() || {} : {};
+    const calc = computeCheckinOutcome({
+      userData,
+      alreadyCheckedInToday: checkinSnap.exists || legacyTodaySnap.exists,
+      hadLegacyYesterday: legacyYesterdaySnap.exists,
+      milestoneDocExists: milestoneSnap.exists,
+      dateKey,
+      yesterdayKey,
+    });
 
-  await checkinRef.set({
-    type: "checkin",
-    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    if (calc.alreadyCheckedIn) {
+      throw new HttpsError("already-exists", "Already checked in today");
+    }
+
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    tx.create(checkinRef, {
+      type: "checkin",
+      dateKey,
+      year,
+      month,
+      day,
+      points: calc.dailyPoints,
+      direction: "credit",
+      streak: calc.nextStreak,
+      createdAt: now,
+    });
+
+    if (calc.milestoneUnlockedNow) {
+      tx.create(milestoneRef, {
+        type: "streak_milestone",
+        milestoneDays: 20,
+        points: calc.milestoneBonus,
+        direction: "credit",
+        dateKey,
+        createdAt: now,
+      });
+    }
+
+    const userUpdates = {
+      streak: calc.nextStreak,
+      lastCheckinDate: dateKey,
+      longestStreak: calc.longestStreak,
+      points: admin.firestore.FieldValue.increment(calc.totalPointsAwarded),
+      updatedAt: now,
+    };
+    if (calc.milestoneUnlockedNow) {
+      userUpdates.streak20MilestoneAwarded = true;
+      userUpdates.streak20MilestoneAwardedAt = now;
+    }
+    tx.set(userRef, userUpdates, { merge: true });
+
+    return calc;
+  });
+
+  logger.info(
+    `✅ Daily check-in completed for ${uid}: date=${dateKey}, streak=${outcome.nextStreak}, pointsAwarded=${outcome.totalPointsAwarded}`,
+  );
+  return {
+    status: "success",
+    date: dateKey,
     year,
     month,
     day,
-    // streak: CalcStreak,
-  });
-  logger.info("hey passed here");
-  const user = db.collection("users").doc(uid);
-  let points = 0;
-  const q = await db
-    .collection("users")
-    .doc(uid)
-    .collection("points")
-    .where("type", "==", "checkin")
-    .where("createdAt", ">=", startOfMonth)
-    .where("createdAt", "<", startOfNextMonth)
-    .orderBy("createdAt", "asc")
-    .get();
-  const dateArray = q.docs.map((d) => d.data().createdAt.toDate());
-  const days = q.docs.map((d) => d.data().day);
-  logger.info(`query details: ${dateArray} ${month}`);
-  const CalcStreak = await streak(dateArray);
-
-  switch (CalcStreak) {
-    case 20:
-      points = 2000;
-      await db
-        .collection("users")
-        .doc(uid)
-        .collection("points")
-        .doc(dateId)
-        .set(
-          {
-            points,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true },
-        );
-      await user.set(
-        {
-          streak: CalcStreak,
-          points: admin.firestore.FieldValue.increment(points),
-        },
-        { merge: true },
-      );
-      break;
-
-    default:
-      points = 1;
-      await db
-        .collection("users")
-        .doc(uid)
-        .collection("points")
-        .doc(dateId)
-        .set(
-          {
-            points,
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true },
-        );
-      await user.set(
-        {
-          streak: CalcStreak,
-          points: admin.firestore.FieldValue.increment(points),
-        },
-        { merge: true },
-      );
-      break;
-  }
-
-  //get the uid of the person that referred this user
-  const userSnapshot = await user.get();
-  if (userSnapshot.exists) {
-    const userData = userSnapshot.data();
-    //the referrerUid here is the same Uid as the firstLinkUid in the handleNewReferral Code block
-    const referrerUid = userData?.referredByUid;
-    referrerUid
-      ? db
-        .collection("users")
-        .doc(referrerUid)
-        .collection("referrals")
-        .doc(uid)
-        .set(
-          { points: admin.firestore.FieldValue.increment(points) },
-          { merge: true },
-        )
-      : null;
-  }
-
-  // if (CalcStreak === 20) {
-  //   points = 2000;
-  //   db.collection("users")
-  //     .doc(uid)
-  //     .collection("streakRewards")
-  //     .doc(dateId)
-  //     .set({
-  //       points: 2000,
-  //       createdAt: admin.firestore.FieldValue.serverTimestamp(),
-  //     });
-  // }
-
-  //store the data in the db
-  //await user.set({ streak: CalcStreak, points: admin.firestore.FieldValue.increment(points)}, { merge: true });
-
-  logger.info("checkin done");
-  return { status: "success", date: dateId };
+    streak: outcome.nextStreak,
+    dailyPoints: outcome.dailyPoints,
+    milestoneBonus: outcome.milestoneBonus,
+    pointsAwarded: outcome.totalPointsAwarded,
+  };
 });
 
-export const getServerTime = onCall(async (data) => {
-  const now = admin.firestore.Timestamp.now().toDate();
-  now.setHours(0, 0, 0, 0);
-  const dateId = now.toISOString().split("T")[0];
-  console.log(dateId);
-  logger.info("uid " + data.auth.uid);
-  return { status: "success", serverDate: dateId };
+export const getServerTime = onCall({ cors: true }, async (req) => {
+  const { dateKey, year, month, day } = getLagosDateParts(new Date());
+  logger.info("getServerTime uid=" + (req.auth?.uid || "anonymous") + " date=" + dateKey);
+  return {
+    status: "success",
+    serverDate: dateKey,
+    year,
+    month,
+    day,
+    timezone: "Africa/Lagos",
+    serverEpochMs: Date.now(),
+  };
 });
 
-export const userDPUpdate = onCall(async (req) => {
-  const { uid, DP } = req.data;
-  console.log(`DP param ${uid}-${DP}`);
+export const userDPUpdate = onCall({ cors: true }, async (req) => {
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+  const uid = req.auth?.uid || (isEmulator ? "dev_user_123" : null);
+  if (!uid) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const DP = typeof req.data?.DP === "string" ? req.data.DP.trim() : "";
+  if (!DP) {
+    throw new HttpsError("invalid-argument", "Valid DP URL is required.");
+  }
   const userRef = db.collection("users").doc(uid);
   const userSnapshot = await userRef.get();
   try {
     if (userSnapshot.exists) {
       const referrerUid = userSnapshot.data()?.referredByUid;
       if (referrerUid) {
-        db.collection("users")
+        await db
+          .collection("users")
           .doc(referrerUid)
           .collection("referrals")
           .doc(uid)
@@ -4548,240 +5164,121 @@ export const userDPUpdate = onCall(async (req) => {
   }
 });
 
-const getLoginEmailHtml = ({ displayName, email, loginTime, signInMethod }) => `
-<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-    <title>New Login – PayWaka</title>
-  </head>
-  <body style="margin:0;padding:0;background-color:#060d18;font-family:'Segoe UI',Arial,sans-serif;">
-    <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#060d18;padding:40px 16px;">
-      <tr>
-        <td align="center">
-          <table width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;">
+/// Login security alert trigger with FCM WebPush + branded Obsidian Emerald Resend email
+export const loginNotification = beforeUserSignedIn(
+  { secrets: [RESEND_API_KEY] },
+  async (event) => {
+    const user = event.data;
+    if (!user?.email) return;
 
-            <!-- Logo header -->
-            <tr>
-              <td align="center" style="padding-bottom:32px;">
-                <table cellpadding="0" cellspacing="0">
-                  <tr>
-                    <td style="background:#22c55e;border-radius:10px;width:44px;height:44px;text-align:center;vertical-align:middle;">
-                      <span style="font-size:22px;font-weight:700;color:#060d18;line-height:44px;">₦</span>
-                    </td>
-                    <td style="padding-left:10px;vertical-align:middle;">
-                      <span style="font-size:24px;font-weight:700;color:#ffffff;">Pay</span><span style="font-size:24px;font-weight:700;color:#22c55e;">Waka</span>
-                    </td>
-                  </tr>
-                </table>
-              </td>
-            </tr>
+    const prefSnap = await db
+      .collection("users")
+      .doc(user.uid)
+      .collection("preferences")
+      .doc(user.uid)
+      .get();
 
-            <!-- Card -->
-            <tr>
-              <td style="background:#0d1b2a;border-radius:16px;border:1px solid #1e3a5f;overflow:hidden;">
+    if (!prefSnap.exists) {
+      logger.info(`No preferences doc found for ${user.uid}, skipping login alert.`);
+      return;
+    }
 
-                <!-- Green top accent -->
-                <div style="height:4px;background:#22c55e;"></div>
+    const { loginAlerts } = prefSnap.data() || {};
+    if (!loginAlerts) {
+      logger.info(`Login alerts disabled for ${user.uid}, skipping.`);
+      return;
+    }
 
-                <table width="100%" cellpadding="0" cellspacing="0" style="padding:36px 40px;">
+    // 1. Send FCM push notification to all registered tokens (QuerySnapshot uses .empty)
+    const tokensSnap = await db
+      .collection("users")
+      .doc(user.uid)
+      .collection("fcmTokens")
+      .get();
 
-                  <!-- Alert icon + heading -->
-                  <tr>
-                    <td style="padding-bottom:8px;">
-                      <table cellpadding="0" cellspacing="0">
-                        <tr>
-                          <td style="background:rgba(34,197,94,0.12);border-radius:50%;width:48px;height:48px;text-align:center;vertical-align:middle;">
-                            <span style="font-size:22px;line-height:48px;">🔐</span>
-                          </td>
-                          <td style="padding-left:14px;vertical-align:middle;">
-                            <p style="margin:0;font-size:20px;font-weight:700;color:#ffffff;">New Login Detected</p>
-                            <p style="margin:4px 0 0;font-size:13px;color:#6b8aad;">Security notification</p>
-                          </td>
-                        </tr>
-                      </table>
-                    </td>
-                  </tr>
+    if (!tokensSnap.empty) {
+      const tokens = tokensSnap.docs
+        .map((d) => d.data()?.token)
+        .filter((t) => typeof t === "string" && t.length > 0);
 
-                  <!-- Divider -->
-                  <tr><td style="padding:20px 0 24px;"><div style="height:1px;background:#1e3a5f;"></div></td></tr>
+      if (tokens.length > 0) {
+        const pushTitle = "New Sign-In Detected";
+        const pushBody = "A new sign-in was recorded on your PayWaka account.";
+        const pushResp = await getMessaging().sendEachForMulticast({
+          tokens,
+          notification: {
+            title: pushTitle,
+            body: pushBody,
+          },
+          data: {
+            link: "/settings",
+            category: "security",
+            type: "alert",
+          },
+          webpush: {
+            headers: { Urgency: "high" },
+            notification: {
+              title: pushTitle,
+              body: pushBody,
+              icon: "/logo.png",
+              badge: "/plogo.svg",
+              tag: "paywaka-login-alert",
+            },
+            fcmOptions: {
+              link: "/settings",
+            },
+          },
+        });
 
-                  <!-- Greeting -->
-                  <tr>
-                    <td style="padding-bottom:20px;">
-                      <p style="margin:0;font-size:15px;color:#c9d8e8;line-height:1.6;">
-                        Hi <strong style="color:#ffffff;">${displayName ?? "there"}</strong>, a new sign-in was just recorded on your PayWaka account. Here are the details:
-                      </p>
-                    </td>
-                  </tr>
+        const cleanupOps = [];
+        pushResp?.responses?.forEach((r, idx) => {
+          if (
+            !r.success &&
+            (r.error?.code === "messaging/registration-token-not-registered" ||
+              r.error?.code === "messaging/invalid-registration-token")
+          ) {
+            cleanupOps.push(tokensSnap.docs[idx]?.ref?.delete().catch(() => { }));
+          }
+        });
+        if (cleanupOps.length > 0) {
+          await Promise.allSettled(cleanupOps);
+        }
+      }
+    }
 
-                  <!-- Details block -->
-                  <tr>
-                    <td style="padding-bottom:28px;">
-                      <table width="100%" cellpadding="0" cellspacing="0" style="background:#0a1628;border-radius:10px;border:1px solid #1e3a5f;overflow:hidden;">
-                        <tr>
-                          <td style="padding:14px 20px;border-bottom:1px solid #1e3a5f;">
-                            <p style="margin:0;font-size:11px;font-weight:600;color:#6b8aad;text-transform:uppercase;letter-spacing:1px;">Account</p>
-                            <p style="margin:4px 0 0;font-size:14px;color:#ffffff;">${email}</p>
-                          </td>
-                        </tr>
-                        <tr>
-                          <td style="padding:14px 20px;border-bottom:1px solid #1e3a5f;">
-                            <p style="margin:0;font-size:11px;font-weight:600;color:#6b8aad;text-transform:uppercase;letter-spacing:1px;">Time</p>
-                            <p style="margin:4px 0 0;font-size:14px;color:#ffffff;">${loginTime} (WAT)</p>
-                          </td>
-                        </tr>
-                        <tr>
-                          <td style="padding:14px 20px;">
-                            <p style="margin:0;font-size:11px;font-weight:600;color:#6b8aad;text-transform:uppercase;letter-spacing:1px;">Sign-in method</p>
-                            <p style="margin:4px 0 0;font-size:14px;color:#ffffff;">${signInMethod}</p>
-                          </td>
-                        </tr>
-                      </table>
-                    </td>
-                  </tr>
+    // 2. Send branded Resend security email
+    const resend = getResendClient();
+    if (!resend) {
+      logger.warn("[LoginAlert] Resend client not configured, skipping email.");
+      return;
+    }
 
-                  <!-- Safe notice -->
-                  <tr>
-                    <td style="padding-bottom:20px;">
-                      <table width="100%" cellpadding="0" cellspacing="0" style="background:rgba(34,197,94,0.08);border-left:3px solid #22c55e;border-radius:0 8px 8px 0;padding:14px 18px;">
-                        <tr>
-                          <td>
-                            <p style="margin:0;font-size:14px;color:#c9d8e8;line-height:1.6;">
-                              If this was <strong style="color:#22c55e;">you</strong>, no action is needed. Enjoy PayWaka!
-                            </p>
-                          </td>
-                        </tr>
-                      </table>
-                    </td>
-                  </tr>
-
-                  <!-- Warning notice -->
-                  <tr>
-                    <td style="padding-bottom:32px;">
-                      <table width="100%" cellpadding="0" cellspacing="0" style="background:rgba(239,68,68,0.08);border-left:3px solid #ef4444;border-radius:0 8px 8px 0;padding:14px 18px;">
-                        <tr>
-                          <td>
-                            <p style="margin:0;font-size:14px;color:#c9d8e8;line-height:1.6;">
-                              If this <strong style="color:#ef4444;">wasn't you</strong>, secure your account immediately.
-                            </p>
-                          </td>
-                        </tr>
-                      </table>
-                    </td>
-                  </tr>
-
-                  <!-- CTA -->
-                  <tr>
-                    <td align="center">
-                      <a href="https://paywaka.com/auth/reset-password"
-                        style="display:inline-block;background:#22c55e;color:#060d18;font-size:14px;font-weight:700;padding:13px 32px;border-radius:8px;text-decoration:none;letter-spacing:0.3px;">
-                        Secure My Account
-                      </a>
-                    </td>
-                  </tr>
-
-                </table>
-              </td>
-            </tr>
-
-            <!-- Footer -->
-            <tr>
-              <td align="center" style="padding-top:28px;">
-                <p style="margin:0;font-size:12px;color:#3d5a73;line-height:1.6;">
-                  You're receiving this because login alerts are enabled on your account.<br/>
-                  To manage notification preferences, visit your
-                  <a href="https://paywaka.com/settings/notifications" style="color:#6b8aad;text-decoration:underline;">account settings</a>.
-                </p>
-                <p style="margin:12px 0 0;font-size:11px;color:#2a3f54;">© ${new Date().getFullYear()} PayWaka · All rights reserved.</p>
-              </td>
-            </tr>
-
-          </table>
-        </td>
-      </tr>
-    </table>
-  </body>
-</html>
-`;
-
-///add your resend api key to firestore
-export const loginNotification = beforeUserSignedIn(async (event) => {
-  const user = event.data;
-
-  if (!user.email) return;
-
-  // check if user opted in for login alerts
-  const prefSnap = await db
-    .collection("users")
-    .doc(user.uid)
-    .collection("preferences")
-    .doc(user.uid)
-    .get();
-
-  // grab all tokens for this user
-  const tokensSnap = await db
-    .collection("users")
-    .doc(user.uid)
-    .collection("fcmTokens")
-    .get();
-
-  if (!prefSnap.exists) {
-    console.log(`No preferences doc found for ${user.uid}, skipping.`);
-    return;
-  }
-
-  const { loginAlerts } = prefSnap.data();
-
-  if (!loginAlerts) {
-    console.log(`Login alerts disabled for ${user.uid}, skipping.`);
-    return;
-  }
-
-  // send push notification to all tokens
-  if (tokensSnap.exists && tokensSnap.size > 0) {
-    const tokens = tokensSnap.docs.map((d) => d.data().token);
-    if (!tokens.length) return;
-
-    await getMessaging().sendEachForMulticast({
-      tokens,
-      notification: {
-        title: "New login detected",
-        body: "A new sign-in was recorded on your PayWaka account.",
-      },
+    const loginTime = new Date().toLocaleString("en-GB", {
+      timeZone: "Africa/Lagos",
+      dateStyle: "full",
+      timeStyle: "short",
     });
-  }
 
-  const RESEND_API_KEY = process.env.RESEND_API_KEY;
+    const signInMethod = event.credential?.signInMethod ?? "Email & Password";
 
-  const resend = new Resend(RESEND_API_KEY);
+    const { error } = await resend.emails.send({
+      from: getResendFromAddress(),
+      to: user.email,
+      subject: "New sign-in to your PayWaka account",
+      html: getLoginAlertEmailHtml({
+        displayName: user.displayName,
+        email: user.email,
+        loginTime,
+        signInMethod,
+      }),
+      attachments: [getPaywakaLogoAttachment()],
+    });
 
-  const loginTime = new Date().toLocaleString("en-GB", {
-    timeZone: "Africa/Lagos",
-    dateStyle: "full",
-    timeStyle: "short",
-  });
-
-  const signInMethod = event.credential?.signInMethod ?? "Email & Password";
-
-  const { error } = await resend.emails.send({
-    //from: "PayWaka <noreply@paywaka.com>",
-    from: "onboarding@resend.dev",
-    to: user.email,
-    subject: "New login to your PayWaka account",
-    html: getLoginEmailHtml({
-      displayName: user.displayName,
-      email: user.email,
-      loginTime,
-      signInMethod,
-    }),
-  });
-
-  if (error) {
-    console.error("Resend failed to send login notification:", error);
-  }
-});
+    if (error) {
+      logger.error("Resend failed to send login notification:", error);
+    }
+  },
+);
 
 export const onUserLogin = onDocumentUpdated(
   "users/{uid}/lastLogin/details01",
@@ -5628,44 +6125,29 @@ export async function sendPinSecurityNotification(uid, action) {
       ? "Your PayWaka transaction PIN was just updated. If you did not make this change, please contact support immediately."
       : "Your PayWaka transaction PIN was reset following a security verification. If you did not initiate this reset, contact support immediately.";
 
-    // 1. In-App Notification Record in users/{uid}/notifications
-    const notifRef = db.collection("users").doc(uid).collection("notifications").doc();
-    await notifRef.set({
+    // 1. In-App Notification + FCM Push via shared NotificationService
+    await notifyUserSafe({
+      uid,
       title,
       message: body,
-      type: "security",
-      action,
-      read: false,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      type: "alert",
+      category: "security",
+      details: `Security action: ${isChange ? "PIN Changed" : "PIN Reset"}`,
+      link: "/settings",
+      metadata: { action },
+      sendPush: true,
     });
 
-    // 2. Fetch User Details for Email & Push
+    // 2. Fetch User Details for Email
     const userDoc = await db.collection("users").doc(uid).get();
     const userData = userDoc.exists ? (userDoc.data() || {}) : {};
     const userEmail = userData.userEmail || userData.email;
     const displayName = userData.userName || userData.firstName || "Valued Customer";
 
-    // 3. Push Notification via FCM
-    try {
-      const tokensSnap = await db.collection("users").doc(uid).collection("fcmTokens").get();
-      if (!tokensSnap.empty) {
-        const tokens = tokensSnap.docs.map((d) => d.data().token).filter(Boolean);
-        if (tokens.length > 0) {
-          await getMessaging().sendEachForMulticast({
-            tokens,
-            notification: { title, body },
-          });
-          logger.info(`📱 Security push notification dispatched to ${tokens.length} token(s) for user ${uid}`);
-        }
-      }
-    } catch (fcmErr) {
-      logger.warn(`Push notification skipped or failed for user ${uid}: ${fcmErr.message}`);
-    }
-
-    // 4. Email Notification via Resend (if configured)
-    if (userEmail && process.env.RESEND_API_KEY) {
+    // 3. Email Notification via Resend (Obsidian Emerald unified template)
+    const resend = getResendClient();
+    if (userEmail && resend) {
       try {
-        const resend = new Resend(process.env.RESEND_API_KEY);
         const eventTime = new Date().toLocaleString("en-GB", {
           timeZone: "Africa/Lagos",
           dateStyle: "full",
@@ -5673,27 +6155,16 @@ export async function sendPinSecurityNotification(uid, action) {
         });
 
         await resend.emails.send({
-          from: "PayWaka Security <onboarding@resend.dev>",
+          from: getResendFromAddress(),
           to: userEmail,
           subject: title,
-          html: `
-            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #060d18; color: #ffffff; padding: 32px 24px; border-radius: 12px;">
-              <h2 style="color: #22c55e; margin-top: 0;">PayWaka Security Notification</h2>
-              <p style="font-size: 16px; color: #c9d8e8;">Hi <strong>${displayName}</strong>,</p>
-              <p style="font-size: 15px; color: #c9d8e8; line-height: 1.6;">${body}</p>
-              <div style="background: #0a1628; border: 1px solid #1e3a5f; border-radius: 8px; padding: 16px; margin: 24px 0;">
-                <p style="margin: 0 0 8px; font-size: 13px; color: #6b8aad;"><strong>Event:</strong> ${isChange ? "PIN Changed" : "PIN Reset"}</p>
-                <p style="margin: 0 0 8px; font-size: 13px; color: #6b8aad;"><strong>Time:</strong> ${eventTime} (WAT)</p>
-                <p style="margin: 0; font-size: 13px; color: #6b8aad;"><strong>Status:</strong> Completed Successfully</p>
-              </div>
-              <p style="font-size: 13px; color: #ef4444; line-height: 1.5;">
-                If you did not authorize this change, please navigate to your PayWaka settings or contact support immediately to secure your account.
-              </p>
-              <p style="font-size: 12px; color: #3d5a73; margin-top: 32px; border-top: 1px solid #1e3a5f; padding-top: 16px;">
-                © ${new Date().getFullYear()} PayWaka. All rights reserved.
-              </p>
-            </div>
-          `,
+          attachments: [getPaywakaLogoAttachment()],
+          html: getPinSecurityEmailHtml({
+            displayName,
+            actionLabel: isChange ? "Transaction PIN Changed" : "Transaction PIN Reset",
+            bodyText: body.replace(/^Your PayWaka transaction PIN /i, "your PayWaka transaction PIN "),
+            eventTime,
+          }),
         });
         logger.info(`✉️ Security alert email dispatched to ${userEmail} for user ${uid}`);
       } catch (emailErr) {
@@ -6116,6 +6587,7 @@ function getCashbackService() {
       recordPendingSettlement,
       cancelPendingSettlement,
       awardTransactionPointsCore,
+      awardQualifiedReferralBonusCore,
       verifyUserPinCore,
       verifyClubKonnectOrderStatus,
       cancelClubKonnectOrder,
@@ -6148,6 +6620,7 @@ async function executeClubKonnectPurchase({
   actualProviderCostNaira = null,
   baseDataCashbackNaira = null,
   useCashback = false,
+  idempotencyKey = null,
   buildUrl,
   txBaseFields = {},
   serviceSubcollection = null,
@@ -6157,7 +6630,17 @@ async function executeClubKonnectPurchase({
 }) {
   const cbService = getCashbackService();
   const billCfg = await cbService.getBillPricingConfigCore();
-  const requestId = generatePaywakaRef("default");
+  const cleanIdempKey =
+    typeof idempotencyKey === "string" && idempotencyKey.trim()
+      ? idempotencyKey.trim()
+      : "";
+  const requestId = cleanIdempKey
+    ? `pwk${crypto
+      .createHash("sha256")
+      .update(`${uid}:${category}:${cleanIdempKey}`)
+      .digest("hex")
+      .slice(0, 20)}`
+    : generatePaywakaRef("default");
 
   let reservation;
   try {
@@ -6178,6 +6661,64 @@ async function executeClubKonnectPurchase({
     throw new HttpsError("failed-precondition", err.message || "Balance deduction failed.");
   }
 
+  if (reservation?.duplicate) {
+    const existingTx = reservation.existingTx || {};
+    const existingStatus = String(existingTx.status || "").toLowerCase();
+    logger.info(
+      `⚡ [Idempotent Purchase Replay]: ${category} requestId=${requestId}, status=${existingStatus}`,
+    );
+    if (existingStatus === "completed") {
+      return {
+        status: "success",
+        duplicate: true,
+        message: `${category} purchase already completed`,
+        data: existingTx.response || {},
+        tx_ref: requestId,
+        chargedAmount: Number(existingTx.amount || faceAmountNaira || 0),
+        feeCharged: Number(existingTx.feeCharged || 0),
+        totalPayable: Number(existingTx.totalPayable || existingTx.amount || 0),
+        cashbackApplied: Number(existingTx.cashbackApplied || 0),
+        walletContribution: Number(existingTx.walletContribution ?? existingTx.amount ?? 0),
+        cashbackEarned: Number(existingTx.cashbackEarned || 0),
+        pointsEarned: Number(existingTx.points_amount || 0),
+        ...(existingTx.token
+          ? {
+            token: existingTx.token,
+            tokenPin: existingTx.tokenPin || existingTx.token,
+            units: existingTx.units || "",
+          }
+          : {}),
+      };
+    }
+    if (existingStatus === "pending") {
+      return {
+        status: "pending",
+        duplicate: true,
+        message:
+          "Order received by provider and is processing. Any earned cashback will be credited automatically once completed.",
+        tx_ref: requestId,
+        orderId: existingTx.orderId || null,
+        chargedAmount: Number(existingTx.amount || faceAmountNaira || 0),
+        feeCharged: Number(existingTx.feeCharged || 0),
+        totalPayable: Number(existingTx.totalPayable || existingTx.amount || 0),
+        cashbackApplied: Number(existingTx.cashbackApplied || 0),
+        walletContribution: Number(existingTx.walletContribution ?? existingTx.amount ?? 0),
+        cashbackEarned: 0,
+        data: existingTx.response || {},
+      };
+    }
+    return {
+      status: "provider_error",
+      duplicate: true,
+      message: existingTx.failureReason || defaultFailureMsg,
+      tx_ref: requestId,
+      refunded: Boolean(existingTx.refunded),
+      cashbackRestored: Number(existingTx.cashbackApplied || 0),
+      walletRefunded: Number(existingTx.walletContribution ?? existingTx.amount ?? 0),
+      data: existingTx.response || {},
+    };
+  }
+
   const { userData: cachedUserData, pricing } = reservation;
   const callbackUrl = getClubKonnectCallbackUrl();
   const callbackQuery = callbackUrl ? `&CallBackURL=${encodeURIComponent(callbackUrl)}` : "";
@@ -6190,6 +6731,7 @@ async function executeClubKonnectPurchase({
   let isNetworkOrHtmlError = false;
   let needsCancel = false;
   let failureReasonOverride = "";
+  let pendingStatusOverride = "PENDING_PROVIDER_CALLBACK";
 
   const fetchRes = await fetchClubKonnectApi(primaryUrl);
   let isInvalidCredentials = false;
@@ -6201,6 +6743,36 @@ async function executeClubKonnectPurchase({
       status: "NETWORK_ERROR",
       description: fetchRes.error?.message || "Provider connection failed",
     };
+
+    // H2: Requery ClubKonnect by RequestID before deciding to refund vs hold pending
+    await new Promise((r) => setTimeout(r, 1500));
+    const netCheck = await verifyClubKonnectOrderStatus(requestId, null, {
+      category,
+      meterType,
+    });
+    if (netCheck.data) {
+      result = netCheck.data;
+    }
+    if (netCheck.isSuccess) {
+      logger.info(`✅ [Network-Error Requery Succeeded]: ${category} fulfilled for ${requestId}!`);
+      isSuccess = true;
+      isPending = false;
+      isNetworkOrHtmlError = false;
+    } else if (netCheck.needsCancel) {
+      isSuccess = false;
+      isPending = false;
+      needsCancel = true;
+      failureReasonOverride = netCheck.reason || "";
+    } else if (netCheck.checked && netCheck.isFailed && !netCheck.isPending) {
+      isSuccess = false;
+      isPending = false;
+      failureReasonOverride = netCheck.reason || "";
+    } else {
+      // Gateway unreachable or order status indeterminate: hold PENDING for sweeper (never blind-refund)
+      isSuccess = false;
+      isPending = true;
+      pendingStatusOverride = "NETWORK_TIMEOUT_PENDING_REQUERY";
+    }
   } else {
     result = fetchRes.data;
     logger.info(`📡 [${category} RAW PROVIDER RESPONSE (${requestId})]:`, result);
@@ -6283,6 +6855,7 @@ async function executeClubKonnectPurchase({
       category,
       provider,
       ckResult: result,
+      statusOverride: pendingStatusOverride,
     });
     return {
       status: "pending",
@@ -6329,6 +6902,16 @@ async function executeClubKonnectPurchase({
       extraFailedFields: txBaseFields,
     });
 
+    await notifyUserSafe({
+      uid,
+      title: `${category} Purchase Refunded`,
+      message: `Your ₦${Number(pricing.faceAmount || 0).toLocaleString("en-NG")} ${provider} ${category.toLowerCase()} order could not complete and was refunded.`,
+      type: "alert",
+      category: "bill",
+      details: `Ref: ${requestId}`,
+      link: "/wallet",
+    });
+
     return {
       status: "provider_error",
       message: isProviderBalanceIssue
@@ -6361,6 +6944,19 @@ async function executeClubKonnectPurchase({
     serviceSubdocData: subdocData,
   });
 
+  const meterTokenDetail = extraSuccessFields?.token
+    ? `Token: ${extraSuccessFields.token} · Ref: ${requestId}`
+    : `Ref: ${requestId}`;
+  await notifyUserSafe({
+    uid,
+    title: `${category} Purchase Successful`,
+    message: `${provider} ${category.toLowerCase()} of ₦${Number(pricing.faceAmount || 0).toLocaleString("en-NG")} completed${finalRes.pointsEarned > 0 ? ` (+${finalRes.pointsEarned} pts)` : ""}.`,
+    type: "success",
+    category: "bill",
+    details: meterTokenDetail,
+    link: `/Receipts/${requestId}/${uid}`,
+  });
+
   return {
     status: "success",
     message: `${category} purchase successful`,
@@ -6387,7 +6983,7 @@ export const clubkonnectBuyAirtime = onCall({ cors: true, secrets: ALL_PIN_SECRE
       "Authentication required to perform airtime purchase.",
     );
   }
-  const { network, phone, amount, pin, useCashback = false } = request.data || {};
+  const { network, phone, amount, pin, useCashback = false, idempotencyKey = null } = request.data || {};
   const numAmount = Number(amount || 0);
   if (!network || !phone || !numAmount || numAmount < 50) {
     throw new HttpsError(
@@ -6409,6 +7005,7 @@ export const clubkonnectBuyAirtime = onCall({ cors: true, secrets: ALL_PIN_SECRE
     provider: netUpper,
     faceAmountNaira: numAmount,
     useCashback: Boolean(useCashback),
+    idempotencyKey,
     buildUrl: (requestId) =>
       `https://www.nellobytesystems.com/APIAirtimeV1.asp?UserID=${encodeURIComponent(userId)}&APIKey=${encodeURIComponent(apiKey)}&MobileNetwork=${encodeURIComponent(networkCode)}&Amount=${encodeURIComponent(numAmount)}&MobileNumber=${encodeURIComponent(String(phone).trim())}&RequestID=${encodeURIComponent(requestId)}`,
     txBaseFields: {
@@ -6438,7 +7035,7 @@ export const clubkonnectBuyData = onCall({ cors: true, secrets: ALL_PIN_SECRETS 
       "Authentication required to purchase data.",
     );
   }
-  const { network, plan, phone, pin, useCashback = false } = request.data || {};
+  const { network, plan, phone, pin, useCashback = false, idempotencyKey = null } = request.data || {};
   if (!network || !plan || !phone) {
     throw new HttpsError(
       "invalid-argument",
@@ -6522,6 +7119,7 @@ export const clubkonnectBuyData = onCall({ cors: true, secrets: ALL_PIN_SECRETS 
     actualProviderCostNaira: pricingResult.costPrice,
     baseDataCashbackNaira: Number(pricingResult.cashbackAmount || 0),
     useCashback: Boolean(useCashback),
+    idempotencyKey,
     buildUrl: (requestId) =>
       `https://www.nellobytesystems.com/APIDatabundleV1.asp?UserID=${encodeURIComponent(userId)}&APIKey=${encodeURIComponent(apiKey)}&MobileNetwork=${encodeURIComponent(networkCode)}&DataPlan=${encodeURIComponent(planCodeStr)}&MobileNumber=${encodeURIComponent(String(phone).trim())}&RequestID=${encodeURIComponent(requestId)}`,
     txBaseFields: {
@@ -6551,7 +7149,7 @@ export const clubkonnectPayElectricity = onCall(
         "Authentication required to perform electricity payment.",
       );
     }
-    const { company, meterType, meterNo, amount, phone, pin, useCashback = false } =
+    const { company, meterType, meterNo, amount, phone, pin, useCashback = false, idempotencyKey = null } =
       request.data || {};
     const numAmount = Number(amount || 0);
     if (!company || !meterNo || !numAmount || numAmount <= 0) {
@@ -6575,6 +7173,7 @@ export const clubkonnectPayElectricity = onCall(
       meterType: typeParam,
       faceAmountNaira: numAmount,
       useCashback: Boolean(useCashback),
+      idempotencyKey,
       buildUrl: (requestId) =>
         `https://www.nellobytesystems.com/APIElectricityV1.asp?UserID=${encodeURIComponent(userId)}&APIKey=${encodeURIComponent(apiKey)}&ElectricCompany=${encodeURIComponent(disco.code)}&MeterType=${encodeURIComponent(typeParam)}&MeterNo=${encodeURIComponent(String(meterNo).trim())}&Amount=${encodeURIComponent(numAmount)}&PhoneNo=${encodeURIComponent(String(phone || "").trim())}&RequestID=${encodeURIComponent(requestId)}`,
       txBaseFields: {
@@ -6616,6 +7215,40 @@ export const clubkonnectPayElectricity = onCall(
   },
 );
 
+// Rigorously verified server-side fallback catalog matching live ClubKonnect specifications
+const FALLBACK_CABLE_PACKAGES = {
+  GOTV: [
+    { id: "gotv-smallie", name: "GOtv Smallie - Monthly", amount: 1900, package_code: "gotv-smallie", item_code: "gotv-smallie", short_name: "GOtv Smallie - Monthly - ₦1,900" },
+    { id: "gotv-smallie-3months", name: "GOtv Smallie - Quarterly", amount: 5100, package_code: "gotv-smallie-3months", item_code: "gotv-smallie-3months", short_name: "GOtv Smallie - Quarterly - ₦5,100" },
+    { id: "gotv-smallie-1year", name: "GOtv Smallie - Yearly", amount: 15000, package_code: "gotv-smallie-1year", item_code: "gotv-smallie-1year", short_name: "GOtv Smallie - Yearly - ₦15,000" },
+    { id: "gotv-jinja", name: "GOtv Jinja", amount: 3900, package_code: "gotv-jinja", item_code: "gotv-jinja", short_name: "GOtv Jinja - ₦3,900" },
+    { id: "gotv-jolli", name: "GOtv Jolli", amount: 5800, package_code: "gotv-jolli", item_code: "gotv-jolli", short_name: "GOtv Jolli - ₦5,800" },
+    { id: "gotv-max", name: "GOtv Max", amount: 8500, package_code: "gotv-max", item_code: "gotv-max", short_name: "GOtv Max - ₦8,500" },
+    { id: "gotv-supa", name: "GOtv Supa", amount: 11400, package_code: "gotv-supa", item_code: "gotv-supa", short_name: "GOtv Supa - ₦11,400" },
+    { id: "gotv-supa-plus", name: "GOtv Supa Plus", amount: 16800, package_code: "gotv-supa-plus", item_code: "gotv-supa-plus", short_name: "GOtv Supa Plus - ₦16,800" },
+  ],
+  DSTV: [
+    { id: "dstv-padi", name: "DStv Padi", amount: 4400, package_code: "dstv-padi", item_code: "dstv-padi", short_name: "DStv Padi - ₦4,400" },
+    { id: "dstv-yanga", name: "DStv Yanga", amount: 6000, package_code: "dstv-yanga", item_code: "dstv-yanga", short_name: "DStv Yanga - ₦6,000" },
+    { id: "dstv-confam", name: "DStv Confam", amount: 11000, package_code: "dstv-confam", item_code: "dstv-confam", short_name: "DStv Confam - ₦11,000" },
+    { id: "dstv-compact", name: "DStv Compact", amount: 19000, package_code: "dstv-compact", item_code: "dstv-compact", short_name: "DStv Compact - ₦19,000" },
+    { id: "dstv-compact-plus", name: "DStv Compact Plus", amount: 30000, package_code: "dstv-compact-plus", item_code: "dstv-compact-plus", short_name: "DStv Compact Plus - ₦30,000" },
+    { id: "dstv-premium", name: "DStv Premium", amount: 44000, package_code: "dstv-premium", item_code: "dstv-premium", short_name: "DStv Premium - ₦44,000" },
+  ],
+  STARTIMES: [
+    { id: "nova", name: "Nova (Antenna) - 1 Month", amount: 2100, package_code: "nova", item_code: "nova", short_name: "Nova (Antenna) - ₦2,100" },
+    { id: "basic", name: "Basic (Antenna) - 1 Month", amount: 3700, package_code: "basic", item_code: "basic", short_name: "Basic (Antenna) - ₦3,700" },
+    { id: "smart", name: "Basic (Dish) - 1 Month", amount: 4700, package_code: "smart", item_code: "smart", short_name: "Basic (Dish) - ₦4,700" },
+    { id: "classic", name: "Classic (Antenna) - 1 Month", amount: 6000, package_code: "classic", item_code: "classic", short_name: "Classic (Antenna) - ₦6,000" },
+    { id: "super", name: "Super (Dish) - 1 Month", amount: 9800, package_code: "super", item_code: "super", short_name: "Super (Dish) - ₦9,800" },
+  ],
+  SHOWMAX: [
+    { id: "showmax-entertainment", name: "Showmax Entertainment", amount: 2900, package_code: "showmax-entertainment", item_code: "showmax-entertainment", short_name: "Showmax Entertainment - ₦2,900" },
+    { id: "showmax-premier-league", name: "Showmax Premier League", amount: 3200, package_code: "showmax-premier-league", item_code: "showmax-premier-league", short_name: "Showmax Premier League - ₦3,200" },
+    { id: "showmax-all", name: "Showmax All Access", amount: 5400, package_code: "showmax-all", item_code: "showmax-all", short_name: "Showmax All Access - ₦5,400" },
+  ],
+};
+
 // 4. PAY CABLE
 export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS }, async (request) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
@@ -6626,13 +7259,12 @@ export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS
       "Authentication required to perform cable TV payment.",
     );
   }
-  const { cableTV, packageCode, smartCardNo, amount, phone, pin, useCashback = false } =
+  const { cableTV, packageCode, smartCardNo, phone, pin, useCashback = false, idempotencyKey = null } =
     request.data || {};
-  const clientAmount = Number(amount || 0);
-  if (!cableTV || !packageCode || !smartCardNo || clientAmount <= 0) {
+  if (!cableTV || !packageCode || !smartCardNo) {
     throw new HttpsError(
       "invalid-argument",
-      "CableTV, package code, smartcard number, and positive amount are required.",
+      "CableTV, package code, and smartcard number are required.",
     );
   }
 
@@ -6643,8 +7275,8 @@ export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS
   const cableInfo = normalizeClubKonnectCableCode(cableTV);
   const pkgCodeStr = String(packageCode).trim();
 
-  // Authoritative server-side package price & wholesale discount lookup (Admin-synced Firestore catalog first, live fallback)
-  let verifiedFaceAmount = clientAmount;
+  // Authoritative server-side package price & wholesale discount lookup (NEVER trust client amount)
+  let verifiedFaceAmount = 0;
   let actualPackageCost = null;
   let verifiedPackageName = pkgCodeStr;
   const provKey = cableInfo.tvKey.toUpperCase();
@@ -6689,7 +7321,25 @@ export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS
     }
   } catch (err) {
     if (err instanceof HttpsError) throw err;
-    logger.warn("⚠️ Cable package lookup failed; falling back to client amount:", err.message);
+    logger.warn("⚠️ Cable package lookup failed:", err.message);
+  }
+
+  if (!verifiedFaceAmount || verifiedFaceAmount <= 0) {
+    const serverFallbackList = FALLBACK_CABLE_PACKAGES[provKey] || [];
+    const fallbackMatch = serverFallbackList.find(
+      (p) => p.package_code === pkgCodeStr || p.id === pkgCodeStr,
+    );
+    if (fallbackMatch && Number(fallbackMatch.amount || 0) > 0) {
+      verifiedFaceAmount = Number(fallbackMatch.amount);
+      verifiedPackageName = fallbackMatch.name || verifiedPackageName;
+    }
+  }
+
+  if (!verifiedFaceAmount || verifiedFaceAmount <= 0) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Unable to verify official Cable TV package price. Please refresh packages and try again.",
+    );
   }
 
   return await executeClubKonnectPurchase({
@@ -6699,6 +7349,7 @@ export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS
     faceAmountNaira: verifiedFaceAmount,
     actualProviderCostNaira: actualPackageCost,
     useCashback: Boolean(useCashback),
+    idempotencyKey,
     buildUrl: (requestId) =>
       `https://www.nellobytesystems.com/APICableTVV1.asp?UserID=${encodeURIComponent(userId)}&APIKey=${encodeURIComponent(apiKey)}&CableTV=${encodeURIComponent(cableInfo.code)}&Package=${encodeURIComponent(pkgCodeStr)}&SmartCardNo=${encodeURIComponent(String(smartCardNo).trim())}&PhoneNo=${encodeURIComponent(String(phone || "").trim())}&RequestID=${encodeURIComponent(requestId)}`,
     txBaseFields: {
@@ -6723,40 +7374,6 @@ export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS
     defaultFailureMsg: "Cable TV payment failed",
   });
 });
-
-// Rigorously verified fallback catalog matching live ClubKonnect specifications
-const FALLBACK_CABLE_PACKAGES = {
-  GOTV: [
-    { id: "gotv-smallie", name: "GOtv Smallie - Monthly", amount: 1900, package_code: "gotv-smallie", item_code: "gotv-smallie", short_name: "GOtv Smallie - Monthly - ₦1,900" },
-    { id: "gotv-smallie-3months", name: "GOtv Smallie - Quarterly", amount: 5100, package_code: "gotv-smallie-3months", item_code: "gotv-smallie-3months", short_name: "GOtv Smallie - Quarterly - ₦5,100" },
-    { id: "gotv-smallie-1year", name: "GOtv Smallie - Yearly", amount: 15000, package_code: "gotv-smallie-1year", item_code: "gotv-smallie-1year", short_name: "GOtv Smallie - Yearly - ₦15,000" },
-    { id: "gotv-jinja", name: "GOtv Jinja", amount: 3900, package_code: "gotv-jinja", item_code: "gotv-jinja", short_name: "GOtv Jinja - ₦3,900" },
-    { id: "gotv-jolli", name: "GOtv Jolli", amount: 5800, package_code: "gotv-jolli", item_code: "gotv-jolli", short_name: "GOtv Jolli - ₦5,800" },
-    { id: "gotv-max", name: "GOtv Max", amount: 8500, package_code: "gotv-max", item_code: "gotv-max", short_name: "GOtv Max - ₦8,500" },
-    { id: "gotv-supa", name: "GOtv Supa", amount: 11400, package_code: "gotv-supa", item_code: "gotv-supa", short_name: "GOtv Supa - ₦11,400" },
-    { id: "gotv-supa-plus", name: "GOtv Supa Plus", amount: 16800, package_code: "gotv-supa-plus", item_code: "gotv-supa-plus", short_name: "GOtv Supa Plus - ₦16,800" },
-  ],
-  DSTV: [
-    { id: "dstv-padi", name: "DStv Padi", amount: 4400, package_code: "dstv-padi", item_code: "dstv-padi", short_name: "DStv Padi - ₦4,400" },
-    { id: "dstv-yanga", name: "DStv Yanga", amount: 6000, package_code: "dstv-yanga", item_code: "dstv-yanga", short_name: "DStv Yanga - ₦6,000" },
-    { id: "dstv-confam", name: "DStv Confam", amount: 11000, package_code: "dstv-confam", item_code: "dstv-confam", short_name: "DStv Confam - ₦11,000" },
-    { id: "dstv-compact", name: "DStv Compact", amount: 19000, package_code: "dstv-compact", item_code: "dstv-compact", short_name: "DStv Compact - ₦19,000" },
-    { id: "dstv-compact-plus", name: "DStv Compact Plus", amount: 30000, package_code: "dstv-compact-plus", item_code: "dstv-compact-plus", short_name: "DStv Compact Plus - ₦30,000" },
-    { id: "dstv-premium", name: "DStv Premium", amount: 44000, package_code: "dstv-premium", item_code: "dstv-premium", short_name: "DStv Premium - ₦44,000" },
-  ],
-  STARTIMES: [
-    { id: "nova", name: "Nova (Antenna) - 1 Month", amount: 2100, package_code: "nova", item_code: "nova", short_name: "Nova (Antenna) - ₦2,100" },
-    { id: "basic", name: "Basic (Antenna) - 1 Month", amount: 3700, package_code: "basic", item_code: "basic", short_name: "Basic (Antenna) - ₦3,700" },
-    { id: "smart", name: "Basic (Dish) - 1 Month", amount: 4700, package_code: "smart", item_code: "smart", short_name: "Basic (Dish) - ₦4,700" },
-    { id: "classic", name: "Classic (Antenna) - 1 Month", amount: 6000, package_code: "classic", item_code: "classic", short_name: "Classic (Antenna) - ₦6,000" },
-    { id: "super", name: "Super (Dish) - 1 Month", amount: 9800, package_code: "super", item_code: "super", short_name: "Super (Dish) - ₦9,800" },
-  ],
-  SHOWMAX: [
-    { id: "showmax-entertainment", name: "Showmax Entertainment", amount: 2900, package_code: "showmax-entertainment", item_code: "showmax-entertainment", short_name: "Showmax Entertainment - ₦2,900" },
-    { id: "showmax-premier-league", name: "Showmax Premier League", amount: 3200, package_code: "showmax-premier-league", item_code: "showmax-premier-league", short_name: "Showmax Premier League - ₦3,200" },
-    { id: "showmax-all", name: "Showmax All Access", amount: 5400, package_code: "showmax-all", item_code: "showmax-all", short_name: "Showmax All Access - ₦5,400" },
-  ],
-};
 
 // 5. FETCH CABLE PACKAGES (Reads from Admin-Governed Materialized Catalog)
 export const clubkonnectFetchCablePackages = onCall(
@@ -6797,18 +7414,7 @@ export const clubkonnectFetchCablePackages = onCall(
 // DYNAMIC DATA PLAN PRICING ENGINE & ADMIN MANAGED CATALOG MODULE
 // ============================================================================
 
-export const DEFAULT_PRICING_CONFIG = {
-  networks: {
-    MTN: { marginRate: 0.30, cashbackRate: 0.025 },
-    GLO: { marginRate: 0.20, cashbackRate: 0.020 },
-    AIRTEL: { marginRate: 0.28, cashbackRate: 0.025 },
-    "9MOBILE": { marginRate: 0.15, cashbackRate: 0.015 },
-  },
-  undercutSpreadMin: 20,
-  undercutDiscount: 10,
-  largePlanThreshold: 10000,
-  heroCashbackRate: 0.005,
-};
+export const DEFAULT_PRICING_CONFIG = DEFAULT_DATA_PRICING_CONFIG;
 
 export const parsePlanValidity = (productName) => {
   const name = String(productName || "").toLowerCase();
@@ -6856,106 +7462,14 @@ export function calculatePlanPricing(
   overrideMode = "AUTOMATIC",
   config = DEFAULT_PRICING_CONFIG,
 ) {
-  const netUpper = String(network || "MTN").toUpperCase();
-  const netKey = netUpper.includes("GLO")
-    ? "GLO"
-    : netUpper.includes("AIRTEL")
-      ? "AIRTEL"
-      : netUpper.includes("9MOB") || netUpper.includes("ETISALAT")
-        ? "9MOBILE"
-        : "MTN";
-
-  const netConfig = config?.networks?.[netKey] || DEFAULT_PRICING_CONFIG.networks[netKey];
-
-  const undercutSpreadMin = Number(config?.undercutSpreadMin ?? 20);
-  const undercutDiscount = Number(config?.undercutDiscount ?? 10);
-  const largePlanThreshold = Number(config?.largePlanThreshold ?? 10000);
-  const heroCashbackRate = Number(config?.heroCashbackRate ?? 0.005);
-  const standardMarginRate = Number(netConfig?.marginRate ?? 0.30);
-  const standardCashbackRate = Number(netConfig?.cashbackRate ?? 0.025);
-
-  const numCost = Number(costPrice || 0);
-  const numComp =
-    competitorPrice !== null && competitorPrice !== undefined && competitorPrice !== ""
-      ? Number(competitorPrice)
-      : null;
-  const numCustom =
-    customDisplayPrice !== null && customDisplayPrice !== undefined && customDisplayPrice !== ""
-      ? Number(customDisplayPrice)
-      : null;
-
-  // Rule 6: Manual Override Mode
-  if (overrideMode === "MANUAL" && numCustom && numCustom > 0) {
-    const isHero = numComp !== null && !isNaN(numComp) && numComp > 0;
-    const cashbackRate = isHero ? heroCashbackRate : standardCashbackRate;
-    const margin = Math.max(0, numCustom - numCost);
-    const cashbackAmount = Math.round(Math.max(0, margin * cashbackRate) * 100) / 100;
-    const profit = Math.round((numCustom - numCost - cashbackAmount) * 100) / 100;
-
-    return {
-      displayPrice: numCustom,
-      costPrice: numCost,
-      competitorPrice: numComp,
-      isHero,
-      cashbackRate,
-      cashbackAmount,
-      profit,
-      ruleApplied: "MANUAL_OVERRIDE",
-    };
-  }
-
-  let displayPrice = 0;
-  let isHero = false;
-  let ruleApplied = "STANDARD_MARGIN";
-
-  if (numComp !== null && !isNaN(numComp) && numComp > 0) {
-    const spread = numComp - numCost;
-
-    if (numComp >= largePlanThreshold) {
-      // Rule 3: Large Plan Match
-      displayPrice = numComp;
-      isHero = true;
-      ruleApplied = "LARGE_PLAN_MATCH";
-    } else if (spread > undercutSpreadMin) {
-      // Rule 2: Competitor Undercut Rule
-      const floorTarget = Math.round((numCost * 1.01) / 10) * 10;
-      const undercutTarget = numComp - undercutDiscount;
-      displayPrice = Math.max(floorTarget, undercutTarget);
-      isHero = true;
-      ruleApplied = "COMPETITOR_UNDERCUT";
-    } else if (spread > 0) {
-      // Rule 4a: Tight Margin Match
-      displayPrice = numComp;
-      isHero = true;
-      ruleApplied = "TIGHT_MARGIN_MATCH";
-    } else {
-      // Rule 4b: Loss Prevention Fallback
-      displayPrice = Math.round((numCost * (1 + standardMarginRate)) / 10) * 10;
-      isHero = false;
-      ruleApplied = "LOSS_PREVENTION_FALLBACK";
-    }
-  } else {
-    // Rule 1: Standard Network Margin (MROUND 10)
-    displayPrice = Math.round((numCost * (1 + standardMarginRate)) / 10) * 10;
-    isHero = false;
-    ruleApplied = "STANDARD_MARGIN";
-  }
-
-  const cashbackRate = isHero ? heroCashbackRate : standardCashbackRate;
-  const margin = Math.max(0, displayPrice - numCost);
-  const cashbackAmount = Math.round(Math.max(0, margin * cashbackRate) * 100) / 100;
-  const profit = Math.round((displayPrice - numCost - cashbackAmount) * 100) / 100;
-
-  return {
-    displayPrice,
-    costPrice: numCost,
-    competitorPrice: numComp,
-    isHero,
-    cashbackRate,
-    cashbackAmount,
-    profit,
-    ruleApplied,
-  };
+  return calculateDataPlanPricing(
+    costPrice,
+    network,
+    competitorPrice,
+    customDisplayPrice,
+    overrideMode,
+    config,
+  );
 }
 
 export async function getPricingConfigCore() {
@@ -6963,14 +7477,7 @@ export async function getPricingConfigCore() {
     const docSnap = await db.collection("system_settings").doc("pricing_config").get();
     if (docSnap.exists) {
       const data = docSnap.data() || {};
-      return {
-        ...DEFAULT_PRICING_CONFIG,
-        ...data,
-        networks: {
-          ...DEFAULT_PRICING_CONFIG.networks,
-          ...(data.networks || {}),
-        },
-      };
+      return normalizeDataPricingConfig(data);
     }
   } catch (err) {
     logger.error("Error reading pricing_config:", err);
@@ -7569,20 +8076,23 @@ export async function seedPricingFromExcelCore() {
   return syncedCount;
 }
 
-const verifyAdmin = async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
-  if (!uid) {
-    throw new HttpsError("unauthenticated", "Authentication required.");
+const verifyAdmin = createVerifyAdmin({ db, HttpsError });
+
+let _adminService = null;
+function getAdminService() {
+  if (!_adminService) {
+    _adminService = createAdminService({
+      db,
+      auth: admin.auth(),
+      HttpsError,
+      getResendClient,
+      getResendFromAddress,
+      getPaywakaLogoAttachment,
+      logger,
+    });
   }
-  if (isEmulator) return uid;
-  const userSnap = await db.collection("users").doc(uid).get();
-  const userData = userSnap.data() || {};
-  if (userData.role !== "admin" && !userData.isAdmin) {
-    throw new HttpsError("permission-denied", "Admin privileges required.");
-  }
-  return uid;
-};
+  return _adminService;
+}
 
 // 6. FETCH DATA PLANS (Admin-Governed Materialized Catalog Reader in <30ms)
 export const clubkonnectFetchDataPlans = onCall(
@@ -7611,7 +8121,7 @@ export const clubkonnectFetchDataPlans = onCall(
 
 // ADMIN CALLABLES & EXPORTS
 export const adminSyncClubKonnect = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request);
+  await verifyAdmin(request, "pricing:write");
   const summary = await syncAllClubKonnectCatalogsCore();
   return {
     status: "success",
@@ -7829,15 +8339,40 @@ export const adminGetPricingConfig = onCall({ cors: true }, async (request) => {
 });
 
 export const adminUpdatePricingConfig = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request);
+  await verifyAdmin(request, "pricing:write");
   const { networks, undercutSpreadMin, undercutDiscount, largePlanThreshold, heroCashbackRate } =
     request.data || {};
-  const updateData = {};
-  if (networks) updateData.networks = networks;
+  const updateData = {
+    cashbackModel: DATA_CASHBACK_MODEL_VERSION,
+  };
+  if (networks && typeof networks === "object") {
+    const sanitizedNetworks = {};
+    for (const key of ["MTN", "GLO", "AIRTEL", "9MOBILE"]) {
+      if (networks[key] && typeof networks[key] === "object") {
+        const defNet = DEFAULT_PRICING_CONFIG.networks[key];
+        const marginRate = Number(networks[key].marginRate);
+        sanitizedNetworks[key] = {
+          marginRate: Number.isFinite(marginRate) ? Math.max(0, marginRate) : defNet.marginRate,
+          cashbackRate: clampDataProfitCashbackRate(
+            networks[key].cashbackRate,
+            DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+          ),
+        };
+      }
+    }
+    if (Object.keys(sanitizedNetworks).length > 0) {
+      updateData.networks = sanitizedNetworks;
+    }
+  }
   if (undercutSpreadMin !== undefined) updateData.undercutSpreadMin = Number(undercutSpreadMin);
   if (undercutDiscount !== undefined) updateData.undercutDiscount = Number(undercutDiscount);
   if (largePlanThreshold !== undefined) updateData.largePlanThreshold = Number(largePlanThreshold);
-  if (heroCashbackRate !== undefined) updateData.heroCashbackRate = Number(heroCashbackRate);
+  if (heroCashbackRate !== undefined) {
+    updateData.heroCashbackRate = clampDataProfitCashbackRate(
+      heroCashbackRate,
+      DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+    );
+  }
   updateData.updatedAt = admin.firestore.FieldValue.serverTimestamp();
 
   await db.collection("system_settings").doc("pricing_config").set(updateData, { merge: true });
@@ -7850,7 +8385,7 @@ export const adminUpdatePricingConfig = onCall({ cors: true }, async (request) =
 });
 
 export const adminUpdatePlanPrice = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request);
+  await verifyAdmin(request, "pricing:write");
   const { docId, competitorPrice, customDisplayPrice, overrideMode, isActive } = request.data || {};
   if (!docId) throw new HttpsError("invalid-argument", "Plan docId is required.");
 
@@ -7873,7 +8408,7 @@ export const adminUpdatePlanPrice = onCall({ cors: true }, async (request) => {
 });
 
 export const adminUpdateCablePackagePrice = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request);
+  await verifyAdmin(request, "pricing:write");
   const { docId, customDisplayPrice, isActive } = request.data || {};
   if (!docId) throw new HttpsError("invalid-argument", "Cable package docId is required.");
 
@@ -7899,7 +8434,7 @@ export const adminUpdateCablePackagePrice = onCall({ cors: true }, async (reques
 });
 
 export const adminSeedPricingFromExcel = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request);
+  await verifyAdmin(request, "pricing:write");
   const count = await seedPricingFromExcelCore();
   return { status: "success", message: `Seeded pricing logic and ${count} plan initial configurations.` };
 });
@@ -7938,14 +8473,123 @@ export const verifyPendingClubKonnectOrder = onCall({ cors: true }, async (reque
   }
   const { requestId, tx_ref, orderId } = request.data || {};
   const targetRef = String(requestId || tx_ref || "").trim();
-  if (!targetRef && !orderId) {
+  const cleanOrderId = String(orderId || "").trim();
+  if (!targetRef && !cleanOrderId) {
     throw new HttpsError("invalid-argument", "Transaction reference or OrderID is required.");
   }
+
+  let txSnap = targetRef
+    ? await db.collection("Transactions").doc(targetRef).get()
+    : null;
+  if ((!txSnap || !txSnap.exists) && cleanOrderId) {
+    const q = await db
+      .collection("Transactions")
+      .where("orderId", "==", cleanOrderId)
+      .limit(1)
+      .get();
+    if (!q.empty) txSnap = q.docs[0];
+  }
+  if (!txSnap || !txSnap.exists) {
+    return { status: "not_found", message: "Transaction not found for verification." };
+  }
+  const txOwner = txSnap.data()?.uid || txSnap.data()?.userId || "";
+  if (txOwner && txOwner !== uid && !isEmulator) {
+    await verifyAdmin(request);
+  }
+
   return await getCashbackService().reconcileClubKonnectOrderCore({
     requestId: targetRef,
-    orderId: String(orderId || "").trim(),
+    orderId: cleanOrderId,
   });
 });
+
+export const sweepPendingClubKonnectOrders = onSchedule(
+  {
+    schedule: "every 10 minutes",
+    timeZone: "Africa/Lagos",
+  },
+  async () => {
+    const pendingStatuses = [
+      "PENDING_PROVIDER_CALLBACK",
+      "PENDING",
+      "NETWORK_TIMEOUT_PENDING_REQUERY",
+    ];
+    const snap = await db
+      .collection("admin_pending_clubkonnect_orders")
+      .where("status", "in", pendingStatuses)
+      .limit(50)
+      .get();
+
+    if (snap.empty) {
+      return { checked: 0, settled: 0, refunded: 0, stillPending: 0, escalated: 0 };
+    }
+
+    const nowMs = Date.now();
+    const minAgeMs = 5 * 60 * 1000;
+    const maxAgeMs = 24 * 60 * 60 * 1000;
+    let settled = 0;
+    let refunded = 0;
+    let stillPending = 0;
+    let escalated = 0;
+
+    for (const docSnap of snap.docs) {
+      const data = docSnap.data() || {};
+      const requestId = String(data.requestId || data.tx_ref || docSnap.id).trim();
+      const orderId = String(data.orderId || "").trim();
+      const createdMs = data.createdAt?.toMillis
+        ? data.createdAt.toMillis()
+        : data.created_at
+          ? Date.parse(data.created_at)
+          : 0;
+
+      if (createdMs && nowMs - createdMs < minAgeMs) {
+        continue;
+      }
+
+      if (createdMs && nowMs - createdMs > maxAgeMs) {
+        await db.collection("manual_review_queue").doc(requestId).set(
+          {
+            requestId,
+            orderId: orderId || null,
+            uid: data.uid || null,
+            category: data.category || null,
+            provider: data.provider || null,
+            faceAmount: data.faceAmount || 0,
+            reason: "PENDING_CLUBKONNECT_EXCEEDED_24H",
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+        await docSnap.ref.set(
+          {
+            status: "MANUAL_REVIEW_REQUIRED",
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+        escalated++;
+        continue;
+      }
+
+      try {
+        const res = await getCashbackService().reconcileClubKonnectOrderCore({
+          requestId,
+          orderId,
+        });
+        if (res?.status === "completed") settled++;
+        else if (res?.status === "failed" || res?.status === "reversed") refunded++;
+        else stillPending++;
+      } catch (err) {
+        logger.error(`❌ [Pending Order Sweeper] Error reconciling ${requestId}:`, err?.message || err);
+      }
+    }
+
+    logger.info(
+      `🧹 [Pending ClubKonnect Sweeper]: total=${snap.size}, settled=${settled}, refunded=${refunded}, stillPending=${stillPending}, escalated=${escalated}`,
+    );
+    return { checked: snap.size, settled, refunded, stillPending, escalated };
+  },
+);
 
 export const clubkonnectCallback = onRequest({ cors: true }, async (req, res) => {
   const params = { ...(req.query || {}), ...(req.body || {}) };
@@ -7971,18 +8615,18 @@ export const clubkonnectCallback = onRequest({ cors: true }, async (req, res) =>
 });
 
 export const adminGetDashboardData = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request);
+  await verifyAdmin(request, "dashboard:read");
   return await getCashbackService().adminGetDashboardDataCore();
 });
 
 export const adminGetBillPricingConfig = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request);
+  await verifyAdmin(request, "pricing:read");
   const config = await getCashbackService().getBillPricingConfigCore(true);
   return { status: "success", config };
 });
 
 export const adminUpdateBillPricingConfig = onCall({ cors: true }, async (request) => {
-  const adminUid = await verifyAdmin(request);
+  const adminUid = await verifyAdmin(request, "pricing:write");
   const updates = request.data || {};
   const result = await getCashbackService().adminUpdateBillPricingConfigCore({
     adminUid,
@@ -8016,144 +8660,246 @@ export const fetchCablePackages = clubkonnectFetchCablePackages;
 export async function executeSubaccountSettlementBatch() {
   const now = admin.firestore.FieldValue.serverTimestamp();
   const isoNow = new Date().toISOString();
-  const dateKey = new Date().toISOString().split("T")[0];
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+  const dateKey = getLagosDateParts(new Date()).dateKey;
+  const runId = `RUN_${dateKey}_${crypto.randomBytes(4).toString("hex")}`;
   const merchantId = getFlutterwaveMerchantId();
+  const runLockRef = db.collection("settlement_runs").doc(dateKey);
 
-  logger.info(
-    `🚀 Starting Nightly Subaccount Settlement Batch for ${dateKey}...`,
-  );
+  // Acquire atomic distributed lock for this Africa/Lagos settlement date
+  const lockAcquired = await db.runTransaction(async (tx) => {
+    const lockSnap = await tx.get(runLockRef);
+    const lockData = lockSnap.exists ? lockSnap.data() || {} : {};
+    if (lockData.status === "IN_PROGRESS") {
+      const startedMs = lockData.startedAt?.toMillis ? lockData.startedAt.toMillis() : 0;
+      if (startedMs && Date.now() - startedMs < 15 * 60 * 1000) {
+        return false;
+      }
+    }
+    tx.set(
+      runLockRef,
+      {
+        dateKey,
+        runId,
+        status: "IN_PROGRESS",
+        startedAt: now,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+    return true;
+  });
 
-  const pendingSnap = await db
-    .collection("admin_pending_settlements")
-    .where("status", "==", "PENDING_SWEEP")
-    .get();
-
-  if (pendingSnap.empty) {
-    logger.info("ℹ️ No pending subaccount settlements found to sweep tonight.");
+  if (!lockAcquired) {
+    logger.warn(`🔒 Settlement batch already IN_PROGRESS for ${dateKey}; skipping duplicate trigger.`);
     return {
-      status: "success",
-      message: "No pending settlements to process",
+      status: "locked",
+      message: `Settlement run for ${dateKey} is already in progress.`,
       settledCount: 0,
       totalAmount: 0,
     };
   }
 
-  // Group pending debits by user accountReference
-  const grouped = {};
-  pendingSnap.docs.forEach((d) => {
-    const data = d.data();
-    const ref = data.accountReference || data.uid;
-    if (!grouped[ref]) {
-      grouped[ref] = {
-        accountReference: data.accountReference || "",
-        accountNumber: data.accountNumber || "",
-        bankCode: data.bankCode || "035",
-        bankName: data.bankName || "Wema Bank PLC",
-        barter_id: data.barter_id || "",
-        uid: data.uid,
-        userEmail: data.userEmail || "",
-        totalAmount: 0,
-        docIds: [],
-      };
-    }
-    grouped[ref].totalAmount += Number(data.amount || 0);
-    grouped[ref].docIds.push(d.id);
-  });
-
   let totalSettledAmount = 0;
   let settledSubaccountsCount = 0;
-  const batchLogRef = db
-    .collection("admin_daily_sweep_batches")
-    .doc(`BATCH_${dateKey}_${Date.now()}`);
 
-  for (const [refKey, group] of Object.entries(grouped)) {
-    const sweepRef = `PWK_SWEEP_${group.uid}_${Date.now()}`;
-    let sweepSuccess = false;
-    let flwResponse = null;
+  try {
+    logger.info(
+      `🚀 Starting Nightly Subaccount Settlement Batch for ${dateKey} (${runId})...`,
+    );
 
-    if (!group.accountReference) {
-      logger.error(
-        `❌ Nightly batch sweep skipped/failed for user ${group.uid}: Missing PSA accountReference`,
+    const pendingSnap = await db
+      .collection("admin_pending_settlements")
+      .where("status", "==", "PENDING_SWEEP")
+      .get();
+
+    if (pendingSnap.empty) {
+      logger.info("ℹ️ No pending subaccount settlements found to sweep tonight.");
+      await runLockRef.set(
+        { status: "COMPLETED", settledCount: 0, totalSettledAmount: 0, completedAt: now, updatedAt: now },
+        { merge: true },
       );
-      sweepSuccess = false;
-      flwResponse = { error: "Missing user PSA accountReference" };
-    } else {
-      // Live Flutterwave debit_subaccount call to pull funds from user subaccount into merchant pool
-      try {
-        const flwSecKey =
-          process.env.FLW_MSECRET_KEY || process.env.FLW_SECRET_KEY;
-        const res = await fetch("https://api.flutterwave.com/v3/transfers", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${flwSecKey}`,
-            "Content-Type": "application/json",
-            accept: "application/json",
-          },
-          body: JSON.stringify({
-            account_bank: "flutterwave",
-            account_number: merchantId,
-            amount: group.totalAmount,
-            currency: "NGN",
-            debit_currency: "NGN",
-            debit_subaccount: group.accountReference, // Sweeps directly from customer's PSA
-            narration: `PayWaka Daily Net Bill Settlement - ${group.userEmail}`,
-            reference: sweepRef,
-          }),
+      return {
+        status: "success",
+        message: "No pending settlements to process",
+        settledCount: 0,
+        totalAmount: 0,
+      };
+    }
+
+    // Atomically claim PENDING_SWEEP docs -> SWEEPING before calling Flutterwave
+    const claimedDocs = [];
+    for (const d of pendingSnap.docs) {
+      const claimed = await db.runTransaction(async (tx) => {
+        const fresh = await tx.get(d.ref);
+        if (!fresh.exists || fresh.data()?.status !== "PENDING_SWEEP") {
+          return null;
+        }
+        tx.update(d.ref, {
+          status: "SWEEPING",
+          sweepRunId: runId,
+          updatedAt: now,
         });
-        flwResponse = await res.json();
-        sweepSuccess =
-          flwResponse?.status === "success" ||
-          flwResponse?.status === "NEW" ||
-          flwResponse?.status === "PENDING";
-      } catch (err) {
+        return { id: d.id, data: fresh.data() };
+      });
+      if (claimed) claimedDocs.push(claimed);
+    }
+
+    if (claimedDocs.length === 0) {
+      await runLockRef.set(
+        { status: "COMPLETED", settledCount: 0, totalSettledAmount: 0, completedAt: now, updatedAt: now },
+        { merge: true },
+      );
+      return {
+        status: "success",
+        message: "No claimable pending settlements remained",
+        settledCount: 0,
+        totalAmount: 0,
+      };
+    }
+
+    // Group claimed debits by user accountReference
+    const grouped = {};
+    claimedDocs.forEach(({ id, data }) => {
+      const ref = data.accountReference || data.uid;
+      if (!grouped[ref]) {
+        grouped[ref] = {
+          accountReference: data.accountReference || "",
+          accountNumber: data.accountNumber || "",
+          bankCode: data.bankCode || "035",
+          bankName: data.bankName || "Wema Bank PLC",
+          barter_id: data.barter_id || "",
+          uid: data.uid,
+          userEmail: data.userEmail || "",
+          totalAmount: 0,
+          docIds: [],
+        };
+      }
+      grouped[ref].totalAmount += Number(data.amount || 0);
+      grouped[ref].docIds.push(id);
+    });
+
+    const batchLogRef = db
+      .collection("admin_daily_sweep_batches")
+      .doc(`BATCH_${dateKey}_${runId}`);
+
+    for (const [, group] of Object.entries(grouped)) {
+      const docDigest = crypto
+        .createHash("sha256")
+        .update(`${dateKey}:${group.uid}:${group.docIds.slice().sort().join(",")}`)
+        .digest("hex")
+        .slice(0, 12);
+      const sweepRef = `PWKSWEEP${dateKey.replace(/-/g, "")}${docDigest}`;
+      let sweepSuccess = false;
+      let flwResponse = null;
+
+      if (!group.accountReference) {
         logger.error(
-          `❌ Flutterwave sweep transfer failed for ${group.accountReference}:`,
-          err,
+          `❌ Nightly batch sweep skipped/failed for user ${group.uid}: Missing PSA accountReference`,
         );
         sweepSuccess = false;
-        flwResponse = { error: err.message };
+        flwResponse = { error: "Missing user PSA accountReference" };
+      } else {
+        // Live Flutterwave debit_subaccount call (v3) with deterministic reference
+        try {
+          const flwSecKey =
+            process.env.FLW_MSECRET_KEY || process.env.FLW_SECRET_KEY;
+          const res = await fetch("https://api.flutterwave.com/v3/transfers", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${flwSecKey}`,
+              "Content-Type": "application/json",
+              accept: "application/json",
+            },
+            body: JSON.stringify({
+              account_bank: "flutterwave",
+              account_number: merchantId,
+              amount: group.totalAmount,
+              currency: "NGN",
+              debit_currency: "NGN",
+              debit_subaccount: group.accountReference, // Sweeps directly from customer's PSA
+              narration: `PayWaka Daily Net Bill Settlement - ${group.userEmail}`,
+              reference: sweepRef,
+            }),
+          });
+          flwResponse = await res.json();
+          sweepSuccess =
+            flwResponse?.status === "success" ||
+            flwResponse?.status === "NEW" ||
+            flwResponse?.status === "PENDING";
+        } catch (err) {
+          logger.error(
+            `❌ Flutterwave sweep transfer failed for ${group.accountReference}:`,
+            err,
+          );
+          sweepSuccess = false;
+          flwResponse = { error: err.message };
+        }
+      }
+
+      // Update the claimed settlements in Firestore
+      const batch = db.batch();
+      group.docIds.forEach((docId) => {
+        const docRef = db.collection("admin_pending_settlements").doc(docId);
+        batch.update(docRef, {
+          status: sweepSuccess ? "SETTLED_SUCCESSFULLY" : "SWEEP_FAILED",
+          sweepRef,
+          sweepRunId: runId,
+          sweepResponse: flwResponse,
+          settledAt: now,
+          settled_at: isoNow,
+        });
+      });
+      await batch.commit();
+
+      if (sweepSuccess) {
+        totalSettledAmount += group.totalAmount;
+        settledSubaccountsCount++;
       }
     }
 
-    // Update the pending settlements in Firestore
-    const batch = db.batch();
-    group.docIds.forEach((docId) => {
-      const docRef = db.collection("admin_pending_settlements").doc(docId);
-      batch.update(docRef, {
-        status: sweepSuccess ? "SETTLED_SUCCESSFULLY" : "SWEEP_FAILED",
-        sweepRef,
-        sweepResponse: flwResponse,
-        settledAt: now,
-        settled_at: isoNow,
-      });
+    await batchLogRef.set({
+      dateKey,
+      runId,
+      totalSettledAmount,
+      settledSubaccountsCount,
+      totalItems: claimedDocs.length,
+      merchantId,
+      createdAt: now,
+      created_at: isoNow,
     });
-    await batch.commit();
 
-    if (sweepSuccess) {
-      totalSettledAmount += group.totalAmount;
-      settledSubaccountsCount++;
-    }
+    await runLockRef.set(
+      {
+        status: "COMPLETED",
+        settledCount: settledSubaccountsCount,
+        totalSettledAmount,
+        completedAt: now,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+
+    logger.info(
+      `✅ Daily Subaccount Settlement Batch Finished. Total: ₦${totalSettledAmount} across ${settledSubaccountsCount} subaccounts.`,
+    );
+    return {
+      status: "success",
+      settledCount: settledSubaccountsCount,
+      totalAmount: totalSettledAmount,
+    };
+  } catch (batchErr) {
+    await runLockRef
+      .set(
+        {
+          status: "FAILED",
+          error: batchErr?.message || String(batchErr),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      )
+      .catch(() => { });
+    throw batchErr;
   }
-
-  await batchLogRef.set({
-    dateKey,
-    totalSettledAmount,
-    settledSubaccountsCount,
-    totalItems: pendingSnap.size,
-    merchantId,
-    createdAt: now,
-    created_at: isoNow,
-  });
-
-  logger.info(
-    `✅ Daily Subaccount Settlement Batch Finished. Total: ₦${totalSettledAmount} across ${settledSubaccountsCount} subaccounts.`,
-  );
-  return {
-    status: "success",
-    settledCount: settledSubaccountsCount,
-    totalAmount: totalSettledAmount,
-  };
 }
 
 // 7. SCHEDULED DAILY SWEEP CRON (23:59 Daily Lagos Time)
@@ -8171,6 +8917,7 @@ export const nightlyConsolidatedSubaccountSweep = onSchedule(
 export const adminTriggerDailySettlement = onCall(
   { cors: true },
   async (request) => {
+    await verifyAdmin(request, "settlement:run");
     return await executeSubaccountSettlementBatch();
   },
 );
@@ -8288,7 +9035,7 @@ export async function redeemMealCouponCore({ uid, couponId, pin, idempotencyKey,
       if (couponSnap.exists) {
         resolvedCampSnap = couponSnap;
         campaignRef = couponRef;
-      } else if (DEMO_OFFERS_CATALOG[couponId]) {
+      } else if (process.env.FUNCTIONS_EMULATOR === "true" && DEMO_OFFERS_CATALOG[couponId]) {
         catalogFallback = DEMO_OFFERS_CATALOG[couponId];
       }
     }
@@ -8387,6 +9134,7 @@ export async function redeemMealCouponCore({ uid, couponId, pin, idempotencyKey,
       throw new HttpsError("not-found", "User account not found.");
     }
     const userData = userDoc.data() || {};
+    assertAccountNotFrozen(userData);
     const currentPoints = Number(userData.points || 0);
     if (currentPoints < pointsCost) {
       throw new HttpsError(
@@ -11042,7 +11790,139 @@ export const updateMerchantCampaignBudget = onCall({ cors: true, timeoutSeconds:
 });
 
 /**
- * Stage 4 Admin Provisioning Core: Creates Firebase Auth user & configures Firestore users/{uid}.
+ * Stage 4 Admin Candidate Lookup: Checks whether an email (or canonical alias)
+ * already belongs to a PayWaka user so admin provisioning locks the password input
+ * and reconciles merchant access onto the existing account seamlessly.
+ */
+export async function adminLookupMerchantCandidateCore({ callerUid, email }) {
+  if (!callerUid) {
+    throw new HttpsError("unauthenticated", "Authentication required for admin lookup.");
+  }
+  const adminSnap = await db.collection("users").doc(callerUid).get();
+  if (!adminSnap.exists) {
+    throw new HttpsError("permission-denied", "Caller profile not found.");
+  }
+  const adminData = adminSnap.data() || {};
+  const isAdmin = adminData.role === "admin" || adminData.isAdmin === true;
+  if (!isAdmin) {
+    throw new HttpsError("permission-denied", "Only platform administrators can look up merchant candidates.");
+  }
+
+  const rawEmail = String(email || "").trim();
+  const emailCheck = validateAndCanonicalizeEmail(rawEmail);
+  if (!emailCheck.valid) {
+    return {
+      exists: false,
+      validEmail: false,
+      errorCode: emailCheck.code,
+      message: emailCheck.message,
+    };
+  }
+
+  const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
+  let matchedUid = null;
+  let authUser = null;
+  let existingUserDoc = null;
+
+  // 1. Check Firebase Auth (normalized and canonical)
+  try {
+    authUser = await admin.auth().getUserByEmail(emailCheck.normalizedEmail);
+    matchedUid = authUser.uid;
+  } catch (err) {
+    if (err?.code !== "auth/user-not-found") {
+      logger.warn("[AdminLookup] Auth lookup notice:", err?.message || err);
+    }
+  }
+
+  if (!matchedUid && emailCheck.canonicalEmail !== emailCheck.normalizedEmail) {
+    try {
+      authUser = await admin.auth().getUserByEmail(emailCheck.canonicalEmail);
+      matchedUid = authUser.uid;
+    } catch {
+      // Ignore if canonical alias has no Auth record
+    }
+  }
+
+  // 2. Check unique_emails canonical lock
+  if (!matchedUid) {
+    const lockSnap = await db.collection("unique_emails").doc(canonicalHash).get();
+    if (lockSnap.exists && lockSnap.data()?.uid) {
+      matchedUid = lockSnap.data().uid;
+    }
+  }
+
+  // 3. Fallback scan across users collection
+  if (!matchedUid) {
+    const [canonSnap, userEmailSnap, emailSnap] = await Promise.all([
+      db.collection("users").where("canonicalEmail", "==", emailCheck.canonicalEmail).limit(1).get(),
+      db.collection("users").where("userEmail", "==", emailCheck.normalizedEmail).limit(1).get(),
+      db.collection("users").where("email", "==", emailCheck.canonicalEmail).limit(1).get(),
+    ]);
+    const hit = canonSnap.docs[0] || userEmailSnap.docs[0] || emailSnap.docs[0] || null;
+    if (hit) {
+      matchedUid = hit.id;
+      existingUserDoc = hit.data() || {};
+    }
+  }
+
+  if (!matchedUid) {
+    return {
+      exists: false,
+      validEmail: true,
+      normalizedEmail: emailCheck.normalizedEmail,
+      canonicalEmail: emailCheck.canonicalEmail,
+    };
+  }
+
+  if (!existingUserDoc) {
+    const userSnap = await db.collection("users").doc(matchedUid).get().catch(() => null);
+    existingUserDoc = userSnap?.exists ? userSnap.data() || {} : {};
+  }
+  if (!authUser) {
+    authUser = await admin.auth().getUser(matchedUid).catch(() => null);
+  }
+
+  const fullNameFromDoc = `${existingUserDoc?.firstName || ""} ${existingUserDoc?.lastName || ""}`.trim();
+  return {
+    exists: true,
+    validEmail: true,
+    uid: matchedUid,
+    email: existingUserDoc?.userEmail || authUser?.email || emailCheck.normalizedEmail,
+    canonicalEmail: emailCheck.canonicalEmail,
+    displayName:
+      existingUserDoc?.cashierName ||
+      existingUserDoc?.userName ||
+      fullNameFromDoc ||
+      authUser?.displayName ||
+      "",
+    firstName: existingUserDoc?.firstName || "",
+    lastName: existingUserDoc?.lastName || "",
+    userPhone: existingUserDoc?.userPhone || authUser?.phoneNumber || "",
+    currentRole: existingUserDoc?.role || "user",
+    isVendor: existingUserDoc?.role === "vendor" || existingUserDoc?.isVendor === true,
+    currentVendorId: existingUserDoc?.vendorId || null,
+    currentVendorRole: existingUserDoc?.vendorRole || null,
+    currentVendorBranch: existingUserDoc?.vendorBranch || null,
+    hasWallet: Boolean(existingUserDoc?.accountNumber || existingUserDoc?.accountReference),
+    accountNumber: existingUserDoc?.accountNumber || null,
+    bankName: existingUserDoc?.bankName || null,
+  };
+}
+
+export const adminLookupMerchantCandidate = onCall({ cors: true }, async (request) => {
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+  const callerUid =
+    request.auth?.uid || (isEmulator && !request.auth ? request.data?.testCallerUid : null);
+  if (!callerUid) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const { email } = request.data || {};
+  return await adminLookupMerchantCandidateCore({ callerUid, email });
+});
+
+/**
+ * Stage 4 Admin Provisioning Core: Reconciles merchant privileges onto an existing user
+ * (without altering their password or wallet) OR creates a dual Customer+Wallet + Merchant account.
  * Restricted strictly to platform administrators (role === 'admin' || isAdmin === true).
  */
 export async function adminProvisionVendorUserCore({
@@ -11050,6 +11930,7 @@ export async function adminProvisionVendorUserCore({
   email,
   password,
   fullName,
+  phone,
   targetVendorId,
   vendorRole = "cashier",
   vendorBranch = "Main Branch",
@@ -11067,11 +11948,9 @@ export async function adminProvisionVendorUserCore({
     throw new HttpsError("permission-denied", "Only platform administrators can provision vendor users.");
   }
 
-  if (!email || typeof email !== "string" || !email.includes("@")) {
-    throw new HttpsError("invalid-argument", "Valid email address is required.");
-  }
-  if (!password || typeof password !== "string" || password.length < 6) {
-    throw new HttpsError("invalid-argument", "Password must be at least 6 characters long.");
+  const emailCheck = validateAndCanonicalizeEmail(String(email || "").trim());
+  if (!emailCheck.valid) {
+    throw new HttpsError("invalid-argument", emailCheck.message, { code: emailCheck.code });
   }
   if (!targetVendorId || typeof targetVendorId !== "string" || !targetVendorId.trim()) {
     throw new HttpsError("invalid-argument", "Valid targetVendorId is required.");
@@ -11079,7 +11958,13 @@ export async function adminProvisionVendorUserCore({
 
   const cleanRole = ["owner", "manager", "cashier"].includes(vendorRole) ? vendorRole : "cashier";
   const cleanVendorId = targetVendorId.trim();
+  const cleanBranch = vendorBranch?.trim() || "Main Branch";
   const cleanName = fullName?.trim() || "Store Staff";
+  const nameParts = cleanName.split(/\s+/).filter(Boolean);
+  const derivedFirstName = nameParts[0] || "PayWaka";
+  const derivedLastName = nameParts.slice(1).join(" ") || "Merchant";
+  const cleanPhone = typeof phone === "string" && phone.trim() ? phone.trim() : "";
+  const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
 
   // Check if vendor exists in meal_vendors (or auto-create stub if requested)
   const vendorRef = db.collection("meal_vendors").doc(cleanVendorId);
@@ -11088,58 +11973,201 @@ export async function adminProvisionVendorUserCore({
     await vendorRef.set({
       id: cleanVendorId,
       name: cleanVendorId,
-      branches: [vendorBranch?.trim() || "Main Branch"],
+      branches: [cleanBranch],
       isActive: true,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
   }
 
-  // Create or retrieve Auth User
-  let authUser;
+  // Locate existing user across Auth, unique_emails, and users collection
+  let authUser = null;
+  let isExistingUser = false;
   try {
-    authUser = await admin.auth().getUserByEmail(email.trim().toLowerCase());
-    await admin.auth().updateUser(authUser.uid, {
-      password: password,
-      displayName: cleanName,
-    });
+    authUser = await admin.auth().getUserByEmail(emailCheck.normalizedEmail);
+    isExistingUser = true;
   } catch (err) {
-    if (err.code === "auth/user-not-found") {
-      authUser = await admin.auth().createUser({
-        email: email.trim().toLowerCase(),
-        password: password,
-        displayName: cleanName,
-      });
-    } else {
-      throw new HttpsError("internal", `Auth creation failed: ${err.message}`);
+    if (err?.code !== "auth/user-not-found") {
+      throw new HttpsError("internal", `Auth lookup failed: ${err.message}`);
     }
   }
 
-  // Write authoritative profile to users/{uid}
+  if (!authUser && emailCheck.canonicalEmail !== emailCheck.normalizedEmail) {
+    try {
+      authUser = await admin.auth().getUserByEmail(emailCheck.canonicalEmail);
+      isExistingUser = true;
+    } catch {
+      // Ignore if canonical alias has no Auth record
+    }
+  }
+
+  if (!authUser) {
+    const lockSnap = await db.collection("unique_emails").doc(canonicalHash).get();
+    if (lockSnap.exists && lockSnap.data()?.uid) {
+      authUser = await admin.auth().getUser(lockSnap.data().uid).catch(() => null);
+      if (authUser) isExistingUser = true;
+    }
+  }
+
+  if (isExistingUser && authUser) {
+    // Existing User Sync: preserve password & existing credentials; only backfill missing metadata
+    const authUpdates = {};
+    if (!authUser.displayName && cleanName) authUpdates.displayName = cleanName;
+    if (!authUser.emailVerified) authUpdates.emailVerified = true;
+    if (Object.keys(authUpdates).length > 0) {
+      await admin.auth().updateUser(authUser.uid, authUpdates).catch((uErr) => {
+        logger.warn("[ProvisionSync] Non-fatal Auth metadata sync notice:", uErr?.message || uErr);
+      });
+    }
+  } else {
+    // Brand-New User: password required, verified for immediate Customer & Merchant sign-in
+    if (!password || typeof password !== "string" || password.length < 6) {
+      throw new HttpsError("invalid-argument", "Password must be at least 6 characters long for new merchant users.");
+    }
+    try {
+      authUser = await admin.auth().createUser({
+        email: emailCheck.normalizedEmail,
+        password,
+        displayName: cleanName,
+        emailVerified: true,
+      });
+    } catch (createErr) {
+      throw new HttpsError("internal", `Auth creation failed: ${createErr.message}`);
+    }
+  }
+
   const userRef = db.collection("users").doc(authUser.uid);
-  await userRef.set(
+  const existingSnap = await userRef.get();
+  const existingData = existingSnap.exists ? existingSnap.data() || {} : {};
+
+  const finalFirstName = existingData.firstName || derivedFirstName;
+  const finalLastName = existingData.lastName || derivedLastName;
+  const finalPhone = existingData.userPhone || cleanPhone || authUser.phoneNumber || "08000000000";
+  const finalEmail = existingData.userEmail || authUser.email || emailCheck.normalizedEmail;
+  const preserveAdminRole = existingData.role === "admin" || existingData.isAdmin === true;
+  const resolvedRole = preserveAdminRole ? "admin" : "vendor";
+  const referralCode = existingData.referralCode || (await getUniqueCode());
+
+  // Claim canonical email lock cleanly
+  await db.collection("unique_emails").doc(canonicalHash).set(
     {
       uid: authUser.uid,
-      userEmail: email.trim().toLowerCase(),
-      userName: cleanName,
-      cashierName: cleanName,
-      role: "vendor",
-      vendorId: cleanVendorId,
-      vendorRole: cleanRole,
-      vendorBranch: vendorBranch?.trim() || "Main Branch",
-      isProvisionedByAdmin: true,
-      provisionedAt: admin.firestore.FieldValue.serverTimestamp(),
+      canonicalEmail: emailCheck.canonicalEmail,
+      rawEmail: finalEmail.toLowerCase(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     },
-    { merge: true }
+    { merge: true },
   );
+
+  // Merge/write authoritative dual Customer + Merchant profile (preserving balances & security fields)
+  const profileUpdates = {
+    uid: authUser.uid,
+    firstName: finalFirstName,
+    lastName: finalLastName,
+    userEmail: finalEmail.toLowerCase(),
+    canonicalEmail: emailCheck.canonicalEmail,
+    canonicalEmailHash: canonicalHash,
+    userName: existingData.userName || cleanName,
+    cashierName: cleanName,
+    userPhone: finalPhone,
+    role: resolvedRole,
+    isVendor: true,
+    vendorId: cleanVendorId,
+    vendorRole: cleanRole,
+    vendorBranch: cleanBranch,
+    referralCode,
+    referralHandled: true,
+    skipTriggerWalletProvision: true,
+    isProvisionedByAdmin: true,
+    provisionedAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+
+  if (!existingSnap.exists) {
+    Object.assign(profileUpdates, {
+      refferalsCount: 0,
+      streak: 0,
+      points: 0,
+      twoFactor: false,
+      marketingOptIn: true,
+      notificationsEnabled: true,
+      termsAccepted: true,
+      privacyAccepted: true,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  }
+
+  await userRef.set(profileUpdates, { merge: true });
+
+  // Ensure standard customer preferences & achievements exist
+  await Promise.allSettled([
+    userRef.collection("preferences").doc(authUser.uid).set(
+      {
+        email: true,
+        push: true,
+        sms: false,
+        marketing: true,
+        surveys: true,
+        rewards: true,
+        loginAlerts: false,
+        sessionTimeout: null,
+      },
+      { merge: true },
+    ),
+    userRef.collection("achievements").doc("stats").set(
+      {
+        firstSurvey: 0,
+        pointsEarned: 0,
+        billPayer: 0,
+        referralMaster: 0,
+      },
+      { merge: true },
+    ),
+  ]);
+
+  // Provision Flutterwave Wallet & Virtual Account if user doesn't have one yet
+  let walletProvisioned = Boolean(existingData.accountNumber || existingData.accountReference);
+  let resolvedAccountNumber = existingData.accountNumber || null;
+
+  if (!walletProvisioned && finalEmail && finalPhone && finalFirstName && finalLastName) {
+    try {
+      const walletRes = await createWallet(
+        finalEmail,
+        finalPhone,
+        finalFirstName,
+        finalLastName,
+        "NG",
+        authUser.uid,
+      );
+      if (walletRes && walletRes.status === "success") {
+        walletProvisioned = true;
+        if (walletRes.accountNumber) {
+          resolvedAccountNumber = walletRes.accountNumber;
+        } else if (walletRes.accountReference) {
+          const vaRes = await createVirtualAccount(walletRes.accountReference, authUser.uid);
+          if (vaRes?.accountNumber) {
+            resolvedAccountNumber = vaRes.accountNumber;
+          }
+        }
+      }
+    } catch (walletErr) {
+      logger.warn(
+        `[ProvisionDual] Non-fatal wallet provisioning notice for ${authUser.uid}:`,
+        walletErr?.message || walletErr,
+      );
+    }
+  }
 
   return {
     success: true,
     uid: authUser.uid,
-    email: email.trim().toLowerCase(),
+    email: finalEmail.toLowerCase(),
+    isExistingUser,
+    passwordChanged: !isExistingUser,
+    walletProvisioned,
+    accountNumber: resolvedAccountNumber,
     vendorId: cleanVendorId,
     vendorRole: cleanRole,
-    vendorBranch: vendorBranch?.trim() || "Main Branch",
+    vendorBranch: cleanBranch,
     cashierName: cleanName,
   };
 }
@@ -11150,12 +12178,13 @@ export const adminProvisionVendorUser = onCall({ cors: true, timeoutSeconds: 300
   if (!callerUid) {
     throw new HttpsError("unauthenticated", "Authentication required for admin provisioning.");
   }
-  const { email, password, fullName, targetVendorId, vendorRole, vendorBranch } = request.data || {};
+  const { email, password, fullName, phone, targetVendorId, vendorRole, vendorBranch } = request.data || {};
   return await adminProvisionVendorUserCore({
     callerUid,
     email,
     password,
     fullName,
+    phone,
     targetVendorId,
     vendorRole,
     vendorBranch,
@@ -12301,3 +13330,1509 @@ export const finalizePublicOffersVerificationRun = onCall({ cors: true, timeoutS
   return await finalizePublicOffersVerificationRunCore({ adminUid, runId });
 });
 
+
+// =========================================================================
+// SERVER-SIDE RFC 6238 TOTP 2FA (Works in both Emulator & Production)
+// =========================================================================
+
+const TOTP_MAX_ATTEMPTS = 5;
+const TOTP_LOCKOUT_MS = 15 * 60 * 1000;
+const TOTP_REAUTH_WINDOW_SECONDS = 5 * 60;
+
+async function isEmailVerifiedForRequest(request, uid) {
+  if (request.auth?.token?.email_verified === true) return true;
+  try {
+    const authUser = await admin.auth().getUser(uid);
+    return Boolean(authUser?.emailVerified);
+  } catch {
+    return false;
+  }
+}
+
+export const initTotpSetup = onCall(
+  { cors: true, secrets: ALL_PIN_SECRETS },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) {
+      throw new HttpsError("unauthenticated", "Sign in required to configure 2FA.");
+    }
+
+    const emailVerified = await isEmailVerifiedForRequest(request, uid);
+    if (!emailVerified) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Please verify your email address before enabling 2FA.",
+      );
+    }
+
+    const authTime = Number(request.auth?.token?.auth_time || 0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (authTime > 0 && nowSec - authTime > TOTP_REAUTH_WINDOW_SECONDS) {
+      throw new HttpsError(
+        "failed-precondition",
+        "REAUTH_REQUIRED: For your security, please confirm your password before configuring 2FA.",
+      );
+    }
+
+    const totpDocRef = db
+      .collection("users")
+      .doc(uid)
+      .collection("private_security")
+      .doc("totp");
+    const existingSnap = await totpDocRef.get();
+    if (existingSnap.exists && existingSnap.data()?.status === "enabled") {
+      throw new HttpsError(
+        "failed-precondition",
+        "Two-factor authentication is already enabled on this account.",
+      );
+    }
+
+    const secretBase32 = generateTotpSecret(20);
+    const encryptedSecret = encryptSecret(secretBase32, getTotpEncryptionKey());
+    const userDocSnap = await db.collection("users").doc(uid).get();
+    const userData = userDocSnap.exists ? userDocSnap.data() || {} : {};
+    const accountLabel =
+      request.auth?.token?.email ||
+      userData.userEmail ||
+      userData.userName ||
+      uid;
+
+    await totpDocRef.set({
+      status: "pending",
+      encryptedSecret,
+      attempts: 0,
+      lockedUntil: null,
+      lastUsedStep: null,
+      recoveryCodes: [],
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    const otpauthUri = buildOtpAuthUri({
+      secret: secretBase32,
+      accountLabel,
+      issuer: "PayWaka",
+    });
+
+    return {
+      status: "pending",
+      otpauthUri,
+      manualKey: secretBase32,
+      issuer: "PayWaka",
+    };
+  },
+);
+
+export const confirmTotpEnrollment = onCall(
+  { cors: true, secrets: ALL_PIN_SECRETS },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) {
+      throw new HttpsError("unauthenticated", "Sign in required to confirm 2FA.");
+    }
+
+    const code = String(request.data?.code || "").replace(/\D/g, "").slice(0, 6);
+    if (code.length !== 6) {
+      throw new HttpsError("invalid-argument", "Please enter a valid 6-digit code.");
+    }
+
+    const totpDocRef = db
+      .collection("users")
+      .doc(uid)
+      .collection("private_security")
+      .doc("totp");
+    const totpSnap = await totpDocRef.get();
+    if (!totpSnap.exists || !totpSnap.data()?.encryptedSecret) {
+      throw new HttpsError(
+        "failed-precondition",
+        "No active 2FA setup session found. Please restart setup.",
+      );
+    }
+
+    const totpData = totpSnap.data() || {};
+    const nowMs = Date.now();
+    if (totpData.lockedUntil && Number(totpData.lockedUntil) > nowMs) {
+      const waitMins = Math.max(1, Math.ceil((Number(totpData.lockedUntil) - nowMs) / 60000));
+      throw new HttpsError(
+        "resource-exhausted",
+        `Too many failed verification attempts. Try again in ${waitMins} minute(s).`,
+      );
+    }
+
+    const secretBase32 = decryptSecret(totpData.encryptedSecret, getTotpEncryptionKey());
+    const check = verifyTotpCode({
+      secretBase32,
+      token: code,
+      window: 1,
+      lastUsedStep: totpData.lastUsedStep ?? null,
+    });
+
+    if (!check.valid) {
+      const nextAttempts = Number(totpData.attempts || 0) + 1;
+      const shouldLock = nextAttempts >= TOTP_MAX_ATTEMPTS;
+      await totpDocRef.update({
+        attempts: nextAttempts,
+        lockedUntil: shouldLock ? nowMs + TOTP_LOCKOUT_MS : null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      throw new HttpsError(
+        "invalid-argument",
+        check.replayed
+          ? "This code was already used. Wait for the next 30-second code."
+          : "Incorrect or expired 6-digit code. Check your authenticator app and try again.",
+      );
+    }
+
+    const { plainCodes, hashedCodes } = generateRecoveryCodes(8, getTotpEncryptionKey());
+    const authTime = Number(request.auth?.token?.auth_time || Math.floor(nowMs / 1000));
+
+    await Promise.all([
+      totpDocRef.update({
+        status: "enabled",
+        attempts: 0,
+        lockedUntil: null,
+        lastUsedStep: check.matchedStep,
+        recoveryCodes: hashedCodes,
+        lastVerifiedAuthTime: authTime,
+        enabledAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      db.collection("users").doc(uid).set(
+        {
+          twoFactorEnabled: true,
+          twoFactor: true,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      ),
+      db.collection("users").doc(uid).collection("preferences").doc(uid).set(
+        { twoFactor: true },
+        { merge: true },
+      ),
+    ]);
+
+    await notifyUserSafe({
+      uid,
+      title: "Two-Factor Authentication Enabled",
+      message: "Authenticator 2FA is now protecting your PayWaka account.",
+      type: "alert",
+      category: "security",
+      details: "Authenticator app verified",
+      link: "/settings",
+    });
+
+    return {
+      status: "enrolled",
+      recoveryCodes: plainCodes,
+      verifiedAuthTime: authTime,
+    };
+  },
+);
+
+export const verifyTotpLoginCode = onCall(
+  { cors: true, secrets: ALL_PIN_SECRETS },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+
+    const rawCode = String(request.data?.code || "").trim();
+    if (!rawCode) {
+      throw new HttpsError("invalid-argument", "Please enter your 6-digit authenticator code or a recovery code.");
+    }
+
+    const totpDocRef = db
+      .collection("users")
+      .doc(uid)
+      .collection("private_security")
+      .doc("totp");
+    const totpSnap = await totpDocRef.get();
+    if (!totpSnap.exists || totpSnap.data()?.status !== "enabled") {
+      throw new HttpsError("failed-precondition", "2FA is not active on this account.");
+    }
+
+    const totpData = totpSnap.data() || {};
+    const nowMs = Date.now();
+    if (totpData.lockedUntil && Number(totpData.lockedUntil) > nowMs) {
+      const waitMins = Math.max(1, Math.ceil((Number(totpData.lockedUntil) - nowMs) / 60000));
+      throw new HttpsError(
+        "resource-exhausted",
+        `Too many failed attempts. Please wait ${waitMins} minute(s) before trying again.`,
+      );
+    }
+
+    const secretBase32 = decryptSecret(totpData.encryptedSecret, getTotpEncryptionKey());
+    const digitsOnly = rawCode.replace(/\D/g, "");
+    let valid = false;
+    let usedRecoveryCode = false;
+    let nextStep = totpData.lastUsedStep ?? null;
+    let nextRecoveryCodes = totpData.recoveryCodes || [];
+
+    if (/^\d{6}$/.test(rawCode) || (digitsOnly.length === 6 && !/[a-zA-Z]/.test(rawCode))) {
+      const check = verifyTotpCode({
+        secretBase32,
+        token: digitsOnly,
+        window: 1,
+        lastUsedStep: totpData.lastUsedStep ?? null,
+      });
+      if (check.valid) {
+        valid = true;
+        nextStep = check.matchedStep;
+      } else if (check.replayed) {
+        throw new HttpsError(
+          "invalid-argument",
+          "This authenticator code was already used. Wait for the next code.",
+        );
+      }
+    } else {
+      const recCheck = consumeRecoveryCode(
+        rawCode,
+        totpData.recoveryCodes || [],
+        getTotpEncryptionKey(),
+      );
+      if (recCheck.valid) {
+        valid = true;
+        usedRecoveryCode = true;
+        nextRecoveryCodes = recCheck.updatedCodes;
+      }
+    }
+
+    if (!valid) {
+      const nextAttempts = Number(totpData.attempts || 0) + 1;
+      const shouldLock = nextAttempts >= TOTP_MAX_ATTEMPTS;
+      await totpDocRef.update({
+        attempts: nextAttempts,
+        lockedUntil: shouldLock ? nowMs + TOTP_LOCKOUT_MS : null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      throw new HttpsError(
+        "invalid-argument",
+        "Incorrect verification code. Check your authenticator app and try again.",
+      );
+    }
+
+    const authTime = Number(request.auth?.token?.auth_time || Math.floor(nowMs / 1000));
+    await totpDocRef.update({
+      attempts: 0,
+      lockedUntil: null,
+      lastUsedStep: nextStep,
+      recoveryCodes: nextRecoveryCodes,
+      lastVerifiedAuthTime: authTime,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    const remainingRecoveryCodes = Array.isArray(nextRecoveryCodes)
+      ? nextRecoveryCodes.filter((c) => !c?.used).length
+      : 0;
+
+    return {
+      verified: true,
+      usedRecoveryCode,
+      remainingRecoveryCodes,
+      verifiedAuthTime: authTime,
+    };
+  },
+);
+
+export const disableTotp = onCall(
+  { cors: true, secrets: ALL_PIN_SECRETS },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) {
+      throw new HttpsError("unauthenticated", "Sign in required to manage 2FA.");
+    }
+
+    const totpDocRef = db
+      .collection("users")
+      .doc(uid)
+      .collection("private_security")
+      .doc("totp");
+    const totpSnap = await totpDocRef.get();
+
+    const code = String(request.data?.code || "").trim();
+    const authTime = Number(request.auth?.token?.auth_time || 0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const recentlyReauthenticated = authTime > 0 && nowSec - authTime <= TOTP_REAUTH_WINDOW_SECONDS;
+
+    let authorized = recentlyReauthenticated;
+    if (!authorized && code && totpSnap.exists && totpSnap.data()?.encryptedSecret) {
+      const totpData = totpSnap.data() || {};
+      const secretBase32 = decryptSecret(totpData.encryptedSecret, getTotpEncryptionKey());
+      const digitsOnly = code.replace(/\D/g, "");
+      if (digitsOnly.length === 6 && !/[a-zA-Z]/.test(code)) {
+        authorized = verifyTotpCode({ secretBase32, token: digitsOnly, window: 1 }).valid;
+      } else {
+        authorized = consumeRecoveryCode(
+          code,
+          totpData.recoveryCodes || [],
+          getTotpEncryptionKey(),
+        ).valid;
+      }
+      if (!authorized) {
+        throw new HttpsError("invalid-argument", "Incorrect authenticator code.");
+      }
+    }
+
+    if (!authorized) {
+      throw new HttpsError(
+        "failed-precondition",
+        "REAUTH_REQUIRED: Please enter your current 6-digit authenticator code or confirm your password to disable 2FA.",
+      );
+    }
+
+    await Promise.all([
+      totpDocRef.delete().catch(() => { }),
+      db.collection("users").doc(uid).set(
+        {
+          twoFactorEnabled: false,
+          twoFactor: false,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      ),
+      db.collection("users").doc(uid).collection("preferences").doc(uid).set(
+        { twoFactor: false },
+        { merge: true },
+      ),
+    ]);
+
+    await notifyUserSafe({
+      uid,
+      title: "Two-Factor Authentication Disabled",
+      message: "Authenticator 2FA was turned off on your PayWaka account. Re-enable it anytime in Settings.",
+      type: "alert",
+      category: "security",
+      details: "Authenticator removed",
+      link: "/settings",
+    });
+
+    return { status: "disabled" };
+  },
+);
+
+// =========================================================================
+// ADMIN PUSH & IN-APP NOTIFICATION CAMPAIGNS
+// =========================================================================
+
+async function assertAdminCaller(request, requiredPermission = "notifications:send") {
+  return await verifyAdmin(request, requiredPermission);
+}
+
+export const adminSendNotification = onCall({ cors: true }, async (request) => {
+  const adminUid = await assertAdminCaller(request);
+  const {
+    targetMode = "all",
+    targetIdentifier = "",
+    title = "",
+    message = "",
+    type = "info",
+    details = "",
+    link = "/Notifications",
+    sendPush = true,
+    testToSelf = false,
+  } = request.data || {};
+
+  const cleanTitle = String(title || "").trim();
+  const cleanMessage = String(message || "").trim();
+  const cleanDetails = String(details || "").trim();
+  const cleanType = ["info", "success", "alert", "promo"].includes(String(type))
+    ? String(type)
+    : "info";
+  const cleanLink = String(link || "/Notifications").trim();
+  const isSelfTest = Boolean(testToSelf);
+  const resolvedMode = isSelfTest ? "single" : targetMode;
+
+  if (!cleanTitle || cleanTitle.length > 80) {
+    throw new HttpsError("invalid-argument", "Notification title is required (1–80 characters).");
+  }
+  if (!cleanMessage || cleanMessage.length > 500) {
+    throw new HttpsError("invalid-argument", "Notification message is required (1–500 characters).");
+  }
+  if (cleanDetails.length > 300) {
+    throw new HttpsError("invalid-argument", "Optional details must be 300 characters or fewer.");
+  }
+  if (cleanLink && !cleanLink.startsWith("/")) {
+    throw new HttpsError("invalid-argument", "Deep-link path must start with '/'.");
+  }
+  if (!isSelfTest && !["single", "all", "marketing_opted_in"].includes(targetMode)) {
+    throw new HttpsError("invalid-argument", "Invalid targetMode.");
+  }
+
+  let targetUids = [];
+  if (isSelfTest) {
+    targetUids = [adminUid];
+  } else if (targetMode === "single") {
+    const ident = String(targetIdentifier || "").trim();
+    if (!ident) {
+      throw new HttpsError("invalid-argument", "Please provide a recipient email or UID.");
+    }
+    if (ident.includes("@")) {
+      const lowerIdent = ident.toLowerCase();
+      const canonAttempt = validateAndCanonicalizeEmail(lowerIdent, {
+        allowPlusInCanonicalLookup: true,
+      });
+      let userSnap = await db.collection("users").where("userEmail", "==", ident).limit(1).get();
+      if (userSnap.empty && lowerIdent !== ident) {
+        userSnap = await db.collection("users").where("userEmail", "==", lowerIdent).limit(1).get();
+      }
+      if (userSnap.empty && canonAttempt.valid) {
+        userSnap = await db
+          .collection("users")
+          .where("canonicalEmail", "==", canonAttempt.canonicalEmail)
+          .limit(1)
+          .get();
+      }
+      if (userSnap.empty) {
+        userSnap = await db.collection("users").where("email", "==", lowerIdent).limit(1).get();
+      }
+      if (userSnap.empty) {
+        throw new HttpsError("not-found", `No user found matching email "${ident}".`);
+      }
+      targetUids = [userSnap.docs[0].id];
+    } else {
+      const uidSnap = await db.collection("users").doc(ident).get();
+      if (!uidSnap.exists) {
+        throw new HttpsError("not-found", `No user found with UID "${ident}".`);
+      }
+      targetUids = [uidSnap.id];
+    }
+  } else if (targetMode === "marketing_opted_in") {
+    const snap = await db.collection("users").get();
+    targetUids = snap.docs
+      .filter((d) => {
+        const data = d.data() || {};
+        const optedIn = data.marketingOptIn === true || data.marketingEmails === true;
+        return optedIn && data.notificationsEnabled !== false;
+      })
+      .map((d) => d.id);
+  } else {
+    const snap = await db.collection("users").get();
+    targetUids = snap.docs.map((d) => d.id);
+  }
+
+  if (targetUids.length === 0) {
+    throw new HttpsError("failed-precondition", "No matching recipients found for this audience.");
+  }
+
+  const campaignRef = db.collection("admin_notification_campaigns").doc();
+  const dispatchStats = await dispatchBulkNotifications({
+    db,
+    admin,
+    getMessaging,
+    logger,
+    targetUids,
+    sendPush: Boolean(sendPush),
+    payload: {
+      title: cleanTitle,
+      message: cleanMessage,
+      details: cleanDetails,
+      type: cleanType,
+      category: cleanType === "promo" ? "promo" : "announcement",
+      link: cleanLink || "/Notifications",
+      source: "admin",
+      metadata: {
+        campaignId: campaignRef.id,
+        sentBy: adminUid,
+        targetMode: isSelfTest ? "self_test" : resolvedMode,
+      },
+    },
+  });
+
+  await Promise.all([
+    campaignRef.set({
+      title: cleanTitle,
+      message: cleanMessage,
+      details: cleanDetails,
+      type: cleanType,
+      link: cleanLink || "/Notifications",
+      targetMode: isSelfTest ? "self_test" : resolvedMode,
+      targetIdentifier: isSelfTest
+        ? adminUid
+        : targetMode === "single"
+          ? String(targetIdentifier).trim()
+          : null,
+      sendPush: Boolean(sendPush),
+      recipientCount: dispatchStats.recipientCount,
+      pushSuccessCount: dispatchStats.pushSuccessCount,
+      pushFailureCount: dispatchStats.pushFailureCount,
+      sentBy: adminUid,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    }),
+    db.collection("admin_audit_logs").add({
+      action: isSelfTest ? "ADMIN_TEST_PUSH" : "ADMIN_SEND_NOTIFICATION",
+      adminUid,
+      campaignId: campaignRef.id,
+      targetMode: isSelfTest ? "self_test" : resolvedMode,
+      recipientCount: dispatchStats.recipientCount,
+      title: cleanTitle,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    }),
+  ]);
+
+  return {
+    status: "success",
+    campaignId: campaignRef.id,
+    ...dispatchStats,
+  };
+});
+
+export const adminGetNotificationHistory = onCall({ cors: true }, async (request) => {
+  await assertAdminCaller(request);
+  const snap = await db
+    .collection("admin_notification_campaigns")
+    .orderBy("createdAt", "desc")
+    .limit(25)
+    .get();
+
+  const campaigns = snap.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: d.id,
+      ...data,
+      createdAt: data.createdAt?.toDate?.()?.toISOString() || null,
+    };
+  });
+
+  return { status: "success", campaigns };
+});
+
+// =========================================================================
+// ACCOUNT RECOVERY & ON-BRAND PASSWORD RESET
+// =========================================================================
+
+const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000;
+const PASSWORD_RESET_WINDOW_MS = 60 * 60 * 1000;
+const PASSWORD_RESET_MAX_PER_HOUR = 5;
+
+function getResendClient() {
+  let apiKey = process.env.RESEND_API_KEY || "";
+  if (!apiKey) {
+    try {
+      apiKey = RESEND_API_KEY.value() || "";
+    } catch {
+      apiKey = "";
+    }
+  }
+  return apiKey ? new Resend(apiKey) : null;
+}
+
+function getResendFromAddress() {
+  return process.env.RESEND_FROM_EMAIL || "PayWaka Security <onboarding@resend.dev>";
+}
+
+function resolveSafeAppOrigin(requestedOrigin) {
+  const fallbackOrigin = "https://paywaka.com";
+  if (!requestedOrigin || typeof requestedOrigin !== "string") {
+    return fallbackOrigin;
+  }
+  try {
+    const parsed = new URL(requestedOrigin);
+    const hostname = parsed.hostname.toLowerCase();
+    const isProdOrigin =
+      parsed.protocol === "https:" &&
+      (hostname === "paywaka.com" ||
+        hostname === "www.paywaka.com" ||
+        hostname === "vtu-site-43118.web.app" ||
+        hostname === "vtu-site-43118.firebaseapp.com" ||
+        hostname.endsWith(".netlify.app"));
+    const isDevOrigin =
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (hostname === "localhost" ||
+        hostname === "127.0.0.1" ||
+        hostname.startsWith("192.168.") ||
+        hostname.startsWith("10."));
+    if (isProdOrigin || isDevOrigin) {
+      return parsed.origin;
+    }
+  } catch {
+    // Fallback to production origin
+  }
+  return fallbackOrigin;
+}
+
+export const requestPasswordResetEmail = onCall(
+  { cors: true, secrets: [RESEND_API_KEY] },
+  async (request) => {
+    const rawEmail = String(request.data?.email || "").trim().toLowerCase();
+    const portal =
+      String(request.data?.portal || "customer").toLowerCase() === "merchant"
+        ? "merchant"
+        : "customer";
+
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Please enter a valid email address.",
+      );
+    }
+
+    const nowMs = Date.now();
+    const emailHash = crypto.createHash("sha256").update(rawEmail).digest("hex");
+    const rateRef = db.collection("password_reset_rate_limits").doc(emailHash);
+    const rateSnap = await rateRef.get();
+    const rateData = rateSnap.exists ? rateSnap.data() || {} : {};
+
+    const lastRequestedAt = Number(rateData.lastRequestedAt || 0);
+    if (lastRequestedAt && nowMs - lastRequestedAt < PASSWORD_RESET_COOLDOWN_MS) {
+      const waitSec = Math.max(
+        1,
+        Math.ceil((PASSWORD_RESET_COOLDOWN_MS - (nowMs - lastRequestedAt)) / 1000),
+      );
+      throw new HttpsError(
+        "resource-exhausted",
+        `Please wait ${waitSec}s before requesting another recovery email.`,
+      );
+    }
+
+    const recentTimestamps = (
+      Array.isArray(rateData.recentTimestamps) ? rateData.recentTimestamps : []
+    ).filter((ts) => Number.isFinite(Number(ts)) && nowMs - Number(ts) < PASSWORD_RESET_WINDOW_MS);
+
+    if (recentTimestamps.length >= PASSWORD_RESET_MAX_PER_HOUR) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "Too many recovery attempts for this email. Please try again in an hour.",
+      );
+    }
+
+    recentTimestamps.push(nowMs);
+    await rateRef.set(
+      {
+        lastRequestedAt: nowMs,
+        recentTimestamps,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+
+    let userRecord = null;
+    try {
+      userRecord = await admin.auth().getUserByEmail(rawEmail);
+    } catch (lookupErr) {
+      if (lookupErr?.code === "auth/user-not-found") {
+        // Anti-enumeration: uniform delay and identical success shape
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        logger.info(`[PasswordReset] Recovery requested for unregistered email hash ${emailHash.slice(0, 12)}`);
+        return { status: "sent", cooldownSeconds: 60 };
+      }
+      throw lookupErr;
+    }
+
+    if (userRecord.disabled) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return { status: "sent", cooldownSeconds: 60 };
+    }
+
+    const providerIds = (userRecord.providerData || []).map((p) => p.providerId);
+    const isGoogleOnly =
+      providerIds.includes("google.com") && !providerIds.includes("password");
+
+    const userSnap = await db.collection("users").doc(userRecord.uid).get().catch(() => null);
+    const userData = userSnap?.exists ? userSnap.data() || {} : {};
+    const displayName =
+      userData.firstName ||
+      userData.userName ||
+      userRecord.displayName ||
+      rawEmail.split("@")[0] ||
+      "there";
+
+    const appOrigin = resolveSafeAppOrigin(
+      request.data?.origin || request.rawRequest?.headers?.origin,
+    );
+    const firebaseResetLink = await admin.auth().generatePasswordResetLink(rawEmail);
+    const parsedFirebaseLink = new URL(firebaseResetLink);
+    const oobCode = parsedFirebaseLink.searchParams.get("oobCode");
+    if (!oobCode) {
+      throw new HttpsError("internal", "Unable to generate a secure reset token.");
+    }
+
+    const inAppResetUrl = `${appOrigin}/auth/reset-password?mode=resetPassword&oobCode=${encodeURIComponent(
+      oobCode,
+    )}&portal=${encodeURIComponent(portal)}`;
+
+    await rateRef.set(
+      {
+        uid: userRecord.uid,
+        lastResetRequestedAt: nowMs,
+        portal,
+        appOrigin,
+      },
+      { merge: true },
+    );
+
+    const requestTime = new Date().toLocaleString("en-GB", {
+      timeZone: "Africa/Lagos",
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+
+    const resend = getResendClient();
+    const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+    if (resend) {
+      try {
+        const { error } = await resend.emails.send({
+          from: getResendFromAddress(),
+          to: rawEmail,
+          subject: "Reset your PayWaka password",
+          html: getPasswordResetEmailHtml({
+            displayName,
+            email: rawEmail,
+            resetUrl: inAppResetUrl,
+            requestTime,
+            isGoogleOnly,
+            portal,
+          }),
+          attachments: [getPaywakaLogoAttachment()],
+        });
+        if (error) {
+          logger.error("[PasswordReset] Resend returned error:", error);
+          if (!isEmulator) {
+            throw new HttpsError(
+              "unavailable",
+              "Unable to send recovery email right now. Please try again shortly.",
+            );
+          }
+        }
+      } catch (mailErr) {
+        logger.error("[PasswordReset] Email dispatch failed:", mailErr);
+        if (!isEmulator) {
+          throw new HttpsError(
+            "unavailable",
+            "Unable to send recovery email right now. Please try again shortly.",
+          );
+        }
+      }
+    } else if (!isEmulator) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Email delivery service is not configured.",
+      );
+    }
+
+    if (isEmulator) {
+      logger.info(`[PasswordReset Emulator Link] ${rawEmail} -> ${inAppResetUrl}`);
+    }
+
+    return { status: "sent", cooldownSeconds: 60 };
+  },
+);
+
+export const notifyPasswordResetCompleted = onCall(
+  { cors: true, secrets: [RESEND_API_KEY] },
+  async (request) => {
+    const rawEmail = String(request.data?.email || "").trim().toLowerCase();
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      return { status: "ignored" };
+    }
+
+    const emailHash = crypto.createHash("sha256").update(rawEmail).digest("hex");
+    const rateRef = db.collection("password_reset_rate_limits").doc(emailHash);
+    const rateSnap = await rateRef.get();
+    if (!rateSnap.exists) {
+      return { status: "ignored" };
+    }
+
+    const rateData = rateSnap.data() || {};
+    const uid = rateData.uid;
+    const lastResetRequestedAt = Number(rateData.lastResetRequestedAt || 0);
+    const alreadyNotifiedAt = Number(rateData.completionNotifiedForRequestAt || 0);
+
+    if (
+      !uid ||
+      !lastResetRequestedAt ||
+      Date.now() - lastResetRequestedAt > 90 * 60 * 1000 ||
+      alreadyNotifiedAt === lastResetRequestedAt
+    ) {
+      return { status: "ignored" };
+    }
+
+    await rateRef.set(
+      {
+        completionNotifiedForRequestAt: lastResetRequestedAt,
+        completedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+
+    const userSnap = await db.collection("users").doc(uid).get().catch(() => null);
+    const userData = userSnap?.exists ? userSnap.data() || {} : {};
+    const displayName = userData.firstName || userData.userName || "there";
+    const appOrigin = resolveSafeAppOrigin(rateData.appOrigin);
+    const loginPath = rateData.portal === "merchant" ? "/merchant/login" : "/auth/login";
+    const loginUrl = `${appOrigin}${loginPath}`;
+
+    await Promise.allSettled([
+      notifyUserSafe({
+        uid,
+        title: "Account Password Reset",
+        message:
+          "Your PayWaka account password was recently changed. If this wasn't you, secure your account immediately.",
+        type: "alert",
+        category: "security",
+        details: "Password reset completed via recovery link",
+        link: "/settings",
+        sendPush: true,
+      }),
+      db.collection("admin_audit_logs").doc().set({
+        uid,
+        action: "PASSWORD_RESET_COMPLETED",
+        timestamp: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+    ]);
+
+    const resend = getResendClient();
+    if (resend) {
+      const eventTime = new Date().toLocaleString("en-GB", {
+        timeZone: "Africa/Lagos",
+        dateStyle: "medium",
+        timeStyle: "short",
+      });
+      await resend.emails
+        .send({
+          from: getResendFromAddress(),
+          to: rawEmail,
+          subject: "Your PayWaka password was changed",
+          html: getPasswordChangedEmailHtml({
+            displayName,
+            email: rawEmail,
+            eventTime,
+            loginUrl,
+          }),
+          attachments: [getPaywakaLogoAttachment()],
+        })
+        .catch((err) => {
+          logger.warn("[PasswordReset] Confirmation email warning:", err?.message || err);
+        });
+    }
+
+    return { status: "notified" };
+  },
+);
+
+// =========================================================================
+// ANTI-DUPLICATE EMAIL AVAILABILITY & ON-BRAND EMAIL VERIFICATION
+// =========================================================================
+
+const EMAIL_VERIFY_COOLDOWN_MS = 45 * 1000;
+const EMAIL_VERIFY_WINDOW_MS = 60 * 60 * 1000;
+const EMAIL_VERIFY_MAX_PER_HOUR = 8;
+
+export const checkCanonicalEmailAvailability = onCall({ cors: true }, async (request) => {
+  const rawEmail = String(request.data?.email || "").trim();
+  const emailCheck = validateAndCanonicalizeEmail(rawEmail);
+
+  if (!emailCheck.valid) {
+    throw new HttpsError("invalid-argument", emailCheck.message, {
+      code: emailCheck.code,
+    });
+  }
+
+  const callerUid = request.auth?.uid || null;
+  const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
+
+  // 1. Atomic canonical lock lookup
+  const lockSnap = await db.collection("unique_emails").doc(canonicalHash).get();
+  if (lockSnap.exists && lockSnap.data()?.uid && lockSnap.data().uid !== callerUid) {
+    throw new HttpsError(
+      "already-exists",
+      "An account associated with this email address already exists. Please sign in to your existing account.",
+      { code: "DUPLICATE_CANONICAL_EMAIL" },
+    );
+  }
+
+  // 2. Fallback scan against legacy user docs before unique_emails backfill
+  const [canonUsers, emailUsers, userEmailUsers] = await Promise.all([
+    db.collection("users").where("canonicalEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
+    db.collection("users").where("email", "==", emailCheck.canonicalEmail).limit(2).get(),
+    db.collection("users").where("userEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
+  ]);
+
+  const conflictDoc = [...canonUsers.docs, ...emailUsers.docs, ...userEmailUsers.docs].find(
+    (d) => d.id !== callerUid,
+  );
+  if (conflictDoc) {
+    throw new HttpsError(
+      "already-exists",
+      "An account associated with this email address already exists. Please sign in to your existing account.",
+      { code: "DUPLICATE_CANONICAL_EMAIL" },
+    );
+  }
+
+  // 3. Check Firebase Auth for the canonical primary address as well
+  try {
+    const existingAuthUser = await admin.auth().getUserByEmail(emailCheck.canonicalEmail);
+    if (existingAuthUser && existingAuthUser.uid !== callerUid) {
+      throw new HttpsError(
+        "already-exists",
+        "An account associated with this email address already exists. Please sign in to your existing account.",
+        { code: "DUPLICATE_CANONICAL_EMAIL" },
+      );
+    }
+  } catch (authErr) {
+    if (authErr instanceof HttpsError) throw authErr;
+    if (authErr?.code !== "auth/user-not-found") {
+      logger.warn("[EmailCheck] Auth lookup warning:", authErr?.message || authErr);
+    }
+  }
+
+  return {
+    available: true,
+    normalizedEmail: emailCheck.normalizedEmail,
+    canonicalEmail: emailCheck.canonicalEmail,
+  };
+});
+
+/**
+ * Seamlessly reconciles a Google OAuth sign-in / sign-up with any existing
+ * PayWaka user account sharing the same canonical email (including email/password
+ * users or Gmail dot-alias variants). Preserves the existing user's UID, wallet,
+ * referrals, and roles instead of creating duplicate accounts.
+ */
+export const reconcileGoogleOAuthAccount = onCall({ cors: true }, async (request) => {
+  const callerUid = request.auth?.uid;
+  if (!callerUid) {
+    throw new HttpsError("unauthenticated", "Authentication required to reconcile Google account.");
+  }
+
+  let callerRecord = null;
+  try {
+    callerRecord = await admin.auth().getUser(callerUid);
+  } catch (err) {
+    throw new HttpsError("not-found", "Authenticated account could not be resolved.");
+  }
+
+  const rawEmail = String(callerRecord?.email || request.data?.email || "").trim();
+  const emailCheck = validateAndCanonicalizeEmail(rawEmail);
+  if (!emailCheck.valid) {
+    throw new HttpsError("invalid-argument", emailCheck.message, {
+      code: emailCheck.code,
+    });
+  }
+
+  const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
+  const callerProviders = Array.isArray(callerRecord.providerData)
+    ? callerRecord.providerData.map((p) => p?.providerId).filter(Boolean)
+    : [];
+  const hasGoogleProvider = callerProviders.includes("google.com");
+
+  // 1. Check if callerUid already has a Firestore profile
+  const callerDocRef = db.collection("users").doc(callerUid);
+  const callerDocSnap = await callerDocRef.get();
+  if (callerDocSnap.exists) {
+    const existingData = callerDocSnap.data() || {};
+    await Promise.allSettled([
+      db.collection("unique_emails").doc(canonicalHash).set(
+        {
+          uid: callerUid,
+          canonicalEmail: emailCheck.canonicalEmail,
+          rawEmail: emailCheck.normalizedEmail,
+          domain: emailCheck.canonicalDomain,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      ),
+      callerDocRef.set(
+        {
+          canonicalEmail: existingData.canonicalEmail || emailCheck.canonicalEmail,
+          canonicalEmailHash: existingData.canonicalEmailHash || canonicalHash,
+          ...(hasGoogleProvider
+            ? { authProviders: admin.firestore.FieldValue.arrayUnion("google.com") }
+            : {}),
+          ...(!existingData.userPhoto && callerRecord.photoURL
+            ? { userPhoto: callerRecord.photoURL }
+            : {}),
+        },
+        { merge: true },
+      ),
+    ]);
+    return {
+      status: "existing_same_uid",
+      uid: callerUid,
+      normalizedEmail: emailCheck.normalizedEmail,
+      canonicalEmail: emailCheck.canonicalEmail,
+    };
+  }
+
+  // 2. Locate any existing owner of this canonical email (unique_emails lock, users docs, or Auth primary email)
+  let existingUid = null;
+  const lockSnap = await db.collection("unique_emails").doc(canonicalHash).get();
+  if (lockSnap.exists && lockSnap.data()?.uid && lockSnap.data().uid !== callerUid) {
+    existingUid = lockSnap.data().uid;
+  }
+
+  if (!existingUid) {
+    const [canonUsers, emailUsers, userEmailUsers] = await Promise.all([
+      db.collection("users").where("canonicalEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
+      db.collection("users").where("email", "==", emailCheck.canonicalEmail).limit(2).get(),
+      db.collection("users").where("userEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
+    ]);
+    const matchDoc = [...canonUsers.docs, ...emailUsers.docs, ...userEmailUsers.docs].find(
+      (d) => d.id !== callerUid,
+    );
+    if (matchDoc) {
+      existingUid = matchDoc.id;
+    }
+  }
+
+  if (!existingUid) {
+    try {
+      const authPrimary = await admin.auth().getUserByEmail(emailCheck.canonicalEmail);
+      if (authPrimary && authPrimary.uid !== callerUid) {
+        existingUid = authPrimary.uid;
+      }
+    } catch (authErr) {
+      if (authErr?.code !== "auth/user-not-found") {
+        logger.warn("[GoogleReconcile] Auth primary lookup warning:", authErr?.message || authErr);
+      }
+    }
+  }
+
+  // 3. Reconcile transient Google Auth UID into the existing PayWaka user account
+  if (existingUid && existingUid !== callerUid) {
+    if (!callerRecord.emailVerified && !hasGoogleProvider) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Your Google email must be verified before linking to an existing PayWaka account.",
+      );
+    }
+
+    let existingAuth = null;
+    try {
+      existingAuth = await admin.auth().getUser(existingUid);
+    } catch (lookupErr) {
+      logger.warn("[GoogleReconcile] Existing Auth UID lookup failed:", lookupErr?.message || lookupErr);
+    }
+
+    // Delete transient Auth user first so no orphaned duplicate UID remains
+    await admin.auth().deleteUser(callerUid).catch((delErr) => {
+      logger.warn("[GoogleReconcile] Transient Auth delete warning:", delErr?.message || delErr);
+    });
+
+    if (existingAuth) {
+      const authUpdates = {};
+      if (!existingAuth.emailVerified) authUpdates.emailVerified = true;
+      if (!existingAuth.displayName && callerRecord.displayName) {
+        authUpdates.displayName = callerRecord.displayName;
+      }
+      if (!existingAuth.photoURL && callerRecord.photoURL) {
+        authUpdates.photoURL = callerRecord.photoURL;
+      }
+      if (Object.keys(authUpdates).length > 0) {
+        await admin.auth().updateUser(existingUid, authUpdates).catch((updErr) => {
+          logger.warn("[GoogleReconcile] Auth update warning:", updErr?.message || updErr);
+        });
+      }
+    }
+
+    const existingUserRef = db.collection("users").doc(existingUid);
+    const existingUserSnap = await existingUserRef.get();
+    const existingUserData = existingUserSnap.exists ? existingUserSnap.data() || {} : {};
+
+    const rawName = String(callerRecord.displayName || "").trim();
+    const nameParts = rawName.split(/\s+/).filter(Boolean);
+
+    await Promise.allSettled([
+      db.collection("unique_emails").doc(canonicalHash).set(
+        {
+          uid: existingUid,
+          canonicalEmail: emailCheck.canonicalEmail,
+          rawEmail: existingUserData.userEmail || emailCheck.normalizedEmail,
+          domain: emailCheck.canonicalDomain,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      ),
+      existingUserRef.set(
+        {
+          canonicalEmail: emailCheck.canonicalEmail,
+          canonicalEmailHash: canonicalHash,
+          authProviders: admin.firestore.FieldValue.arrayUnion("google.com"),
+          ...(!existingUserData.userPhoto && callerRecord.photoURL
+            ? { userPhoto: callerRecord.photoURL }
+            : {}),
+          ...(!existingUserData.firstName && nameParts[0] ? { firstName: nameParts[0] } : {}),
+          ...(!existingUserData.lastName && nameParts.length > 1
+            ? { lastName: nameParts.slice(1).join(" ") }
+            : {}),
+          lastLogin: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      ),
+      db.collection("admin_audit_logs").add({
+        action: "GOOGLE_OAUTH_RECONCILED_EXISTING_ACCOUNT",
+        targetUid: existingUid,
+        reconciledFromUid: callerUid,
+        canonicalEmailHash: canonicalHash,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+    ]);
+
+    const customToken = await admin.auth().createCustomToken(existingUid, {
+      reconciledProvider: "google.com",
+    });
+
+    return {
+      status: "reconciled_existing",
+      uid: existingUid,
+      customToken,
+      normalizedEmail: emailCheck.normalizedEmail,
+      canonicalEmail: emailCheck.canonicalEmail,
+    };
+  }
+
+  // 4. Brand-new Google user: safe to initialize users/{callerUid}
+  return {
+    status: "new_user",
+    uid: callerUid,
+    normalizedEmail: emailCheck.normalizedEmail,
+    canonicalEmail: emailCheck.canonicalEmail,
+    canonicalHash,
+  };
+});
+
+export const requestEmailVerification = onCall(
+  { cors: true, secrets: [RESEND_API_KEY] },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Please sign in before requesting an email verification link.",
+      );
+    }
+
+    const userRecord = await admin.auth().getUser(uid);
+    if (!userRecord?.email) {
+      throw new HttpsError(
+        "failed-precondition",
+        "This account does not have an email address attached.",
+      );
+    }
+
+    if (userRecord.emailVerified) {
+      return { status: "already_verified" };
+    }
+
+    const emailCheck = validateAndCanonicalizeEmail(userRecord.email, {
+      allowPlusInCanonicalLookup: true,
+    });
+    if (!emailCheck.valid && emailCheck.code === "DISPOSABLE_EMAIL_FORBIDDEN") {
+      throw new HttpsError("invalid-argument", emailCheck.message, {
+        code: emailCheck.code,
+      });
+    }
+
+    const nowMs = Date.now();
+    const rateRef = db.collection("email_verification_rate_limits").doc(uid);
+    const rateSnap = await rateRef.get();
+    const rateData = rateSnap.exists ? rateSnap.data() || {} : {};
+
+    const lastSentAt = Number(rateData.lastSentAt || 0);
+    if (lastSentAt && nowMs - lastSentAt < EMAIL_VERIFY_COOLDOWN_MS) {
+      const waitSec = Math.max(
+        1,
+        Math.ceil((EMAIL_VERIFY_COOLDOWN_MS - (nowMs - lastSentAt)) / 1000),
+      );
+      throw new HttpsError(
+        "resource-exhausted",
+        `Please wait ${waitSec}s before requesting another verification email.`,
+      );
+    }
+
+    const recentTimestamps = (
+      Array.isArray(rateData.recentTimestamps) ? rateData.recentTimestamps : []
+    ).filter((ts) => Number.isFinite(Number(ts)) && nowMs - Number(ts) < EMAIL_VERIFY_WINDOW_MS);
+
+    if (recentTimestamps.length >= EMAIL_VERIFY_MAX_PER_HOUR) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "Too many verification emails requested. Please try again in an hour.",
+      );
+    }
+
+    recentTimestamps.push(nowMs);
+    await rateRef.set(
+      {
+        uid,
+        email: userRecord.email,
+        lastSentAt: nowMs,
+        recentTimestamps,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+
+    const userSnap = await db.collection("users").doc(uid).get().catch(() => null);
+    const userData = userSnap?.exists ? userSnap.data() || {} : {};
+    const displayName =
+      userData.firstName ||
+      userData.userName ||
+      userRecord.displayName ||
+      userRecord.email.split("@")[0] ||
+      "there";
+
+    const appOrigin = resolveSafeAppOrigin(
+      request.data?.origin || request.rawRequest?.headers?.origin,
+    );
+    const firebaseVerifyLink = await admin
+      .auth()
+      .generateEmailVerificationLink(userRecord.email, {
+        url: `${appOrigin}/auth/login`,
+      });
+    const parsedLink = new URL(firebaseVerifyLink);
+    const oobCode = parsedLink.searchParams.get("oobCode");
+    if (!oobCode) {
+      throw new HttpsError("internal", "Unable to generate verification token.");
+    }
+
+    const inAppVerifyUrl = `${appOrigin}/auth/action?mode=verifyEmail&oobCode=${encodeURIComponent(
+      oobCode,
+    )}`;
+
+    const requestTime = new Date().toLocaleString("en-GB", {
+      timeZone: "Africa/Lagos",
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+
+    const resend = getResendClient();
+    const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+
+    if (resend) {
+      const { error } = await resend.emails.send({
+        from: getResendFromAddress(),
+        to: userRecord.email,
+        subject: "Verify your PayWaka email address",
+        html: getEmailVerificationHtml({
+          displayName,
+          email: userRecord.email,
+          verificationUrl: inAppVerifyUrl,
+          requestTime,
+        }),
+        attachments: [getPaywakaLogoAttachment()],
+      });
+
+      if (error) {
+        logger.error("[EmailVerify] Resend error:", error);
+        if (!isEmulator) {
+          throw new HttpsError(
+            "unavailable",
+            "Unable to send verification email right now. Please try again shortly.",
+          );
+        }
+      }
+    } else if (!isEmulator) {
+      throw new HttpsError("failed-precondition", "Email delivery service is not configured.");
+    }
+
+    if (isEmulator) {
+      logger.info(`[EmailVerify Emulator Link] ${userRecord.email} -> ${inAppVerifyUrl}`);
+    }
+
+    return {
+      status: "sent",
+      cooldownSeconds: Math.ceil(EMAIL_VERIFY_COOLDOWN_MS / 1000),
+    };
+  },
+);
+
+// =============================================================================
+// PADI — AI DISPUTE TRIAGE & PRODUCT FEEDBACK ENDPOINTS
+// =============================================================================
+let _padiService = null;
+function getPadiService() {
+  if (!_padiService) {
+    _padiService = createPadiDisputeService({
+      db,
+      FLW_SECRET_KEY,
+      verifyClubKonnectOrderStatus,
+      refundPurchaseFundsCore: getCashbackService().refundPurchaseFundsCore,
+      notifyUserSafe,
+      getResendClient,
+      getResendFromAddress,
+      getPaywakaLogoAttachment,
+      verifyAdmin,
+      logger,
+    });
+  }
+  return _padiService;
+}
+
+export const padiChat = onCall(
+  {
+    cors: true,
+    enforceAppCheck: ENFORCE_APP_CHECK,
+    secrets: [RESEND_API_KEY],
+  },
+  async (request) => {
+    return await getPadiService().padiChatCore({
+      uid: request.auth?.uid,
+      data: request.data || {},
+    });
+  },
+);
+
+export const openDispute = onCall(
+  {
+    cors: true,
+    enforceAppCheck: ENFORCE_APP_CHECK,
+    secrets: [RESEND_API_KEY],
+  },
+  async (request) => {
+    return await getPadiService().openDisputeCore({
+      uid: request.auth?.uid,
+      data: request.data || {},
+    });
+  },
+);
+
+export const recheckPendingDisputes = onSchedule(
+  {
+    schedule: "every 15 minutes",
+    timeZone: "Africa/Lagos",
+    secrets: [RESEND_API_KEY],
+  },
+  async () => {
+    return await getPadiService().recheckPendingDisputesCore();
+  },
+);
+
+export const onDisputeEscalated = onDocumentWritten(
+  "disputes/{disputeId}",
+  async (event) => {
+    return await getPadiService().onDisputeEscalatedCore({
+      disputeId: event.params.disputeId,
+      beforeData: event.data?.before?.data() || null,
+      afterData: event.data?.after?.data() || null,
+    });
+  },
+);
+
+export const adminResolveDispute = onCall(
+  {
+    cors: true,
+    secrets: [RESEND_API_KEY],
+  },
+  async (request) => {
+    const adminUid = await verifyAdmin(request, "disputes:resolve");
+    return await getPadiService().adminResolveDisputeCore({
+      adminUid,
+      data: request.data || {},
+    });
+  },
+);
+
+export const adminListDisputes = onCall(
+  { cors: true },
+  async (request) => {
+    await verifyAdmin(request, "disputes:read");
+    return await getPadiService().adminListDisputesCore(request.data || {});
+  },
+);
+
+export const submitFeedback = onCall(
+  {
+    cors: true,
+    enforceAppCheck: ENFORCE_APP_CHECK,
+  },
+  async (request) => {
+    return await getPadiService().submitFeedbackCore({
+      uid: request.auth?.uid,
+      data: request.data || {},
+    });
+  },
+);
+
+export const adminListFeedback = onCall(
+  { cors: true },
+  async (request) => {
+    await verifyAdmin(request, "disputes:read");
+    return await getPadiService().adminListFeedbackCore(request.data || {});
+  },
+);
+
+export const adminUpdateFeedbackStatus = onCall(
+  { cors: true },
+  async (request) => {
+    const adminUid = await verifyAdmin(request, "disputes:resolve");
+    return await getPadiService().adminUpdateFeedbackStatusCore({
+      adminUid,
+      data: request.data || {},
+    });
+  },
+);
+
+export const weeklyDisputeReport = onSchedule(
+  {
+    schedule: "0 8 * * 1",
+    timeZone: "Africa/Lagos",
+    secrets: [RESEND_API_KEY],
+  },
+  async () => {
+    return await getPadiService().weeklyDisputeReportCore();
+  },
+);
+
+
+// =============================================================================
+// ADMIN RBAC, USER COMPLIANCE, RECONCILIATION & SETTINGS ENDPOINTS
+// =============================================================================
+
+export const adminGetUserDetail = onCall({ cors: true }, async (request) => {
+  await verifyAdmin(request, "users:read");
+  return await getAdminService().adminGetUserDetailCore({
+    targetUid: request.data?.targetUid,
+  });
+});
+
+export const adminSetUserRestrictions = onCall({ cors: true }, async (request) => {
+  const adminUid = await verifyAdmin(request);
+  return await getAdminService().adminSetUserRestrictionsCore({
+    adminUid,
+    adminRole: request._adminAuth?.adminRole,
+    data: request.data || {},
+  });
+});
+
+export const adminGetReconciliationQueue = onCall({ cors: true }, async (request) => {
+  await verifyAdmin(request, "reconciliation:read");
+  return await getAdminService().adminGetReconciliationQueueCore();
+});
+
+export const adminListAdmins = onCall({ cors: true }, async (request) => {
+  await verifyAdmin(request, "team:manage");
+  return await getAdminService().adminListAdminsCore();
+});
+
+export const adminGrantRole = onCall(
+  { cors: true, secrets: [RESEND_API_KEY] },
+  async (request) => {
+    const adminUid = await verifyAdmin(request, "team:manage");
+    return await getAdminService().adminGrantRoleCore({
+      adminUid,
+      data: request.data || {},
+    });
+  },
+);
+
+export const adminRevokeRole = onCall({ cors: true }, async (request) => {
+  const adminUid = await verifyAdmin(request, "team:manage");
+  return await getAdminService().adminRevokeRoleCore({
+    adminUid,
+    data: request.data || {},
+  });
+});
+
+export const adminGetPlatformSettings = onCall({ cors: true }, async (request) => {
+  await verifyAdmin(request, "settings:read");
+  return await getAdminService().adminGetPlatformSettingsCore();
+});
+
+export const adminUpdatePlatformSettings = onCall({ cors: true }, async (request) => {
+  const adminUid = await verifyAdmin(request, "settings:write");
+  return await getAdminService().adminUpdatePlatformSettingsCore({
+    adminUid,
+    data: request.data || {},
+  });
+});

@@ -31,6 +31,12 @@ import useCloudfunc from "@/components/useCloudfunc";
 import { toast } from "sonner";
 import { useDispatch, useSelector } from "react-redux";
 import { selectedPrice } from "@/Features/userSlice";
+import {
+  DEFAULT_DATA_PROFIT_CASHBACK_RATE,
+  floorToWholeNairaKobo,
+  toKobo,
+  toNairaNumber,
+} from "@shared/billPricingEngine";
 import PaymentConfirmation from "../PaymentConfirmation";
 import PaymentSuccessfulModal from "@/components/PaymentSuccessfulModal";
 import PaymentFailedModal from "@/components/PaymentFailedModal";
@@ -312,16 +318,14 @@ export default function DataPlans() {
 
         let resolvedCashback = Number(plan.cashbackAmount ?? 0);
         if ((plan.cashbackAmount === undefined || plan.cashbackAmount === null) && Number(plan.costPrice || 0) > 0) {
-          const margin = Math.max(0, Number(plan.amount || 0) - Number(plan.costPrice || 0));
-          const netUpper = String(selectedNetwork || "MTN").toUpperCase();
-          const defaultRate = plan.isHero
-            ? 0.005
-            : netUpper === "GLO"
-              ? 0.02
-              : netUpper === "9MOBILE"
-                ? 0.015
-                : 0.025;
-          resolvedCashback = Math.round(margin * defaultRate * 100) / 100;
+          const grossProfitKobo = Math.max(
+            0,
+            toKobo(Number(plan.amount || 0)) - toKobo(Number(plan.costPrice || 0)),
+          );
+          const rawCbKobo = Math.round(grossProfitKobo * DEFAULT_DATA_PROFIT_CASHBACK_RATE);
+          resolvedCashback = toNairaNumber(
+            Math.min(floorToWholeNairaKobo(rawCbKobo), grossProfitKobo),
+          );
         } else {
           resolvedCashback = Math.round(Math.max(0, resolvedCashback) * 100) / 100;
         }
@@ -471,6 +475,7 @@ export default function DataPlans() {
         phone: phoneNumber,
         amount: price,
         useCashback,
+        idempotencyKey: fundingMeta?.idempotencyKey,
         pin,
       });
 
@@ -502,7 +507,7 @@ export default function DataPlans() {
       } else if (res?.status === "pending") {
         toast.info(
           res.message ||
-            `Data purchase is processing (Ref: ${res.tx_ref}). Cashback will be credited once completed.`,
+          `Data purchase is processing (Ref: ${res.tx_ref}). Cashback will be credited once completed.`,
           { duration: 7000 },
         );
         setPhoneNumber("");
@@ -832,13 +837,14 @@ export default function DataPlans() {
         </div>
       )}
 
-      {/* Plan Perks Details Sheet */}
+      {/* Plan Perks Details Dialog (centered cleanly in viewport) */}
       <ModalPortal
         isOpen={Boolean(selectedPlanForDetails)}
         onClose={() => setSelectedPlanForDetails(null)}
-        variant="sheet"
+        variant="dialog"
         noPadding
         maxWidthClass="max-w-md"
+        cardClassName="flex flex-col max-h-[82dvh] overflow-hidden"
         ariaLabel="Plan Perks and Details"
       >
         {selectedPlanForDetails && (

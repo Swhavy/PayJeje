@@ -13,6 +13,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useSpinner } from "@/components/SpinnerProvider";
 import {
   Eye,
@@ -33,9 +40,10 @@ import {
   GoogleAuthProvider,
   sendEmailVerification,
   setPersistence,
+  signInWithCustomToken,
   signInWithPopup,
 } from "firebase/auth";
-import { setDoc, doc, getDoc, collection } from "firebase/firestore";
+import { setDoc, doc, getDoc, serverTimestamp, Timestamp } from "firebase/firestore";
 import {
   addUserCred,
   changeUserPhoto,
@@ -43,6 +51,11 @@ import {
 } from "@/Features/userSlice";
 import { auth, db } from "@/firebaseConfig";
 import { toast, Toaster } from "sonner";
+import LegalDocumentModal from "@/components/LegalDocumentModal";
+import { getMaxAllowedDob, validateDateOfBirth } from "@/lib/ageGate";
+import { LEGAL_POLICY_VERSION } from "@/content/legalDocs";
+import useCloudfunc from "@/components/useCloudfunc";
+import { validateAndCanonicalizeEmail } from "@shared/emailCanonicalizer";
 
 // For navigation
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -73,12 +86,12 @@ export default function SignupFlow() {
     userName: "",
     lastName: "",
     dateOfBirth: "",
-    accountType: "personal",
     notifications: true,
     terms: false,
     refLink: referredBy || "",
   };
   const { appContext, setAppContext } = useSpinner();
+  const { checkCanonicalEmailAvailability, reconcileGoogleOAuthAccount } = useCloudfunc();
   const navigate = useNavigate();
   const [genderClicked, setGenderClicked] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
@@ -89,6 +102,9 @@ export default function SignupFlow() {
   const [verifiedEmail, setVerifiedEmail] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(null);
+  const [legalModalOpen, setLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState("terms");
+  const maxAllowedDob = getMaxAllowedDob();
 
   //checks if the user Email is verified
   const userEmailVerified = () => {
@@ -116,14 +132,19 @@ export default function SignupFlow() {
     });
   };
 
-  const handleOAuthSignup = async (provider, providerName) => {
-    setOauthLoading(provider);
+  const handleOAuthSignup = async (provider, providerName = "Google") => {
+    setOauthLoading(providerName);
     setAppContext({ ...appContext, spinner: true });
     try {
       await setPersistence(auth, browserLocalPersistence);
-      const user = await signInWithPopup(auth, provider);
+      const authProvider = provider || new GoogleAuthProvider();
+      if (authProvider instanceof GoogleAuthProvider) {
+        authProvider.setCustomParameters({ prompt: "select_account" });
+      }
+      const user = await signInWithPopup(auth, authProvider);
+      let activeUser = user.user;
 
-      const uid = user.user.uid;
+      const uid = activeUser.uid;
       const userRef = doc(db, "users", uid);
       const achievements = doc(db, "users", uid, "achievements", "stats");
       const achievementsData = {
@@ -135,57 +156,144 @@ export default function SignupFlow() {
 
       const docSnap = await getDoc(userRef);
       const achievementSnap = await getDoc(achievements);
-      //if the user does not exist in the database create a new user
+      //if the user does not exist in the database create or reconcile account
       if (!docSnap.exists()) {
+        const emailCheck = validateAndCanonicalizeEmail(activeUser.email || "");
+        if (!emailCheck.valid) {
+          await auth.signOut().catch(() => {});
+          setOauthLoading(null);
+          setAppContext({ ...appContext, spinner: false });
+          toast.error(emailCheck.message);
+          return;
+        }
+        let recon = null;
+        try {
+          recon = await reconcileGoogleOAuthAccount({ email: emailCheck.normalizedEmail });
+        } catch (reconErr) {
+          await auth.signOut().catch(() => {});
+          setOauthLoading(null);
+          setAppContext({ ...appContext, spinner: false });
+          toast.error(
+            reconErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
+              "An account with this email already exists. Please sign in instead.",
+          );
+          return;
+        }
+
+        if (recon?.status === "reconciled_existing" && recon?.customToken) {
+          const customCred = await signInWithCustomToken(auth, recon.customToken);
+          activeUser = customCred.user;
+          const existingSnap = await getDoc(doc(db, "users", activeUser.uid));
+          const existingAchSnap = await getDoc(doc(db, "users", activeUser.uid, "achievements", "stats"));
+          const existingData = existingSnap.exists() ? existingSnap.data() : {};
+          dispatch(addUserCred({ ...existingData, uid: activeUser.uid }));
+          if (existingAchSnap.exists()) {
+            dispatch(updateAchievement(existingAchSnap.data()));
+          }
+          await Promise.allSettled([
+            setDoc(
+              doc(db, "users", activeUser.uid),
+              { lastLogin: Timestamp.fromDate(new Date()) },
+              { merge: true },
+            ),
+            setDoc(
+              doc(db, "users", activeUser.uid, "lastLogin", "details01"),
+              { lastLogin: Timestamp.fromDate(new Date()) },
+              { merge: true },
+            ),
+          ]);
+          toast.success("Signed in to your existing PayWaka account.");
+          setOauthLoading(null);
+          setAppContext({ ...appContext, spinner: false });
+          navigate("/dashboard");
+          return;
+        }
+
         const userData = {
-          userName: user.user.displayName,
-          userEmail: user.user.email,
-          userPhoto: user.user.photoURL,
+          userName: activeUser.displayName,
+          userEmail: emailCheck.normalizedEmail,
+          canonicalEmail: emailCheck.canonicalEmail,
+          userPhoto: activeUser.photoURL,
           refferalsCount: 0,
           streak: 0,
           points: 0,
           twoFactor: false,
+          authProviders: ["google.com"],
+          marketingOptIn: Boolean(field.notifications),
+          notificationsEnabled: Boolean(field.notifications),
+          termsAccepted: true,
+          termsAcceptedAt: serverTimestamp(),
+          privacyAccepted: true,
+          privacyAcceptedAt: serverTimestamp(),
+          legalPolicyVersion: LEGAL_POLICY_VERSION,
+          createdAt: serverTimestamp(),
         };
         dispatch(addUserCred(userData));
         dispatch(updateAchievement(achievementsData));
-        dispatch(changeUserPhoto({ userPhoto: user.user.photoURL }));
-        setDoc(userRef, { ...userData, referredBy: field.refLink });
-        setDoc(achievements, achievementsData);
-        await sendEmailVerification(auth.currentUser);
+        dispatch(changeUserPhoto({ userPhoto: activeUser.photoURL }));
+        await setDoc(doc(db, "users", activeUser.uid), { ...userData, referredBy: field.refLink });
+        await setDoc(doc(db, "users", activeUser.uid, "achievements", "stats"), achievementsData);
+        await setDoc(
+          doc(db, "users", activeUser.uid, "preferences", activeUser.uid),
+          {
+            email: true,
+            push: true,
+            sms: false,
+            marketing: Boolean(field.notifications),
+            surveys: Boolean(field.notifications),
+            rewards: true,
+            twoFactor: false,
+            loginAlerts: true,
+            sessionTimeout: "15min",
+          },
+          { merge: true },
+        );
+        if (!activeUser.emailVerified) {
+          await sendEmailVerification(auth.currentUser).catch((e) =>
+            console.warn("Verification email error:", e),
+          );
+          toast.success(`Verification email sent to ${emailCheck.normalizedEmail}.`);
+        } else {
+          toast.success("Account created successfully!");
+          navigate("/dashboard");
+        }
 
         setOauthLoading(null);
         setAppContext({ ...appContext, spinner: false });
-        //navigate("/useraccount");
       }
       //if the user exists in the database login the user
       else {
         const userData = docSnap.data();
         const prefRef = doc(db, "users", uid, "preferences", uid);
         const prefDoc = await getDoc(prefRef);
-        const prefData = prefDoc.data() 
+        const prefData = prefDoc.data();
         dispatch(addUserCred({ ...userData, ...prefData }));
-        dispatch(updateAchievement(achievementSnap.data()));
-        console.log(userData);
-        userEmailVerified;
-
-        //navigate('/useraccount')
+        if (achievementSnap.exists()) {
+          dispatch(updateAchievement(achievementSnap.data()));
+        }
+        userEmailVerified();
       }
       setOauthLoading(null);
       await setDoc(
-        userRef,
-        { lastLogin: Timestamp.fromDate(Date.now()) },
+        doc(db, "users", activeUser.uid),
+        { lastLogin: Timestamp.fromDate(new Date()) },
         { merge: true },
       );
       await setDoc(
-        doc(db, "users", uid, "lastLogin", "details01"),
-        { lastLogin: Timestamp.fromDate(Date.now()) },
+        doc(db, "users", activeUser.uid, "lastLogin", "details01"),
+        { lastLogin: Timestamp.fromDate(new Date()) },
         { merge: true },
       );
     } catch (error) {
       setOauthLoading(null);
       setAppContext({ ...appContext, spinner: false });
       console.log("error occurred while logging in with google", error);
-      toast.error(`An error occurred while logging in with ${providerName}`);
+      if (error?.code === "auth/account-exists-with-different-credential") {
+        toast.info("An account already exists with this email. Redirecting you to Sign In to link Google Sign-In.");
+        navigate("/auth/login");
+      } else {
+        toast.error(`An error occurred while logging in with ${providerName}`);
+      }
     }
   };
 
@@ -204,9 +312,55 @@ export default function SignupFlow() {
         setAppContext({ ...appContext, spinner: false });
         return;
       }
+
+      const dobCheck = validateDateOfBirth(field.dateOfBirth);
+      if (!dobCheck.valid) {
+        toast.error(dobCheck.error);
+        setErrors((prev) => ({ ...prev, dateOfBirth: dobCheck.error }));
+        setCurrentStep(2);
+        setIsLoading(false);
+        setAppContext({ ...appContext, spinner: false });
+        return;
+      }
+
+      if (!field.terms) {
+        toast.error("You must accept the Terms of Service and Privacy Policy.");
+        setErrors((prev) => ({
+          ...prev,
+          terms: "You must accept the Terms of Service and Privacy Policy",
+        }));
+        setIsLoading(false);
+        setAppContext({ ...appContext, spinner: false });
+        return;
+      }
+
+      const emailCheck = validateAndCanonicalizeEmail(field.email);
+      if (!emailCheck.valid) {
+        toast.error(emailCheck.message);
+        setErrors((prev) => ({ ...prev, email: emailCheck.message }));
+        setCurrentStep(1);
+        setIsLoading(false);
+        setAppContext({ ...appContext, spinner: false });
+        return;
+      }
+
+      try {
+        await checkCanonicalEmailAvailability({ email: emailCheck.normalizedEmail });
+      } catch (availErr) {
+        const cleanMsg =
+          availErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
+          "This email (or an alias of it) is already registered.";
+        toast.error(cleanMsg);
+        setErrors((prev) => ({ ...prev, email: cleanMsg }));
+        setCurrentStep(1);
+        setIsLoading(false);
+        setAppContext({ ...appContext, spinner: false });
+        return;
+      }
+
       const userCredential = await createUserWithEmailAndPassword(
         auth,
-        field.email,
+        emailCheck.normalizedEmail,
         field.password,
       );
 
@@ -223,20 +377,45 @@ export default function SignupFlow() {
       const userData = {
         firstName: field["firstName"],
         lastName: field["lastName"],
-        userEmail: field.email,
+        userEmail: emailCheck.normalizedEmail,
+        canonicalEmail: emailCheck.canonicalEmail,
         userPhone: field.phone,
         userGender: field.gender,
         userName: field.userName,
+        dateOfBirth: field.dateOfBirth,
         refferalsCount: 0,
         streak: 0,
         points: 0,
+        marketingOptIn: Boolean(field.notifications),
+        notificationsEnabled: Boolean(field.notifications),
+        termsAccepted: Boolean(field.terms),
+        privacyAccepted: Boolean(field.terms),
+        legalPolicyVersion: LEGAL_POLICY_VERSION,
       };
 
       await setDoc(doc(db, "users", userID), {
         ...userData,
         referredBy: field.refLink,
+        termsAcceptedAt: serverTimestamp(),
+        privacyAcceptedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
       });
       await setDoc(achievements, achievementsData);
+      await setDoc(
+        doc(db, "users", userID, "preferences", userID),
+        {
+          email: true,
+          push: true,
+          sms: false,
+          marketing: Boolean(field.notifications),
+          surveys: Boolean(field.notifications),
+          rewards: true,
+          twoFactor: false,
+          loginAlerts: true,
+          sessionTimeout: "15min",
+        },
+        { merge: true },
+      );
 
       dispatch(addUserCred(userData));
       dispatch(updateAchievement(achievementsData));
@@ -294,9 +473,10 @@ export default function SignupFlow() {
     const newErrors = {};
 
     if (step === 1) {
-      if (!field.email) newErrors.email = "Email is required";
-      else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(field.email))
-        newErrors.email = "Invalid email format";
+      const emailCheck = validateAndCanonicalizeEmail(field.email);
+      if (!emailCheck.valid) {
+        newErrors.email = emailCheck.message;
+      }
 
       if (!field.password) newErrors.password = "Password is required";
       else if (field.password.length < 8)
@@ -309,20 +489,46 @@ export default function SignupFlow() {
     if (step === 2) {
       if (!field.firstName) newErrors.firstName = "First name is required";
       if (!field.lastName) newErrors.lastName = "Last name is required";
-      if (!field.dateOfBirth)
-        newErrors.dateOfBirth = "Date of birth is required";
+      const dobCheck = validateDateOfBirth(field.dateOfBirth);
+      if (!dobCheck.valid) {
+        newErrors.dateOfBirth = dobCheck.error;
+      }
     }
 
     if (step === 3) {
-      if (!field.terms) newErrors.terms = "You must accept the terms";
+      if (!field.terms) {
+        newErrors.terms = "You must accept the Terms of Service and Privacy Policy";
+      }
     }
 
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleNext = (e) => {
+  const handleNext = async (e) => {
     if (validateStep(currentStep)) {
+      if (currentStep === 1) {
+        const emailCheck = validateAndCanonicalizeEmail(field.email);
+        if (!emailCheck.valid) {
+          setErrors((prev) => ({ ...prev, email: emailCheck.message }));
+          return;
+        }
+        if (typeof navigator === "undefined" || navigator.onLine) {
+          setIsLoading(true);
+          try {
+            await checkCanonicalEmailAvailability({ email: emailCheck.normalizedEmail });
+          } catch (availErr) {
+            const cleanMsg =
+              availErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
+              "This email (or an alias of it) is already registered.";
+            setErrors((prev) => ({ ...prev, email: cleanMsg }));
+            toast.error(cleanMsg);
+            setIsLoading(false);
+            return;
+          }
+          setIsLoading(false);
+        }
+      }
       if (currentStep < TOTAL_STEPS) {
         setCurrentStep((prev) => prev + 1);
       } else {
@@ -391,13 +597,15 @@ export default function SignupFlow() {
 
         {/* Form Card */}
         <div className="pw-glass-hero p-5 sm:p-6 space-y-5">
-          {/* Social Login Buttons */}
+          {/* OAuth Signup (Google Only) */}
           <div className="space-y-2.5">
             <button
               type="button"
-              onClick={() =>
-                handleOAuthSignup(new GoogleAuthProvider(), "Google")
-              }
+              onClick={() => {
+                const provider = new GoogleAuthProvider();
+                provider.setCustomParameters({ prompt: "select_account" });
+                handleOAuthSignup(provider, "Google");
+              }}
               disabled={oauthLoading !== null}
               className="w-full inline-flex items-center justify-center gap-2.5 h-10 px-4 rounded-xl border border-border bg-card/80 hover:bg-muted/60 text-foreground text-sm font-medium transition-colors disabled:opacity-50"
             >
@@ -420,30 +628,6 @@ export default function SignupFlow() {
                 />
               </svg>
               Continue with Google
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleOAuthSignup("Facebook")}
-              disabled={oauthLoading !== null}
-              className="w-full inline-flex items-center justify-center gap-2.5 h-10 px-4 rounded-xl border border-border bg-card/80 hover:bg-muted/60 text-foreground text-sm font-medium transition-colors disabled:opacity-50"
-            >
-              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="#1877F2">
-                <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-              </svg>
-              Continue with Facebook
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleOAuthSignup("X")}
-              disabled={oauthLoading !== null}
-              className="w-full inline-flex items-center justify-center gap-2.5 h-10 px-4 rounded-xl border border-border bg-card/80 hover:bg-muted/60 text-foreground text-sm font-medium transition-colors disabled:opacity-50"
-            >
-              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24h-6.694l-5.245-6.856-6.009 6.856h-3.315l7.717-8.806-8.162-10.694h6.882l4.743 6.276 5.466-6.276zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-              </svg>
-              Continue with X
             </button>
           </div>
 
@@ -647,9 +831,14 @@ export default function SignupFlow() {
                     id="reg-dob"
                     type="date"
                     name="dateOfBirth"
+                    min="1900-01-01"
+                    max={maxAllowedDob}
                     value={field.dateOfBirth}
                     onChange={handleInputChange}
                   />
+                  <p className="text-[11px] text-muted-foreground">
+                    Minimum age: 15 years (born in 2011 or earlier)
+                  </p>
                   {errors.dateOfBirth && (
                     <p className="text-destructive text-xs mt-1">
                       {errors.dateOfBirth}
@@ -658,28 +847,33 @@ export default function SignupFlow() {
                 </div>
 
                 {/* Gender */}
-                <div onClick={() => setGenderClicked((prev) => !prev)} className="space-y-1.5">
+                <div className="space-y-1.5">
                   <Label htmlFor="reg-gender" className="pw-label block">
                     Gender
                   </Label>
-                  <div className="relative">
-                    <select
+                  <Select
+                    value={field.gender || undefined}
+                    onValueChange={(value) =>
+                      handleInputChange({
+                        target: { name: "gender", value, type: "select-one" },
+                      })
+                    }
+                  >
+                    <SelectTrigger
                       id="reg-gender"
-                      name="gender"
-                      value={field.gender}
-                      onChange={handleInputChange}
-                      className="pw-input pr-10 appearance-none"
+                      className="pw-input text-[13px] sm:text-sm"
                     >
-                      <option value="" disabled>
-                        Select gender
-                      </option>
-                      <option value="male">Male</option>
-                      <option value="female">Female</option>
-                    </select>
-                    <ChevronDown
-                      className={`w-4 h-4 text-muted-foreground absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-100 ease-linear ${genderClicked ? "rotate-180" : ""}`}
-                    />
-                  </div>
+                      <SelectValue placeholder="Select gender" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover border-border text-popover-foreground">
+                      <SelectItem value="male" className="min-h-10 cursor-pointer">
+                        Male
+                      </SelectItem>
+                      <SelectItem value="female" className="min-h-10 cursor-pointer">
+                        Female
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
                   {errors.gender && (
                     <p className="text-destructive text-xs mt-1">{errors.gender}</p>
                   )}
@@ -689,57 +883,72 @@ export default function SignupFlow() {
               </div>
             )}
 
-            {/* Step 3: Preferences & Terms */}
+            {/* Step 3: Communication & Legal */}
             {currentStep === 3 && (
               <div className="space-y-4">
-                <h2 className="pw-section-title">Preferences</h2>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="reg-accountType" className="pw-label block">
-                    Account Type
-                  </Label>
-                  <select
-                    id="reg-accountType"
-                    name="accountType"
-                    value={field.accountType}
-                    onChange={handleInputChange}
-                    className="pw-input"
-                  >
-                    <option value="personal">Personal</option>
-                    <option value="business">Business</option>
-                    <option value="investor">Investor</option>
-                  </select>
+                <div className="space-y-1">
+                  <h2 className="pw-section-title">Terms &amp; Preferences</h2>
+                  <p className="text-caption text-muted-foreground">
+                    Review how we communicate with you and accept our legal terms to finish setup.
+                  </p>
                 </div>
 
-                <div className="pw-panel p-3.5 space-y-3">
-                  <label className="flex items-center gap-3 cursor-pointer">
+                <div className="pw-panel p-4 space-y-3.5">
+                  <label className="flex items-start gap-3 cursor-pointer">
                     <input
                       type="checkbox"
                       name="notifications"
                       checked={field.notifications}
                       onChange={handleInputChange}
-                      className="h-4 w-4 rounded border-border accent-brand-500 cursor-pointer shrink-0"
+                      className="h-4 w-4 rounded border-border accent-brand-500 cursor-pointer mt-0.5 shrink-0"
                     />
-                    <span className="text-xs sm:text-sm text-foreground">
-                      Send me updates and promotional offers
+                    <span className="text-xs sm:text-sm text-foreground leading-relaxed">
+                      Send me product updates, cashback highlights, and promotional offers
                     </span>
                   </label>
 
-                  <label className="flex items-start gap-3 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      name="terms"
-                      checked={field.terms}
-                      onChange={handleInputChange}
-                      className="h-4 w-4 rounded border-border accent-brand-500 cursor-pointer mt-0.5 shrink-0"
-                    />
-                    <span className="text-xs sm:text-sm text-foreground">
-                      I agree to the Terms of Service and Privacy Policy
-                    </span>
-                  </label>
-                  {errors.terms && (
-                    <p className="text-destructive text-xs">{errors.terms}</p>
-                  )}
+                  <div className="pt-2 border-t border-border/60">
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        name="terms"
+                        checked={field.terms}
+                        onChange={handleInputChange}
+                        className="h-4 w-4 rounded border-border accent-brand-500 cursor-pointer mt-0.5 shrink-0"
+                      />
+                      <span className="text-xs sm:text-sm text-foreground leading-relaxed">
+                        I have read and agree to the{" "}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setLegalModalTab("terms");
+                            setLegalModalOpen(true);
+                          }}
+                          className="text-brand-400 font-semibold hover:underline"
+                        >
+                          Terms of Service
+                        </button>{" "}
+                        and{" "}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setLegalModalTab("privacy");
+                            setLegalModalOpen(true);
+                          }}
+                          className="text-brand-400 font-semibold hover:underline"
+                        >
+                          Privacy Policy
+                        </button>
+                      </span>
+                    </label>
+                    {errors.terms && (
+                      <p className="text-destructive text-xs mt-1.5">{errors.terms}</p>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -785,6 +994,21 @@ export default function SignupFlow() {
           </p>
         )}
       </div>
+      <LegalDocumentModal
+        isOpen={legalModalOpen}
+        initialTab={legalModalTab}
+        onClose={() => setLegalModalOpen(false)}
+        onAccept={() => {
+          setField((prev) => ({ ...prev, terms: true }));
+          if (errors.terms) {
+            setErrors((prev) => {
+              const next = { ...prev };
+              delete next.terms;
+              return next;
+            });
+          }
+        }}
+      />
       {verifiedEmail && (
         <FeedbackAlert
           isOpen={verifiedEmail}

@@ -19,7 +19,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Zap, Tv, Clock, Receipt, CheckCircle2 } from "lucide-react";
+import CenteredPickerModal from "@/components/ui/CenteredPickerModal";
+import { Zap, Tv, Clock, Receipt, CheckCircle2, ChevronDown } from "lucide-react";
 import { useSpinner } from "@/components/SpinnerProvider";
 import { useDispatch, useSelector } from "react-redux";
 import useCloudfunc from "@/components/useCloudfunc";
@@ -57,6 +58,8 @@ export default function BillsPage() {
   const [amount, setAmount] = useState("");
   const [isLoading] = useState(false);
   const [selectedPackage, setSelectedPackage] = useState("");
+  const [isProviderPickerOpen, setIsProviderPickerOpen] = useState(false);
+  const [isPackagePickerOpen, setIsPackagePickerOpen] = useState(false);
   const { setAppContext } = useSpinner();
   const transactions = useSelector((state) => state.user.transactions);
   const billCatalog = useSelector((state) => state.user.billCatalog);
@@ -281,6 +284,7 @@ export default function BillsPage() {
           meterType: meterType || "01",
           amount: numAmount,
           useCashback,
+          idempotencyKey: fundingMeta?.idempotencyKey,
           pin,
         });
 
@@ -326,6 +330,7 @@ export default function BillsPage() {
           smartCardNo: meterNumber,
           amount: numAmount,
           useCashback,
+          idempotencyKey: fundingMeta?.idempotencyKey,
           pin,
         });
 
@@ -513,12 +518,42 @@ export default function BillsPage() {
                   </div>
                 </div>
 
-                {/* Provider */}
+                {/* Provider (centered searchable picker prevents top/bottom cutoff) */}
                 <div className="space-y-2">
                   <Label className="pw-label block">Service Provider</Label>
-                  <Select
+                  <button
+                    type="button"
+                    onClick={() => setIsProviderPickerOpen(true)}
+                    aria-label="Select service provider"
+                    className="pw-pressable flex h-11 min-h-11 w-full items-center justify-between rounded-panel border border-input bg-card px-3.5 py-2 text-[13px] sm:text-sm text-left focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand-400"
+                  >
+                    <span
+                      className={cn(
+                        "truncate",
+                        selectedProvider ? "text-foreground font-medium" : "text-muted-foreground",
+                      )}
+                    >
+                      {selectedProviderName || "Select provider"}
+                    </span>
+                    <ChevronDown className="h-4 w-4 opacity-50 shrink-0 ml-2" />
+                  </button>
+                  <CenteredPickerModal
+                    isOpen={isProviderPickerOpen}
+                    onClose={() => setIsProviderPickerOpen(false)}
+                    title={
+                      selectedBillType === "electricity"
+                        ? "Select Electricity Provider"
+                        : "Select Cable TV Provider"
+                    }
+                    subtitle="Choose your utility or entertainment provider"
+                    searchPlaceholder="Search providers..."
                     value={selectedProvider}
-                    onValueChange={async (value) => {
+                    options={(providers[selectedBillType] || []).map((provider) => ({
+                      key: provider.id,
+                      value: provider.id,
+                      label: provider.name,
+                    }))}
+                    onSelect={async (value) => {
                       setSelectedProvider(value);
                       setSelectedPackage("");
                       setAmount("");
@@ -552,22 +587,7 @@ export default function BillsPage() {
                         }
                       }
                     }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select provider" />
-                    </SelectTrigger>
-                    <SelectContent className="bg-card border-border">
-                      {providers[selectedBillType]?.map((provider) => (
-                        <SelectItem
-                          key={provider.id}
-                          value={provider.id}
-                          className="text-foreground hover:bg-muted min-h-11"
-                        >
-                          {provider.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  />
                 </div>
 
                 {/* Meter Type Selector for Electricity */}
@@ -639,13 +659,51 @@ export default function BillsPage() {
                   </div>
                 )}
 
-                {/* Cable Package Selector */}
+                {/* Cable Package Selector (centered searchable modal prevents bottom cutoff) */}
                 {selectedBillType === "cable" && selectedProvider !== "" && (
                   <div className="space-y-2">
                     <Label className="pw-label block">Package</Label>
-                    <Select
+                    {(() => {
+                      const activePkg = currentPackages.find(
+                        (p) => String(p.id || p.item_code) === String(selectedPackage),
+                      );
+                      const activeLabel = activePkg
+                        ? activePkg.short_name ||
+                          `${activePkg.name || "Package"} - ${formatNaira(activePkg.amount || 0)}`
+                        : "";
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setIsPackagePickerOpen(true)}
+                          aria-label="Select cable TV package"
+                          className="pw-pressable flex h-11 min-h-11 w-full items-center justify-between rounded-panel border border-input bg-card px-3.5 py-2 text-[13px] sm:text-sm text-left focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand-400"
+                        >
+                          <span
+                            className={cn(
+                              "truncate",
+                              activeLabel ? "text-foreground font-medium" : "text-muted-foreground",
+                            )}
+                          >
+                            {activeLabel || "Select package"}
+                          </span>
+                          <ChevronDown className="h-4 w-4 opacity-50 shrink-0 ml-2" />
+                        </button>
+                      );
+                    })()}
+                    <CenteredPickerModal
+                      isOpen={isPackagePickerOpen}
+                      onClose={() => setIsPackagePickerOpen(false)}
+                      title={`${selectedProviderName || "Cable TV"} Packages`}
+                      subtitle="Select your subscription bouquet"
+                      searchPlaceholder="Search package name or price..."
                       value={selectedPackage}
-                      onValueChange={(val) => {
+                      options={currentPackages.map((pkg, idx) => ({
+                        key: `${pkg.id || pkg.item_code || "pkg"}-${idx}`,
+                        value: String(pkg.id || pkg.item_code),
+                        label: pkg.name || pkg.short_name || "Package",
+                        priceText: formatNaira(pkg.amount || 0),
+                      }))}
+                      onSelect={(val) => {
                         setSelectedPackage(val);
                         const selectedPkgObj = currentPackages.find(
                           (p) => String(p.id || p.item_code) === String(val),
@@ -654,23 +712,7 @@ export default function BillsPage() {
                           setAmount(selectedPkgObj.amount);
                         }
                       }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select package" />
-                      </SelectTrigger>
-                      <SelectContent className="bg-card border-border">
-                        {currentPackages.map((packages, idx) => (
-                          <SelectItem
-                            key={`${packages.id || packages.item_code || "pkg"}-${idx}`}
-                            value={String(packages.id || packages.item_code)}
-                            className="text-foreground hover:bg-muted min-h-11"
-                          >
-                            {packages.short_name ||
-                              `${packages.name || "Package"} - ${formatNaira(packages.amount || 0)}`}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    />
                   </div>
                 )}
 

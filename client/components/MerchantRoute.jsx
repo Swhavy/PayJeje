@@ -102,31 +102,31 @@ export default function MerchantRoute({ children }) {
       <MerchantLayout activeTab={null}>
         <div
           data-testid="merchant-access-denied"
-          className="w-full max-w-2xl mx-auto my-8 p-6 sm:p-8 bg-[#0e111a] border border-red-500/30 rounded-3xl text-center shadow-2xl animate-fadeIn"
+          className="w-full max-w-2xl mx-auto my-8 p-6 sm:p-8 pw-glass-hero border-destructive/25 text-center animate-fadeIn"
         >
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-400 shadow-lg">
+          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl pw-tile-ruby shadow-lg">
             <ShieldAlert className="w-9 h-9" />
           </div>
 
-          <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight mb-2">
+          <h1 className="text-2xl sm:text-3xl font-black text-foreground tracking-tight mb-2">
             Merchant Access Restricted
           </h1>
 
-          <p className="text-sm text-zinc-400 max-w-md mx-auto leading-relaxed mb-6">
+          <p className="text-sm text-muted-foreground max-w-md mx-auto leading-relaxed mb-6">
             The PayWaka Merchant Terminal is strictly restricted to authorized restaurant cashiers, managers, and administrators. Regular customer accounts cannot access terminal operations or cashier provisioning.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
               to="/merchant/login"
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition-all shadow-md active:scale-95 w-full sm:w-auto"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-pill bg-brand-500 hover:brightness-110 text-brand-500-foreground font-bold text-sm transition-all shadow-md active:scale-95 w-full sm:w-auto"
             >
               <Store className="w-4 h-4" />
               <span>Merchant Sign-In</span>
             </Link>
             <Link
               to="/services/meals"
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#161a26] hover:bg-[#1e2333] text-zinc-300 hover:text-white font-bold text-sm transition-all border border-[#252c3f] w-full sm:w-auto"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-pill pw-panel hover:bg-muted/80 text-foreground font-bold text-sm transition-all w-full sm:w-auto"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Customer Meal Rewards</span>
