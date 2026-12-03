@@ -1,9 +1,8 @@
-export const MIN_AGE_YEARS = 15;
-export const MAX_BIRTH_YEAR = 2011;
+export const MIN_AGE_YEARS = 18;
 export const MIN_BIRTH_YEAR = 1900;
 
 export const AGE_GATE_ERROR_MESSAGE =
-  "You must be at least 15 years old (born in 2011 or earlier) to create a PayWaka account.";
+  "You must be at least 18 years old to create a PayWaka account.";
 
 /**
  * Parse a YYYY-MM-DD date string strictly into local calendar parts.
@@ -48,16 +47,14 @@ export function calculateAge(dobStr, referenceDate = new Date()) {
 
 /**
  * Returns the maximum allowed YYYY-MM-DD value for `<input type="date">`,
- * enforcing both the rolling 15-year minimum and the hard 2011 birth-year ceiling.
+ * enforcing the rolling 18-year minimum age requirement.
  */
 export function getMaxAllowedDob(referenceDate = new Date()) {
   const cutoffYear = referenceDate.getFullYear() - MIN_AGE_YEARS;
   const cutoffMonth = referenceDate.getMonth() + 1;
   const cutoffDay = referenceDate.getDate();
 
-  const rollingMax = new Date(cutoffYear, cutoffMonth - 1, cutoffDay);
-  const hardCeiling = new Date(MAX_BIRTH_YEAR, 11, 31);
-  const effective = rollingMax < hardCeiling ? rollingMax : hardCeiling;
+  const effective = new Date(cutoffYear, cutoffMonth - 1, cutoffDay);
 
   const yyyy = String(effective.getFullYear()).padStart(4, "0");
   const mm = String(effective.getMonth() + 1).padStart(2, "0");
@@ -66,7 +63,7 @@ export function getMaxAllowedDob(referenceDate = new Date()) {
 }
 
 /**
- * Validates Date of Birth for PayWaka onboarding (15+ years & born in 2011 or earlier).
+ * Validates Date of Birth for PayWaka onboarding (18+ years required).
  */
 export function validateDateOfBirth(dobStr, referenceDate = new Date()) {
   if (!dobStr || !String(dobStr).trim()) {
@@ -94,10 +91,6 @@ export function validateDateOfBirth(dobStr, referenceDate = new Date()) {
 
   if (parts.year < MIN_BIRTH_YEAR) {
     return { valid: false, error: "Please enter a valid birth year (1900 or later)" };
-  }
-
-  if (parts.year > MAX_BIRTH_YEAR) {
-    return { valid: false, error: AGE_GATE_ERROR_MESSAGE };
   }
 
   const age = calculateAge(dobStr, referenceDate);

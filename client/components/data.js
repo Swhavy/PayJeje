@@ -17,10 +17,10 @@ export const PARTNERS = [
 ];
 
 export const STATS = [
-  { display: "₦0", label: "P2P, Data & Airtime Fees" },
+  { display: "₦0", label: "Deposit, P2P, Data & Airtime Fees" },
   { display: "Up to 3%", label: "Instant Airtime Cashback" },
-  { display: "100% Free", label: "No Paid Tiers or Subscriptions" },
-  { display: "Prelaunch", label: "Open Early Access Web App" },
+  { display: "₦10–₦50", label: "Transparent Bank Withdrawal Fee" },
+  { display: "BVN-Verified", label: "CBN-Compliant PSA Wallets" },
 ];
 
 export const STEPS = [
@@ -50,26 +50,26 @@ export const STEPS = [
 export const PRELAUNCH_PILLARS = [
   {
     id: "live-now",
-    badge: "LIVE NOW",
+    badge: "CORE RAILS",
     tone: "emerald",
-    title: "Live in Early Access",
-    summary: "Core Nigerian wallet, utility payments, and receipt verification ready to test today.",
+    title: "Live Wallet & Utility Rails",
+    summary: "Core Nigerian wallet, utility payments, and receipt verification ready to use today.",
     items: [
       "MTN, Airtel, Glo & 9mobile airtime and sorted data plans",
       "DStv, GOtv, StarTimes, Showmax & prepaid/postpaid electricity",
-      "Dedicated Wema Bank virtual account funding & NIP withdrawals",
+      "Dedicated virtual account funding & NIP withdrawals (₦10–₦50 fee)",
       "₦0-fee PayWaka wallet-to-wallet P2P transfers",
       "Automatic Cashback Vault & verifiable Dark/Print QR receipts",
     ],
   },
   {
     id: "free-tier",
-    badge: "NO PAYWALLS",
+    badge: "NO SUBSCRIPTIONS",
     tone: "amber",
-    title: "100% Free — No Paid Tiers",
-    summary: "Built for everyday utility with equal access for every prelaunch user.",
+    title: "No Monthly Subscription Plans",
+    summary: "Built for everyday utility with equal access for every verified user.",
     items: [
-      "₦0 monthly or annual subscription plans — no Pro or Business paywall",
+      "₦0 monthly or annual subscription fees — no paid Pro paywall",
       "Equal airtime, data, cable, and electricity cashback rates for everyone",
       "Transparent fee & cashback split shown before every confirmation",
       "Apply Cashback Vault funds at checkout or move ₦1,000+ to wallet",
@@ -77,10 +77,10 @@ export const PRELAUNCH_PILLARS = [
   },
   {
     id: "rolling-out",
-    badge: "PRELAUNCH ROADMAP",
+    badge: "ROADMAP",
     tone: "neutral",
-    title: "Rolling Out Next",
-    summary: "Upcoming expansions actively being onboarded ahead of full public launch.",
+    title: "Expanding Next",
+    summary: "Upcoming expansions actively being onboarded for PayWaka users.",
     items: [
       "Broader local restaurant coverage inside the Meal Rewards Marketplace",
       "Interactive Earn missions (sponsored surveys and video rewards)",

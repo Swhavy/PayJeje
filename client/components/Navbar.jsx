@@ -118,16 +118,16 @@ export default function Navbar() {
                 How It Works
               </button>
               <button
+                onClick={() => scrollToSection("pricing")}
+                className="text-sm font-medium text-slate-300 hover:text-emerald-400 transition-colors duration-200 cursor-pointer"
+              >
+                Pricing
+              </button>
+              <button
                 onClick={() => scrollToSection("app-showcase")}
                 className="text-sm font-medium text-slate-300 hover:text-emerald-400 transition-colors duration-200 cursor-pointer"
               >
                 App Preview
-              </button>
-              <button
-                onClick={() => scrollToSection("early-access")}
-                className="text-sm font-medium text-slate-300 hover:text-emerald-400 transition-colors duration-200 cursor-pointer"
-              >
-                Early Access
               </button>
             </div>
 
@@ -143,7 +143,7 @@ export default function Navbar() {
                 to="/auth/register"
                 className="group px-5 py-2.5 rounded-full text-sm font-bold bg-[#10B981] hover:bg-[#34D399] text-[#02261E] flex items-center gap-2 shadow-[0_12px_28px_-10px_rgba(16,185,129,0.6),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-300 hover:-translate-y-0.5 cursor-pointer"
               >
-                Join Early Access
+                Get Started
                 <ArrowRight className="w-4 h-4 transition-transform duration-300 group-hover:translate-x-1" />
               </Link>
             </div>
@@ -182,16 +182,16 @@ export default function Navbar() {
               How It Works
             </button>
             <button
+              onClick={() => scrollToSection("pricing")}
+              className="text-base font-semibold text-slate-200 hover:text-emerald-400 text-left transition-colors cursor-pointer py-2"
+            >
+              Pricing
+            </button>
+            <button
               onClick={() => scrollToSection("app-showcase")}
               className="text-base font-semibold text-slate-200 hover:text-emerald-400 text-left transition-colors cursor-pointer py-2"
             >
               App Preview
-            </button>
-            <button
-              onClick={() => scrollToSection("early-access")}
-              className="text-base font-semibold text-slate-200 hover:text-emerald-400 text-left transition-colors cursor-pointer py-2"
-            >
-              Early Access
             </button>
 
             <hr className="border-white/[0.08]" />
@@ -209,7 +209,7 @@ export default function Navbar() {
                 onClick={() => setIsOpen(false)}
                 className="w-full py-3 rounded-full text-center font-bold bg-[#10B981] hover:bg-[#34D399] text-[#02261E] flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
               >
-                Join Early Access
+                Get Started
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>

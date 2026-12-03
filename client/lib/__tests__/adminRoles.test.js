@@ -37,11 +37,13 @@ describe("shared adminRoles RBAC model", () => {
 
     expect(hasAdminPermission(ADMIN_ROLES.FINANCE_ADMIN, "settlement:run")).toBe(true);
     expect(hasAdminPermission(ADMIN_ROLES.FINANCE_ADMIN, "pricing:write")).toBe(true);
+    expect(hasAdminPermission(ADMIN_ROLES.FINANCE_ADMIN, "compliance:read")).toBe(true);
     expect(hasAdminPermission(ADMIN_ROLES.FINANCE_ADMIN, "user:suspend")).toBe(false);
     expect(hasAdminPermission(ADMIN_ROLES.FINANCE_ADMIN, "admins:manage")).toBe(false);
 
     expect(hasAdminPermission(ADMIN_ROLES.SUPPORT_ADMIN, "disputes:resolve")).toBe(true);
     expect(hasAdminPermission(ADMIN_ROLES.SUPPORT_ADMIN, "user:freeze")).toBe(true);
+    expect(hasAdminPermission(ADMIN_ROLES.SUPPORT_ADMIN, "compliance:read")).toBe(true);
     expect(hasAdminPermission(ADMIN_ROLES.SUPPORT_ADMIN, "pricing:write")).toBe(false);
 
     expect(hasAdminPermission(ADMIN_ROLES.MERCHANT_OPS, "merchants:write")).toBe(true);
@@ -49,6 +51,8 @@ describe("shared adminRoles RBAC model", () => {
 
     expect(hasAdminPermission(ADMIN_ROLES.READONLY_AUDITOR, "dashboard:read")).toBe(true);
     expect(hasAdminPermission(ADMIN_ROLES.READONLY_AUDITOR, "transactions:read")).toBe(true);
+    expect(hasAdminPermission(ADMIN_ROLES.READONLY_AUDITOR, "compliance:read")).toBe(true);
+    expect(hasAdminPermission(ADMIN_ROLES.READONLY_AUDITOR, "compliance:manage")).toBe(false);
     expect(hasAdminPermission(ADMIN_ROLES.READONLY_AUDITOR, "user:suspend")).toBe(false);
     expect(hasAdminPermission(ADMIN_ROLES.READONLY_AUDITOR, "settings:write")).toBe(false);
   });

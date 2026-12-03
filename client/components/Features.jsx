@@ -109,19 +109,26 @@ export default function Features() {
               </div>
 
               {/* Dynamic Points Visualization */}
-              <div className="mt-6 relative h-28 pw-panel flex items-center justify-between px-6 sm:px-8 overflow-hidden">
+              <div className="mt-6 relative pw-panel flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between py-4 sm:py-5 px-5 sm:px-8 overflow-hidden">
                 <div className="absolute right-0 top-0 bottom-0 w-2/3 bg-gradient-to-l from-emerald-500/10 to-transparent pointer-events-none" />
-                
-                <div className="flex flex-col">
-                  <span className="text-xs font-bold tracking-wider text-slate-400 uppercase mb-1">CASHBACK &amp; POINTS LOOP</span>
-                  <span className="font-sans tabular-nums text-2xl sm:text-3xl font-extrabold text-emerald-400 tracking-tight transition-all">
-                    {points.toLocaleString()} <span className="text-xs text-slate-400">pts</span>
+
+                <div className="flex flex-col min-w-0">
+                  <span className="text-[11px] sm:text-xs font-bold tracking-wider text-slate-400 uppercase mb-1">
+                    CASHBACK &amp; POINTS LOOP
                   </span>
+                  <div className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+                    <span className="font-sans tabular-nums text-2xl sm:text-3xl font-extrabold text-emerald-400 tracking-tight transition-all">
+                      {points.toLocaleString()}
+                    </span>
+                    <span className="text-xs sm:text-sm font-medium text-slate-400">
+                      pts
+                    </span>
+                  </div>
                 </div>
-                
-                <div className="flex items-center gap-2">
+
+                <div className="flex items-center gap-2 shrink-0">
                   <div className="px-3 py-1.5 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-xs font-bold text-emerald-300 whitespace-nowrap">
-                    +₦ Cashback &amp; Points
+                    Earn on every bill
                   </div>
                 </div>
               </div>
@@ -147,7 +154,7 @@ export default function Features() {
                   Airtime, Data &amp; Bills
                 </h3>
                 <p className="text-slate-400 text-sm leading-relaxed">
-                  ₦0 convenience fee on MTN, Airtel, Glo &amp; 9mobile airtime/data and Cable TV (DStv, GOtv, StarTimes), plus transparent low fees with instant cashback on electricity.
+                  ₦0 service fee on MTN, Airtel, Glo &amp; 9mobile airtime/data and Cable TV (DStv, GOtv, StarTimes), plus ₦30–₦50 electricity service fees with instant cashback on eligible bills.
                 </p>
               </div>
 

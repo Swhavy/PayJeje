@@ -21,12 +21,27 @@ import {
   classifyPadiIntent,
 } from "./classifier.js";
 import {
-  CLARIFICATION_CHIPS,
+  WALLET_DISABLED_FAQ_OVERRIDES,
+  getClarificationChips,
   getPublicFaqDropdownItems,
   getStaticFaqReply,
   sanitizeConversationalReply,
   scrubSensitiveOutput,
 } from "./publicKnowledgeBase.js";
+
+const MONEY_DISPUTE_CATEGORIES = new Set([
+  "deposit_not_credited",
+  "withdrawal_pending",
+  "withdrawal_failed",
+  "vtu_not_delivered",
+  "electricity_token_missing",
+  "cable_not_activated",
+  "double_charge",
+  "wrong_recipient",
+]);
+
+const WALLET_COMING_SOON_DISPUTE_MESSAGE =
+  "PayWaka wallets, transfers, and bill payments are coming soon, so wallet refunds and reversals are not active yet. I can help with Meal Vouchers or account security right away, or email support@paywakaapp.com.";
 import { verifyClubKonnectDispute } from "./verifiers/clubkonnect.js";
 import {
   verifyFlutterwaveDeposit,
@@ -100,15 +115,22 @@ export function createPadiDisputeService({
   FLW_SECRET_KEY,
   verifyClubKonnectOrderStatus,
   refundPurchaseFundsCore,
+  reverseFailedWithdrawalOnce = null,
   notifyUserSafe,
   getResendClient,
   getResendFromAddress,
   getPaywakaLogoAttachment,
   verifyAdmin,
+  featureFlagsService = null,
   invokeModelFn = null,
   fetchFn = fetch,
   logger = console,
 }) {
+  async function resolveWalletEnabled() {
+    if (!featureFlagsService) return true;
+    return Boolean(await featureFlagsService.isWalletEnabled());
+  }
+
   async function checkAndIncrementDailyRateLimit(collectionName, uid, maxPerDay) {
     const { dateKey } = getLagosIsoWeekInfo(new Date());
     const ref = db.collection(collectionName).doc(`${uid}_${dateKey}`);
@@ -310,6 +332,7 @@ export function createPadiDisputeService({
     }
 
     const nowMs = Date.now();
+    const walletEnabled = await resolveWalletEnabled();
     const source = data.source === "button" ? "button" : "freetext";
     const requestedCategory =
       typeof data.category === "string" && CATEGORY_IDS.includes(data.category)
@@ -379,6 +402,18 @@ export function createPadiDisputeService({
         pendingNote: userNote,
         category: "account_security",
         message: renderPadiTemplate("security_confirm_prompt"),
+      };
+    }
+
+    // 3b2. Wallet/bill/transfer disputes are informational while wallets are coming soon
+    if (!walletEnabled && MONEY_DISPUTE_CATEGORIES.has(resolvedCategory)) {
+      return {
+        ok: true,
+        mode: "chat",
+        status: "info",
+        walletNotLive: true,
+        category: resolvedCategory,
+        message: WALLET_COMING_SOON_DISPUTE_MESSAGE,
       };
     }
 
@@ -577,10 +612,12 @@ export function createPadiDisputeService({
       txn,
       verification,
       refundPurchaseFundsCore,
+      reverseFailedWithdrawalOnce,
       notifyUserSafe,
       getResendClient,
       getResendFromAddress,
       getPaywakaLogoAttachment,
+      walletEnabled,
       logger,
     });
 
@@ -781,7 +818,7 @@ export function createPadiDisputeService({
           type: "info",
           category: "system",
           link: "/support/disputes",
-        }).catch(() => {});
+        }).catch(() => { });
       }
       updated++;
     }
@@ -799,6 +836,8 @@ export function createPadiDisputeService({
     if (!uid) {
       throw new HttpsError("unauthenticated", "Authentication required.");
     }
+
+    const walletEnabled = await resolveWalletEnabled();
 
     await checkAndIncrementDailyRateLimit(
       "padi_chat_rate_limits",
@@ -866,32 +905,39 @@ export function createPadiDisputeService({
           intentRes.smalltalkKind === "thanks"
             ? `You're welcome! Let me know anytime you want info on PayWaka or need me to check a transaction.`
             : intentRes.smalltalkKind === "identity"
-              ? `I'm ${ASSISTANT_NAME}, your PayWaka guide and support assistant! Ask me about PayWaka features, bills, streaks, referrals, or meal vouchers — or report any transaction issue.`
-              : `How far! I'm ${ASSISTANT_NAME}, your PayWaka support buddy. Ask me anything about PayWaka or tell me if a transaction get issue.`;
+              ? walletEnabled
+                ? `I'm ${ASSISTANT_NAME}, your PayWaka guide and support assistant! Ask me about PayWaka features, bills, streaks, referrals, or meal vouchers — or report any transaction issue.`
+                : `I'm ${ASSISTANT_NAME}, your PayWaka guide and support assistant! Ask me about Meal Vouchers, streaks, referrals, or account security — Naira wallets and bills are coming soon.`
+              : walletEnabled
+                ? `How far! I'm ${ASSISTANT_NAME}, your PayWaka support buddy. Ask me anything about PayWaka or tell me if a transaction get issue.`
+                : `How far! I'm ${ASSISTANT_NAME}, your PayWaka support buddy. Ask me about Meal Vouchers, streaks, referrals, or account safety while wallets are coming soon.`;
+        const rawGreeting = walletEnabled ? intentRes.reply : "";
         return {
           ok: true,
           mode: "chat",
           intent: "greeting_smalltalk",
-          message: sanitizeConversationalReply(intentRes.reply, smalltalkFallback),
-          quickChips: CLARIFICATION_CHIPS.slice(0, 4),
-          faqItems: getPublicFaqDropdownItems("about_paywaka").slice(0, 5),
+          message: sanitizeConversationalReply(rawGreeting, smalltalkFallback),
+          quickChips: getClarificationChips(walletEnabled).slice(0, 4),
+          faqItems: getPublicFaqDropdownItems("about_paywaka", { walletEnabled }).slice(0, 5),
         };
       }
 
       case "product_faq":
       case "account_security_faq": {
         const topic = intentRes.faqTopic || "about_paywaka";
+        const staticFaqReply = getStaticFaqReply(topic, { walletEnabled });
+        const useOverrideDirectly =
+          !walletEnabled && Boolean(WALLET_DISABLED_FAQ_OVERRIDES[topic]);
         return {
           ok: true,
           mode: "chat",
           intent: intentRes.intent,
           faqTopic: topic,
-          message: sanitizeConversationalReply(
-            intentRes.reply,
-            getStaticFaqReply(topic),
-          ),
+          message: useOverrideDirectly
+            ? staticFaqReply
+            : sanitizeConversationalReply(intentRes.reply, staticFaqReply),
           quickChips: [],
-          faqItems: getPublicFaqDropdownItems(topic),
+          faqItems: getPublicFaqDropdownItems(topic, { walletEnabled }),
         };
       }
 
@@ -910,8 +956,8 @@ export function createPadiDisputeService({
           mode: "chat",
           intent: "off_topic_or_injection",
           message: scrubSensitiveOutput(renderPadiTemplate("chat_deflection")),
-          quickChips: CLARIFICATION_CHIPS.slice(0, 4),
-          faqItems: getPublicFaqDropdownItems("about_paywaka").slice(0, 5),
+          quickChips: getClarificationChips(walletEnabled).slice(0, 4),
+          faqItems: getPublicFaqDropdownItems("about_paywaka", { walletEnabled }).slice(0, 5),
         };
 
       case "product_feedback": {
@@ -961,8 +1007,8 @@ export function createPadiDisputeService({
           mode: "clarify",
           status: "needs_clarification",
           needsClarification: true,
-          clarificationChips: CLARIFICATION_CHIPS,
-          faqItems: getPublicFaqDropdownItems("about_paywaka").slice(0, 5),
+          clarificationChips: getClarificationChips(walletEnabled),
+          faqItems: getPublicFaqDropdownItems("about_paywaka", { walletEnabled }).slice(0, 5),
           message: renderPadiTemplate("needs_clarification"),
         };
     }
@@ -992,9 +1038,8 @@ export function createPadiDisputeService({
     const amtText = afterData.amountNaira
       ? ` · ₦${Number(afterData.amountNaira).toLocaleString("en-NG")}`
       : "";
-    const body = `${afterData.category || "unclassified"}${amtText}: ${
-      afterData.classifier?.summary || afterData.userNote || "Needs admin review"
-    }`.slice(0, 140);
+    const body = `${afterData.category || "unclassified"}${amtText}: ${afterData.classifier?.summary || afterData.userNote || "Needs admin review"
+      }`.slice(0, 140);
 
     let notified = 0;
     for (const adminUid of adminUids) {
@@ -1007,7 +1052,7 @@ export function createPadiDisputeService({
         details: `Dispute: ${disputeId}`,
         link: "/admin/disputes",
         source: "padi-escalation",
-      }).catch(() => {});
+      }).catch(() => { });
       notified++;
     }
 
@@ -1034,6 +1079,7 @@ export function createPadiDisputeService({
     const txn = d.txnId ? await findUserTransaction(d.uid, d.txnId) : null;
 
     if (issueRefund && outcome === "resolved_manual" && txn) {
+      const walletEnabled = await resolveWalletEnabled();
       const actionType =
         String(txn.category || "").toLowerCase() === "withdrawal"
           ? "reverse_withdrawal"
@@ -1046,10 +1092,12 @@ export function createPadiDisputeService({
         txn,
         verification: {},
         refundPurchaseFundsCore,
+        reverseFailedWithdrawalOnce,
         notifyUserSafe,
         getResendClient,
         getResendFromAddress,
         getPaywakaLogoAttachment,
+        walletEnabled,
         actor: adminUid,
         logger,
       });
@@ -1113,7 +1161,7 @@ export function createPadiDisputeService({
         type: outcome === "rejected" ? "info" : "success",
         category: "system",
         link: "/support/disputes",
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     return { ok: true, disputeId, status: outcome, message };

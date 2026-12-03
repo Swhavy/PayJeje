@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import { useDispatch } from "react-redux";
 import {
   Card,
@@ -19,11 +19,12 @@ import { db } from "@/firebaseConfig";
 import { markTotpVerified, isTotpVerifiedForSession, clearTotpSession } from "@/lib/totpSession";
 import {
   signInWithEmailAndPassword,
-  onAuthStateChanged,
   setPersistence,
   browserLocalPersistence,
   browserSessionPersistence,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithCustomToken,
   linkWithCredential,
   GoogleAuthProvider,
@@ -52,6 +53,13 @@ import useCloudfunc from "@/components/useCloudfunc";
 import Navbar from "../../components/Navbar";
 import { useNetworkStatus } from "@/components/NetworkStatusProvider";
 import { validateAndCanonicalizeEmail } from "@shared/emailCanonicalizer";
+import { reportAuthDeviceSession } from "@/lib/deviceTelemetry";
+import {
+  getFriendlyAuthErrorMessage,
+  isPopupCancelledError,
+  isPopupFallbackError,
+  logAuthError,
+} from "@/lib/authErrors";
 
 const GoogleIcon = () => (
   <svg className="w-5 h-5" viewBox="0 0 24 24">
@@ -112,12 +120,16 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(null);
+  const [checkingRedirect, setCheckingRedirect] = useState(true);
+  const completeGoogleLoginRef = useRef(null);
+  const handleOAuthErrorRef = useRef(null);
   const [mfaError, setMfaError] = useState(null);
   const [mfaVerifying, setMfaVerifying] = useState(false);
   const { setAppContext, appContext } = useSpinner();
   const {
     user: activeAuthUser,
     authReady,
+    profileExists,
     twoFactorEnabled,
     twoFactorVerified,
     refreshTotpVerification,
@@ -129,10 +141,13 @@ export default function LoginPage() {
     verifyTotpLoginCode,
     checkCanonicalEmailAvailability,
     reconcileGoogleOAuthAccount,
+    requestEmailVerification,
+    recordAuthDeviceSession,
   } = useCloudfunc();
   const [pendingGoogleCred, setPendingGoogleCred] = useState(null);
   const [unverifiedNotice, setUnverifiedNotice] = useState(null);
   const [resendingVerification, setResendingVerification] = useState(false);
+  const [checkingVerification, setCheckingVerification] = useState(false);
   const [verifyCooldown, setVerifyCooldown] = useState(0);
 
   useEffect(() => {
@@ -158,18 +173,70 @@ export default function LoginPage() {
         setUnverifiedNotice(null);
         return;
       }
-      await sendEmailVerification(currentUser);
-      setVerifyCooldown(45);
+      await requestEmailVerification({
+        origin: typeof window !== "undefined" ? window.location.origin : "https://paywakaapp.com",
+      }).catch(async () => {
+        await sendEmailVerification(currentUser);
+      });
+      setVerifyCooldown(60);
       toast.success(`Verification email sent to ${currentUser.email || unverifiedNotice?.email}! Please check your inbox.`);
     } catch (err) {
       toast.error(
         err?.code === "auth/too-many-requests"
           ? "Too many verification requests. Please wait a moment and try again."
           : err?.message?.replace(/^FirebaseError:\s*/i, "") ||
-              "Could not resend verification email right now.",
+          "Could not resend verification email right now.",
       );
     } finally {
       setResendingVerification(false);
+    }
+  };
+
+  const handleCheckVerifiedAndContinue = async () => {
+    if (checkingVerification) return;
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      toast.error("Please enter your email and password and click Sign In.");
+      return;
+    }
+    setCheckingVerification(true);
+    try {
+      await currentUser.reload();
+      await currentUser.getIdToken(true);
+      if (!currentUser.emailVerified) {
+        toast.info("Email is not verified yet. Please tap the verification link in your inbox.");
+        return;
+      }
+      const { uid, userRef, docRef } = await fetchAndDispatchUserData(currentUser);
+      if (docRef?.userPhoto) {
+        dispatch(changeUserPhoto({ userPhoto: docRef.userPhoto || null }));
+      }
+      const tokenRes = await currentUser.getIdTokenResult().catch(() => null);
+      const authTime = tokenRes?.claims?.auth_time ?? null;
+
+      if (docRef?.twoFactorEnabled && !isTotpVerifiedForSession(uid, authTime)) {
+        setUnverifiedNotice(null);
+        setOtpCode("");
+        setMfaError(null);
+        setServerMfaPending({ uid, authTime, userRef, docRef });
+        return;
+      }
+
+      await Promise.allSettled([
+        setDoc(userRef, { lastLogin: Timestamp.fromDate(new Date()) }, { merge: true }),
+        setDoc(
+          doc(db, "users", uid, "lastLogin", "details01"),
+          { lastLogin: Timestamp.fromDate(new Date()) },
+          { merge: true },
+        ),
+      ]);
+      setUnverifiedNotice(null);
+      toast.success("Email verified! Signing you in...");
+      navigate("/dashboard", { replace: true });
+    } catch (err) {
+      toast.error(err?.message || "Could not refresh verification status. Please sign in again.");
+    } finally {
+      setCheckingVerification(false);
     }
   };
 
@@ -200,7 +267,15 @@ export default function LoginPage() {
 
   // Handle redirected 2FA challenge (`?mfa=1`) or already-authenticated session
   useEffect(() => {
-    if (!authReady || !activeAuthUser || !activeAuthUser.emailVerified || isLoading || oauthLoading) {
+    if (
+      !authReady ||
+      checkingRedirect ||
+      !activeAuthUser ||
+      !activeAuthUser.emailVerified ||
+      profileExists !== true ||
+      isLoading ||
+      oauthLoading
+    ) {
       return;
     }
 
@@ -234,7 +309,9 @@ export default function LoginPage() {
     }
   }, [
     authReady,
+    checkingRedirect,
     activeAuthUser,
+    profileExists,
     twoFactorEnabled,
     twoFactorVerified,
     isLoading,
@@ -340,6 +417,7 @@ export default function LoginPage() {
     };
     dispatch(addUserCred({ ...payload, ...prefDocRef, uid }));
     dispatch(updateAchievement(userAchievements.exists() ? userAchievements.data() : {}));
+    reportAuthDeviceSession(recordAuthDeviceSession, { isInitialSignup: false });
     return { uid, userRef, docRef };
   };
 
@@ -383,7 +461,7 @@ export default function LoginPage() {
         dispatch(changeUserPhoto({ userPhoto: docRef.userPhoto || null }));
       }
 
-      const emailVerified = await userEmailVerified();
+      const emailVerified = await checkUserEmailVerified(user, email);
       if (!emailVerified) {
         setIsLoading(false);
         setAppContext({ ...appContext, spinner: false });
@@ -422,31 +500,24 @@ export default function LoginPage() {
       setAppContext({ ...appContext, spinner: false });
     } catch (error) {
       setIsLoading(false);
-      setAppContext({ ...appContext, spinner: false });
-      console.log("there's an error:", error);
-      if (error.code === "auth/multi-factor-auth-required") {
+      setAppContext((prev) => ({ ...prev, spinner: false }));
+      logAuthError("email_login", error);
+      if (error?.code === "auth/multi-factor-auth-required") {
         // Store resolver in state — show OTP input to user
         setOtpCode("");
         setMfaError(null);
         return setMfaResolver(getMultiFactorResolver(auth, error));
-      } else if (error.code === "auth/user-not-found") {
-        return toast.error(
-          "No user found with this email. Please check and try again.",
-        );
-      } else if (error.code === "auth/network-request-failed") {
+      }
+      if (error?.code === "auth/network-request-failed") {
         reportNetworkError();
-        return toast.error("Connection interrupted. Please check your internet connection and try again.");
-      } else if (error.code === "auth/wrong-password" || error.code === "auth/invalid-credential") {
+      }
+      if (error?.code === "auth/wrong-password" || error?.code === "auth/invalid-credential") {
         setFailedAttempts((c) => c + 1);
-        return toast.error(
-          "Incorrect email or password. Please recheck and try again.",
-        );
-      } else if (error.message && error.message.includes("profile")) {
+      }
+      if (error?.message && error.message.includes("profile")) {
         return toast.error(error.message);
       }
-      return toast.error(
-        "An error occurred this might be to an invalid credential or an unverified email",
-      );
+      return toast.error(getFriendlyAuthErrorMessage(error, { flow: "login" }));
     }
   };
   // 2FA verification handler (supports both Server-Side RFC 6238 TOTP & legacy GCIP MFA)
@@ -558,44 +629,256 @@ export default function LoginPage() {
   //   }
   // };
 
-  //checks if the user Email is verified
-  const userEmailVerified = useCallback(async () => {
-    return new Promise((resolve, reject) => {
-      const unsubscribe = onAuthStateChanged(auth, async (user) => {
-        unsubscribe(); // Unsubscribe immediately to prevent multiple triggers
-        try {
-          if (user) {
-            await user.reload();
-            if (user.emailVerified) {
-              console.log("email verified");
-              resolve(true);
-              // if (navigate !== "loading") {
-              //   setAppContext({ ...appContext, spinner: false });
-              // } else {
-              //   setAppContext({ ...appContext, spinner: true });
-              // }
-            } else {
-              console.log("user email not verified:", user.emailVerified);
-              setUnverifiedNotice({
-                email: user.email || field.email.trim(),
-              });
-              toast.error("Please verify your email before signing in. You can resend the verification link below.");
-              resolve(false);
-            }
-          }
-        } catch (error) {
-          toast.error(
-            "An internal error occurred while checking your email verification. Please try again later.",
-          );
-          console.log(
-            "error occured internally when verifying email verification",
-            error,
-          );
-          reject(error);
-        }
+  // Checks directly on the signed-in Firebase User whether email is verified
+  const checkUserEmailVerified = useCallback(async (signedInUser, fallbackEmail = "") => {
+    if (!signedInUser) return false;
+    try {
+      await signedInUser.reload();
+      if (signedInUser.emailVerified) {
+        return true;
+      }
+      setUnverifiedNotice({
+        email: signedInUser.email || String(fallbackEmail || "").trim(),
       });
-    });
+      toast.error(
+        "Please verify your email before signing in. You can resend the verification link below.",
+      );
+      return false;
+    } catch (error) {
+      toast.error(
+        "An internal error occurred while checking your email verification. Please try again later.",
+      );
+      console.log(
+        "error occured internally when verifying email verification",
+        error,
+      );
+      throw error;
+    }
   }, []);
+
+  const completeGoogleLoginUser = async (initialUser) => {
+    let activeUser = initialUser;
+    const uid = activeUser?.uid;
+    const userRef = doc(db, "users", uid);
+    const docSnap = await getDoc(userRef);
+
+    // Case 1: Transient UID or brand-new Google user without an existing Firestore doc
+    if (!docSnap.exists()) {
+      const emailCheck = validateAndCanonicalizeEmail(activeUser?.email || "");
+      if (!emailCheck.valid) {
+        await auth.signOut().catch(() => { });
+        setOauthLoading(null);
+        setAppContext((prev) => ({ ...prev, spinner: false }));
+        toast.error(emailCheck.message);
+        return;
+      }
+
+      let recon = null;
+      try {
+        recon = await reconcileGoogleOAuthAccount({ email: emailCheck.normalizedEmail });
+      } catch (reconErr) {
+        logAuthError("google_login_reconcile", reconErr);
+        await auth.signOut().catch(() => { });
+        setOauthLoading(null);
+        setAppContext((prev) => ({ ...prev, spinner: false }));
+        toast.error(
+          reconErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
+          "Could not complete Google sign-in. Please try again.",
+        );
+        return;
+      }
+
+      if (recon?.status === "reconciled_existing" && recon?.customToken) {
+        const customCred = await signInWithCustomToken(auth, recon.customToken);
+        activeUser = customCred.user;
+        toast.success("Signed in and linked to your existing PayWaka account.");
+      } else if (recon?.status !== "existing_same_uid") {
+        // Brand-new Google user: require Steps 2 & 3 (Personal Info + Terms) before profile creation
+        setOauthLoading(null);
+        setAppContext((prev) => ({ ...prev, spinner: false }));
+        toast.info(
+          "Almost done! Please complete your personal details and accept our Terms to finish creating your account.",
+        );
+        navigate("/auth/register", {
+          replace: true,
+          state: {
+            googleOnboarding: true,
+            googleEmail: emailCheck.normalizedEmail,
+            googleCanonicalEmail: emailCheck.canonicalEmail,
+          },
+        });
+        return;
+      }
+    } else {
+      // Case 2: Existing PayWaka account (including email/password users) signing in with Google
+      const existingData = docSnap.data() || {};
+      const backfill = {};
+      if (!existingData.userPhoto && activeUser.photoURL) backfill.userPhoto = activeUser.photoURL;
+      const nameParts = String(activeUser.displayName || "").trim().split(/\s+/).filter(Boolean);
+      if (!existingData.firstName && nameParts[0]) backfill.firstName = nameParts[0];
+      if (!existingData.lastName && nameParts.length > 1) backfill.lastName = nameParts.slice(1).join(" ");
+      if (!existingData.canonicalEmail && activeUser.email) {
+        const check = validateAndCanonicalizeEmail(activeUser.email, { allowPlusInCanonicalLookup: true });
+        if (check.valid) backfill.canonicalEmail = check.canonicalEmail;
+      }
+      if (Object.keys(backfill).length > 0) {
+        await setDoc(userRef, backfill, { merge: true }).catch(() => { });
+      }
+    }
+
+    const {
+      uid: resolvedUid,
+      userRef: resolvedUserRef,
+      docRef: resolvedDocRef,
+    } = await fetchAndDispatchUserData(activeUser);
+
+    if (resolvedDocRef?.userPhoto || activeUser.photoURL) {
+      dispatch(changeUserPhoto({ userPhoto: resolvedDocRef?.userPhoto || activeUser.photoURL || null }));
+    }
+
+    await Promise.allSettled([
+      setDoc(
+        resolvedUserRef,
+        { lastLogin: Timestamp.fromDate(new Date()) },
+        { merge: true },
+      ),
+      setDoc(
+        doc(db, "users", resolvedUid, "lastLogin", "details01"),
+        { lastLogin: Timestamp.fromDate(new Date()) },
+        { merge: true },
+      ),
+    ]);
+
+    await activeUser.reload().catch(() => { });
+    if (!activeUser.emailVerified) {
+      setUnverifiedNotice({ email: activeUser.email || field.email.trim() });
+      toast.error("Please verify your email before signing in. You can resend the verification link below.");
+      setOauthLoading(null);
+      setAppContext((prev) => ({ ...prev, spinner: false }));
+      return;
+    }
+
+    const oauthTokenRes = await activeUser.getIdTokenResult().catch(() => null);
+    const oauthAuthTime = oauthTokenRes?.claims?.auth_time ?? null;
+    if (resolvedDocRef?.twoFactorEnabled && !isTotpVerifiedForSession(resolvedUid, oauthAuthTime)) {
+      setOtpCode("");
+      setMfaError(null);
+      setServerMfaPending({
+        uid: resolvedUid,
+        authTime: oauthAuthTime,
+        userRef: resolvedUserRef,
+        docRef: resolvedDocRef,
+      });
+      setOauthLoading(null);
+      setAppContext((prev) => ({ ...prev, spinner: false }));
+      return;
+    }
+
+    setOauthLoading(null);
+    setAppContext((prev) => ({ ...prev, spinner: false }));
+    navigate("/dashboard");
+  };
+
+  const handleOAuthError = async (
+    error,
+    providerName = "Google",
+    { authProvider = null, allowRedirectFallback = true } = {},
+  ) => {
+    logAuthError(
+      allowRedirectFallback ? "google_login_popup" : "google_login_redirect",
+      error,
+    );
+    if (isPopupCancelledError(error)) {
+      setOauthLoading(null);
+      setAppContext((prev) => ({ ...prev, spinner: false }));
+      return;
+    }
+    if (allowRedirectFallback && isPopupFallbackError(error)) {
+      toast.info("Redirecting to Google to complete sign-in...");
+      try {
+        await signInWithRedirect(auth, authProvider || new GoogleAuthProvider());
+        return;
+      } catch (redirectError) {
+        logAuthError("google_login_redirect_fallback", redirectError);
+        setOauthLoading(null);
+        setAppContext((prev) => ({ ...prev, spinner: false }));
+        toast.error(
+          getFriendlyAuthErrorMessage(redirectError, {
+            flow: "google",
+            providerName,
+          }),
+        );
+        return;
+      }
+    }
+    setOauthLoading(null);
+    setAppContext((prev) => ({ ...prev, spinner: false }));
+    if (error?.code === "auth/account-exists-with-different-credential") {
+      const cred = GoogleAuthProvider.credentialFromError(error);
+      const existingEmail = error.customData?.email || field.email;
+      if (cred) setPendingGoogleCred(cred);
+      if (existingEmail) {
+        setField((prev) => ({ ...prev, email: existingEmail }));
+      }
+      toast.info(
+        "An account already exists with this email. Enter your password once to sign in and link Google Sign-In.",
+      );
+      return;
+    }
+    if (error?.code === "auth/network-request-failed") {
+      reportNetworkError();
+      return toast.error(
+        getFriendlyAuthErrorMessage(error, { flow: "google", providerName }),
+      );
+    }
+    if (error?.code === "auth/multi-factor-auth-required") {
+      setOtpCode("");
+      setMfaError(null);
+      return setMfaResolver(getMultiFactorResolver(auth, error));
+    }
+    toast.error(
+      getFriendlyAuthErrorMessage(error, { flow: "google", providerName }),
+    );
+  };
+
+  completeGoogleLoginRef.current = completeGoogleLoginUser;
+  handleOAuthErrorRef.current = handleOAuthError;
+
+  useEffect(() => {
+    let active = true;
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (!active || !result?.user) return;
+        setOauthLoading("Google");
+        setUnverifiedNotice(null);
+        setAppContext((prev) => ({ ...prev, spinner: true }));
+        try {
+          if (completeGoogleLoginRef.current) {
+            await completeGoogleLoginRef.current(result.user);
+          }
+        } catch (err) {
+          if (handleOAuthErrorRef.current) {
+            await handleOAuthErrorRef.current(err, "Google", {
+              allowRedirectFallback: false,
+            });
+          }
+        }
+      })
+      .catch(async (error) => {
+        if (!active) return;
+        if (handleOAuthErrorRef.current) {
+          await handleOAuthErrorRef.current(error, "Google", {
+            allowRedirectFallback: false,
+          });
+        }
+      })
+      .finally(() => {
+        if (active) setCheckingRedirect(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [setAppContext]);
 
   const handleOAuthLogin = async (provider, providerName = "Google") => {
     setOauthLoading(providerName);
@@ -604,196 +887,21 @@ export default function LoginPage() {
       setOauthLoading(null);
       return toast.error("You're offline. Please check your internet connection and try again.");
     }
+    setAppContext((prev) => ({ ...prev, spinner: true }));
+    let authProvider;
     try {
       await applyAuthPersistence(rememberMe, field.email);
-      const authProvider = provider || new GoogleAuthProvider();
+      authProvider = provider || new GoogleAuthProvider();
       if (authProvider instanceof GoogleAuthProvider) {
         authProvider.setCustomParameters({ prompt: "select_account" });
       }
       const user = await signInWithPopup(auth, authProvider);
-      let activeUser = user.user;
-      const uid = activeUser?.uid;
-      const userRef = doc(db, "users", uid);
-      const docSnap = await getDoc(userRef);
-
-      // Case 1: Transient UID or brand-new Google user without an existing Firestore doc
-      if (!docSnap.exists()) {
-        const emailCheck = validateAndCanonicalizeEmail(activeUser?.email || "");
-        if (!emailCheck.valid) {
-          await auth.signOut().catch(() => {});
-          setOauthLoading(null);
-          toast.error(emailCheck.message);
-          return;
-        }
-
-        let recon = null;
-        try {
-          recon = await reconcileGoogleOAuthAccount({ email: emailCheck.normalizedEmail });
-        } catch (reconErr) {
-          await auth.signOut().catch(() => {});
-          setOauthLoading(null);
-          toast.error(
-            reconErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
-              "Could not complete Google sign-in. Please try again.",
-          );
-          return;
-        }
-
-        if (recon?.status === "reconciled_existing" && recon?.customToken) {
-          const customCred = await signInWithCustomToken(auth, recon.customToken);
-          activeUser = customCred.user;
-          toast.success("Signed in and linked to your existing PayWaka account.");
-        } else if (recon?.status !== "existing_same_uid") {
-          const displayName = String(
-            activeUser.displayName || emailCheck.normalizedEmail.split("@")[0] || "PayWaka User",
-          ).trim();
-          const nameParts = displayName.split(/\s+/).filter(Boolean);
-          const firstName = nameParts[0] || "PayWaka";
-          const lastName = nameParts.slice(1).join(" ") || "Member";
-
-          const newUserRef = doc(db, "users", activeUser.uid);
-          const achievementsRef = doc(db, "users", activeUser.uid, "achievements", "stats");
-          const userData = {
-            firstName,
-            lastName,
-            userName: displayName,
-            userEmail: emailCheck.normalizedEmail,
-            canonicalEmail: emailCheck.canonicalEmail,
-            userPhoto: activeUser.photoURL || null,
-            userPhone: activeUser.phoneNumber || "",
-            refferalsCount: 0,
-            streak: 0,
-            points: 0,
-            authProviders: ["google.com"],
-          };
-          const achievementsData = {
-            firstSurvey: 0,
-            pointsEarned: 0,
-            billPayer: 0,
-            referralMaster: 0,
-          };
-          await setDoc(newUserRef, userData, { merge: true });
-          await setDoc(achievementsRef, achievementsData, { merge: true });
-          dispatch(addUserCred({ ...userData, uid: activeUser.uid }));
-          dispatch(updateAchievement(achievementsData));
-          if (activeUser.photoURL) {
-            dispatch(changeUserPhoto({ userPhoto: activeUser.photoURL }));
-          }
-          await setDoc(
-            newUserRef,
-            { lastLogin: Timestamp.fromDate(new Date()) },
-            { merge: true },
-          );
-          await setDoc(
-            doc(db, "users", activeUser.uid, "lastLogin", "details01"),
-            { lastLogin: Timestamp.fromDate(new Date()) },
-            { merge: true },
-          );
-          setOauthLoading(null);
-          if (!activeUser.emailVerified) {
-            await sendEmailVerification(activeUser).catch(() => {});
-            setUnverifiedNotice({ email: emailCheck.normalizedEmail });
-            toast.success(
-              `A verification email has been sent to ${emailCheck.normalizedEmail}. Please verify your email before signing in.`,
-            );
-          } else {
-            navigate("/dashboard");
-          }
-          return;
-        }
-      } else {
-        // Case 2: Existing PayWaka account (including email/password users) signing in with Google
-        const existingData = docSnap.data() || {};
-        const backfill = {};
-        if (!existingData.userPhoto && activeUser.photoURL) backfill.userPhoto = activeUser.photoURL;
-        const nameParts = String(activeUser.displayName || "").trim().split(/\s+/).filter(Boolean);
-        if (!existingData.firstName && nameParts[0]) backfill.firstName = nameParts[0];
-        if (!existingData.lastName && nameParts.length > 1) backfill.lastName = nameParts.slice(1).join(" ");
-        if (!existingData.canonicalEmail && activeUser.email) {
-          const check = validateAndCanonicalizeEmail(activeUser.email, { allowPlusInCanonicalLookup: true });
-          if (check.valid) backfill.canonicalEmail = check.canonicalEmail;
-        }
-        if (Object.keys(backfill).length > 0) {
-          await setDoc(userRef, backfill, { merge: true }).catch(() => {});
-        }
-      }
-
-      const {
-        uid: resolvedUid,
-        userRef: resolvedUserRef,
-        docRef: resolvedDocRef,
-      } = await fetchAndDispatchUserData(activeUser);
-
-      if (resolvedDocRef?.userPhoto || activeUser.photoURL) {
-        dispatch(changeUserPhoto({ userPhoto: resolvedDocRef?.userPhoto || activeUser.photoURL || null }));
-      }
-
-      await Promise.allSettled([
-        setDoc(
-          resolvedUserRef,
-          { lastLogin: Timestamp.fromDate(new Date()) },
-          { merge: true },
-        ),
-        setDoc(
-          doc(db, "users", resolvedUid, "lastLogin", "details01"),
-          { lastLogin: Timestamp.fromDate(new Date()) },
-          { merge: true },
-        ),
-      ]);
-
-      await activeUser.reload().catch(() => {});
-      if (!activeUser.emailVerified) {
-        setUnverifiedNotice({ email: activeUser.email || field.email.trim() });
-        toast.error("Please verify your email before signing in. You can resend the verification link below.");
-        setOauthLoading(null);
-        return;
-      }
-
-      const oauthTokenRes = await activeUser.getIdTokenResult().catch(() => null);
-      const oauthAuthTime = oauthTokenRes?.claims?.auth_time ?? null;
-      if (resolvedDocRef?.twoFactorEnabled && !isTotpVerifiedForSession(resolvedUid, oauthAuthTime)) {
-        setOtpCode("");
-        setMfaError(null);
-        setServerMfaPending({
-          uid: resolvedUid,
-          authTime: oauthAuthTime,
-          userRef: resolvedUserRef,
-          docRef: resolvedDocRef,
-        });
-        setOauthLoading(null);
-        return;
-      }
-
-      setOauthLoading(null);
-      navigate("/dashboard");
+      await completeGoogleLoginUser(user.user);
     } catch (error) {
-      setOauthLoading(null);
-      console.log(`error occurred while logging in with ${providerName}`, error);
-      if (error.code === "auth/popup-closed-by-user" || error.code === "auth/cancelled-popup-request") {
-        return;
-      }
-      if (error.code === "auth/account-exists-with-different-credential") {
-        const cred = GoogleAuthProvider.credentialFromError(error);
-        const existingEmail = error.customData?.email || field.email;
-        if (cred) setPendingGoogleCred(cred);
-        if (existingEmail) {
-          setField((prev) => ({ ...prev, email: existingEmail }));
-        }
-        toast.info(
-          "An account already exists with this email. Enter your password once to sign in and link Google Sign-In.",
-        );
-        return;
-      }
-      if (error.code === "auth/network-request-failed") {
-        reportNetworkError();
-        return toast.error("Connection interrupted. Please check your internet connection and try again.");
-      }
-      if (error.code === "auth/multi-factor-auth-required") {
-        setOtpCode("");
-        setMfaError(null);
-        return setMfaResolver(getMultiFactorResolver(auth, error));
-      }
-      toast.error(`An error occurred while logging in with ${providerName}.`);
+      await handleOAuthError(error, providerName, {
+        authProvider,
+        allowRedirectFallback: true,
+      });
     }
   };
 
@@ -932,7 +1040,7 @@ export default function LoginPage() {
                   type="button"
                   onClick={() => {
                     setUnverifiedNotice(null);
-                    auth.signOut().catch(() => {});
+                    auth.signOut().catch(() => { });
                   }}
                   className="text-muted-foreground hover:text-foreground font-bold shrink-0"
                   aria-label="Dismiss verification notice"
@@ -940,20 +1048,31 @@ export default function LoginPage() {
                   ×
                 </button>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={resendingVerification || verifyCooldown > 0}
-                onClick={handleResendVerificationFromLogin}
-                className="w-full h-9 text-xs font-bold border-amber-500/40 text-amber-200 hover:bg-amber-500/15"
-              >
-                {resendingVerification
-                  ? "Sending Verification Email..."
-                  : verifyCooldown > 0
-                    ? `Resend Verification Email (${verifyCooldown}s)`
-                    : "Resend Verification Email"}
-              </Button>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={resendingVerification || checkingVerification || verifyCooldown > 0}
+                  onClick={handleResendVerificationFromLogin}
+                  className="flex-1 h-9 text-xs font-bold border-amber-500/40 text-amber-200 hover:bg-amber-500/15"
+                >
+                  {resendingVerification
+                    ? "Sending..."
+                    : verifyCooldown > 0
+                      ? `Resend (${verifyCooldown}s)`
+                      : "Resend Verification Email"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={checkingVerification || resendingVerification}
+                  onClick={handleCheckVerifiedAndContinue}
+                  className="flex-1 h-9 text-xs font-bold"
+                >
+                  {checkingVerification ? "Checking..." : "I've Verified — Continue"}
+                </Button>
+              </div>
             </div>
           )}
 

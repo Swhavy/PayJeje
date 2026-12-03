@@ -175,7 +175,7 @@ export function PaywakaReceiptSurface({
   const verifyUrl =
     typeof window !== "undefined"
       ? `${window.location.origin}/Receipts/${txRef}/${transaction.uid || transaction.userId || "verify"}`
-      : `https://paywaka.com/Receipts/${txRef}`;
+      : `https://paywakaapp.com/Receipts/${txRef}`;
 
   const rawMeterToken =
     transaction.tokenPin ||
@@ -186,26 +186,26 @@ export function PaywakaReceiptSurface({
 
   const guillocheStyle = isUtility || light
     ? {
-        border: light
-          ? "1.5px solid #059669"
-          : isExportCanvas
-            ? "1.5px solid #166534"
-            : "1px solid rgba(5, 150, 105, 0.55)",
-        outline: light
-          ? isExportCanvas
-            ? "1px dashed #6EE7B7"
-            : "1px dashed rgba(5, 150, 105, 0.35)"
-          : isExportCanvas
-            ? "1px dashed #183529"
-            : "1px dashed rgba(16, 185, 129, 0.25)",
-        outlineOffset: "-5px",
-      }
+      border: light
+        ? "1.5px solid #059669"
+        : isExportCanvas
+          ? "1.5px solid #166534"
+          : "1px solid rgba(5, 150, 105, 0.55)",
+      outline: light
+        ? isExportCanvas
+          ? "1px dashed #6EE7B7"
+          : "1px dashed rgba(5, 150, 105, 0.35)"
+        : isExportCanvas
+          ? "1px dashed #183529"
+          : "1px dashed rgba(16, 185, 129, 0.25)",
+      outlineOffset: "-5px",
+    }
     : {
-        border: isExportCanvas ? "1.5px solid #1E3F31" : "1px solid rgba(16, 185, 129, 0.24)",
-        boxShadow: isExportCanvas
-          ? "none"
-          : "0 20px 45px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 0 rgba(255, 255, 255, 0.08)",
-      };
+      border: isExportCanvas ? "1.5px solid #1E3F31" : "1px solid rgba(16, 185, 129, 0.24)",
+      boxShadow: isExportCanvas
+        ? "none"
+        : "0 20px 45px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 0 rgba(255, 255, 255, 0.08)",
+    };
 
   const containerStyle = {
     backgroundColor: light ? "#FFFFFF" : isUtility && !isExportCanvas ? "#0B1411" : "#070C0A",
@@ -434,9 +434,8 @@ export function PaywakaReceiptSurface({
                 PAYWAKA
               </span>
               <span
-                className={`block text-[8px] font-bold uppercase tracking-[0.07em] mt-1 ${
-                  isExportCanvas ? "whitespace-nowrap" : "whitespace-normal leading-tight"
-                }`}
+                className={`block text-[8px] font-bold uppercase tracking-[0.07em] mt-1 ${isExportCanvas ? "whitespace-nowrap" : "whitespace-normal leading-tight"
+                  }`}
                 style={{
                   color: light ? "#047857" : "#34D399",
                   lineHeight: isExportCanvas ? "9px" : undefined,
@@ -724,11 +723,9 @@ export function PaywakaReceiptSurface({
               <div className="flex items-start justify-end gap-1.5 min-w-0 flex-1">
                 <span
                   data-receipt-row-value="true"
-                  className={`text-right min-w-0 ${
-                    row.mono ? "font-mono break-all" : "break-words"
-                  } ${
-                    row.bold ? "font-bold" : row.semibold ? "font-semibold" : "font-normal"
-                  } ${valueTextClass}`}
+                  className={`text-right min-w-0 ${row.mono ? "font-mono break-all" : "break-words"
+                    } ${row.bold ? "font-bold" : row.semibold ? "font-semibold" : "font-normal"
+                    } ${valueTextClass}`}
                   style={{
                     color: row.accent
                       ? light
@@ -1281,11 +1278,10 @@ function ShareReceiptModal({
           <button
             type="button"
             onClick={() => setShareFormat("png")}
-            className={`p-2.5 rounded-2xl border flex items-center justify-center gap-2 text-xs font-bold transition-all ${
-              shareFormat === "png"
+            className={`p-2.5 rounded-2xl border flex items-center justify-center gap-2 text-xs font-bold transition-all ${shareFormat === "png"
                 ? "border-emerald-400 bg-emerald-500/15 text-emerald-300"
                 : "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
-            }`}
+              }`}
           >
             <ImageIcon className="w-4 h-4 shrink-0" />
             <span>Image (PNG)</span>
@@ -1293,11 +1289,10 @@ function ShareReceiptModal({
           <button
             type="button"
             onClick={() => setShareFormat("pdf")}
-            className={`p-2.5 rounded-2xl border flex items-center justify-center gap-2 text-xs font-bold transition-all ${
-              shareFormat === "pdf"
+            className={`p-2.5 rounded-2xl border flex items-center justify-center gap-2 text-xs font-bold transition-all ${shareFormat === "pdf"
                 ? "border-emerald-400 bg-emerald-500/15 text-emerald-300"
                 : "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
-            }`}
+              }`}
           >
             <FileText className="w-4 h-4 shrink-0" />
             <span>PDF Document</span>

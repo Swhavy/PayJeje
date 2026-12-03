@@ -31,7 +31,6 @@ dist-ssr
 functions/.env
 functions/.env.*
 #firebase.json
-firestore.indexes.json
 # functions/package.json
 # functions/package-lock.json
 functions/serviceAccountKey.json

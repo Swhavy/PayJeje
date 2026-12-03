@@ -26,9 +26,11 @@ import {
   UtensilsCrossed,
   Star,
   Image as ImageIcon,
+  ShieldCheck,
 } from "lucide-react";
 import MerchantLayout from "@/components/MerchantLayout";
 import MerchantFeedbackButton from "@/components/padi/MerchantFeedbackButton";
+import { useWalletFeatureFlag } from "@/components/hooks/useWalletFeatureFlag";
 import useCloudfunc from "@/components/useCloudfunc";
 import { auth, db } from "@/firebaseConfig";
 import { doc, onSnapshot, getDoc, setDoc, serverTimestamp, collection, getDocs, query, where } from "firebase/firestore";
@@ -47,6 +49,7 @@ import {
 } from "recharts";
 
 export default function MealMerchantDashboard() {
+  const { walletEnabled } = useWalletFeatureFlag();
   const reduxUser = useSelector((state) => state.user?.user || {});
   const currentUid = reduxUser?.uid || auth.currentUser?.uid;
 
@@ -889,6 +892,38 @@ export default function MealMerchantDashboard() {
             </div>
           </div>
         </div>
+
+        {/* =========================================================================
+            MERCHANT WALLET / KYC NOTICE BANNER
+           ========================================================================= */}
+        {!reduxUser?.accountNumber && !reduxUser?.accountReference && (
+          <div className="pw-panel border-brand-400/30 bg-brand-tint/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="w-5 h-5 text-brand-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 text-xs">
+                <p className="font-bold text-foreground">
+                  {walletEnabled
+                    ? "Complete KYC to provision your PayWaka wallet"
+                    : "Your merchant portal is live — personal PayWaka wallets coming soon"}
+                </p>
+                <p className="text-muted-foreground leading-relaxed">
+                  {walletEnabled
+                    ? "Your merchant account is ready for Meal Vouchers. Complete BVN KYC verification before a virtual account/wallet can be provisioned for your PayWaka user profile."
+                    : "Meal Voucher campaigns and POS redemptions work right now. Once PayWaka wallets go live, merchants must complete KYC verification before a personal virtual account/wallet is provisioned."}
+                </p>
+              </div>
+            </div>
+            {walletEnabled && (
+              <Link
+                to="/auth/verify-kyc"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-brand-500 text-brand-500-foreground text-xs font-bold shrink-0"
+              >
+                <span>Verify KYC</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            )}
+          </div>
+        )}
 
         {/* =========================================================================
             KPI CARDS (KEY PERFORMANCE INDICATORS)

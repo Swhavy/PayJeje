@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import {
   Lock,
   ShieldCheck,
+  Clock,
   Eye,
   EyeOff,
   AlertCircle,
@@ -27,6 +28,7 @@ import {
   toKobo,
 } from "@shared/billPricingEngine";
 import { formatCashback, formatNaira } from "@/lib/format";
+import { useWalletFeatureFlag } from "@/components/hooks/useWalletFeatureFlag";
 import {
   ReceiptAmount,
   ReceiptCashbackChip,
@@ -261,6 +263,7 @@ export default function PaymentConfirmation({
   }, [step]);
 
   const canAffordWithSelection = pricingPreview?.funding?.canAfford ?? false;
+  const { walletEnabled } = useWalletFeatureFlag();
   const pointsEstimate = Math.floor(Number(pricingPreview?.faceAmount || 0) / 50);
 
   const cashbackApplied = pricingPreview?.funding?.cashbackApplied || 0;
@@ -275,6 +278,10 @@ export default function PaymentConfirmation({
 
   const handleProceedClick = () => {
     setError(null);
+    if (!walletEnabled) {
+      setError("PayWaka wallets and bill payments are coming soon.");
+      return;
+    }
     if (!canAffordWithSelection) {
       setError(
         `Insufficient wallet balance. You need ${formatNaira(shortfallAmount)} more to complete this payment.`,
@@ -440,7 +447,7 @@ export default function PaymentConfirmation({
 
       {isTopUpOpen && (
         <AccountDetailsCard
-          accountNumber={user?.accountNumber || "0000000000"}
+          accountNumber={user?.accountNumber || ""}
           bankName={user?.bankName || "Your Bank"}
           open={isTopUpOpen}
           isClose={() => setIsTopUpOpen(false)}
@@ -604,7 +611,17 @@ export default function PaymentConfirmation({
 
             {/* Sticky Bottom Action */}
             <div className="sticky bottom-0 bg-card/80 backdrop-blur-xl border-t border-border/70 p-4 pb-safe space-y-2 shrink-0">
-              {!canAffordWithSelection ? (
+              {!walletEnabled ? (
+                <>
+                  <p className="text-caption text-center font-medium text-brand-400 flex items-center justify-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>PayWaka wallets and bill payments are coming soon</span>
+                  </p>
+                  <Button type="button" disabled className="w-full h-12">
+                    Bill Payments Opening Soon
+                  </Button>
+                </>
+              ) : !canAffordWithSelection ? (
                 <>
                   <p className="text-caption text-center font-medium text-warning">
                     You need <span className="pw-num font-bold">{formatNaira(shortfallAmount)}</span> more in your wallet
@@ -674,8 +691,8 @@ export default function PaymentConfirmation({
                       onKeyDown={(e) => handleKeyDown(idx, e)}
                       onPaste={handlePaste}
                       className={`w-14 h-16 text-center text-2xl pw-num font-bold rounded-panel bg-panel border-2 transition-colors focus:outline-none ${pin[idx]
-                          ? "border-brand-500 bg-brand-tint text-foreground"
-                          : "border-border text-foreground focus:border-brand-400"
+                        ? "border-brand-500 bg-brand-tint text-foreground"
+                        : "border-border text-foreground focus:border-brand-400"
                         } disabled:opacity-50`}
                     />
                   ))}

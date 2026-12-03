@@ -43,7 +43,7 @@ export default function ReferralsPage() {
   const { activeRefIds, referrals } = referralsSnapshot();
   const ReferralLink = reflink?.referralCode ? reflink.referralCode : "";
   const origin =
-    typeof window !== "undefined" ? window.location.origin : "https://paywaka.com";
+    typeof window !== "undefined" ? window.location.origin : "https://paywakaapp.com";
   const referralLink = ReferralLink
     ? `${origin}/auth/register/${ReferralLink}`
     : `${origin}/auth/register`;

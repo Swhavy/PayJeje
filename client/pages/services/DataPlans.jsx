@@ -17,6 +17,7 @@ import {
   Sparkles,
   PhoneCall,
   Calendar,
+  Clock,
   Moon,
   PlayCircle,
   Info,
@@ -41,6 +42,10 @@ import PaymentConfirmation from "../PaymentConfirmation";
 import PaymentSuccessfulModal from "@/components/PaymentSuccessfulModal";
 import PaymentFailedModal from "@/components/PaymentFailedModal";
 import { formatCashback, formatNaira, formatPlanPrice } from "@/lib/format";
+import {
+  useWalletFeatureFlag,
+  WALLET_COMING_SOON_TITLE,
+} from "@/components/hooks/useWalletFeatureFlag";
 import { cn } from "@/lib/utils";
 
 const deduplicateData = (bills) => {
@@ -167,6 +172,7 @@ function extractSubtleTag(rawName, primaryPerk) {
 }
 
 export default function DataPlans() {
+  const { walletEnabled } = useWalletFeatureFlag();
   const user = useSelector((state) => state.user?.user || {});
   const transactions = useSelector((state) => state.user.transactions);
   const billCatalog = useSelector((state) => state.user.billCatalog);
@@ -583,6 +589,18 @@ export default function DataPlans() {
           </p>
         </div>
 
+        {!walletEnabled && (
+          <div className="pw-panel border-brand-400/30 bg-brand-tint/50 p-3.5 flex items-start gap-2.5 text-xs">
+            <Clock className="h-4 w-4 text-brand-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-foreground">{WALLET_COMING_SOON_TITLE}</p>
+              <p className="text-muted-foreground">
+                You can browse data bundles and pricing below. Bill payments open when wallets go live.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Recipient & Network (single card level, capped at 560px on desktop) */}
         <div className="pw-glass-hero max-w-[560px] p-3.5 sm:p-4 space-y-3">
           <div className="space-y-1.5">
@@ -806,7 +824,16 @@ export default function DataPlans() {
               </p>
             </div>
 
-            {selectedPlanDeficit > 0 ? (
+            {!walletEnabled ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled
+                className="shrink-0"
+              >
+                Opening Soon
+              </Button>
+            ) : selectedPlanDeficit > 0 ? (
               <Button
                 type="button"
                 size="sm"
@@ -921,6 +948,7 @@ export default function DataPlans() {
               </Button>
               <Button
                 type="button"
+                disabled={!walletEnabled}
                 onClick={() => {
                   setSelectedPlanKey(selectedPlanForDetails.tileKey);
                   handleBuyNow(
@@ -932,7 +960,7 @@ export default function DataPlans() {
                 }}
                 className="flex-1"
               >
-                <span>Select & Continue</span>
+                <span>{walletEnabled ? "Select & Continue" : "Opening Soon"}</span>
                 <ArrowRight className="h-4 w-4" />
               </Button>
             </div>

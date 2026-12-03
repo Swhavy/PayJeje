@@ -67,6 +67,11 @@ import {
   getEmailVerificationHtml,
   getLoginAlertEmailHtml,
   getPinSecurityEmailHtml,
+  getWalletActivatedEmailHtml,
+  getKycUpgradeDecisionEmailHtml,
+  getAccountClosedEmailHtml,
+  getWeeklyComplianceDigestEmailHtml,
+  getSanctionsAlertEmailHtml,
   getPaywakaLogoAttachment,
   PAYWAKA_LOGO_CID,
 } from "./emailTemplates.js";
@@ -75,9 +80,66 @@ import {
   computeCanonicalEmailHash,
 } from "./emailCanonicalizer.js";
 import { createPadiDisputeService } from "./disputes/disputeService.js";
-import { ENFORCE_APP_CHECK } from "./disputes/config.js";
-import { createVerifyAdmin } from "./admin/rbac.js";
+import {
+  ENFORCE_APP_CHECK,
+  ADMIN_REPORT_EMAIL,
+  getLagosIsoWeekInfo,
+} from "./disputes/config.js";
+import {
+  createVerifyAdmin,
+  hasAdminPermission,
+  normalizeAdminRole,
+  resolveAdminRoleFromAuthAndDoc,
+} from "./admin/rbac.js";
 import { createAdminService } from "./admin/adminService.js";
+import {
+  createWebhookAndRefundService,
+  maskAccountNumber,
+  redactWebhookPayload,
+  normalizeFlutterwaveEventType,
+  isPsaWalletFundingEvent,
+  isLegacyInboundPsaTransfer,
+  buildWebhookIdempotencyKey,
+} from "./compliance/webhookAndRefundService.js";
+import {
+  ensureKycSystemSettings,
+  getKycTierLabel,
+  normalizeKycTier,
+} from "./compliance/kycTiers.js";
+import { createKycProvider } from "./compliance/kycProvider.js";
+import { createKycService } from "./compliance/kycService.js";
+import {
+  createKycUpgradeService,
+  syncPsaTierWithFlutterwave,
+} from "./compliance/kycUpgradeService.js";
+import { createAccountClosureService } from "./compliance/accountClosureService.js";
+import { createMonitoringService } from "./compliance/monitoringService.js";
+import { createSanctionsService } from "./compliance/sanctionsService.js";
+import { createLimitsEngine } from "./compliance/limitsEngine.js";
+import {
+  createBankAccountService,
+  computeBankAccountNameMatch,
+} from "./compliance/bankAccountService.js";
+import { createEmailAuthEndpoints } from "./auth/emailAuthEndpoints.js";
+import { createTotpEndpoints } from "./auth/totpEndpoints.js";
+import { createPasswordResetEndpoints } from "./auth/passwordResetEndpoints.js";
+import { createAdminAndPadiEndpoints } from "./admin/adminEndpoints.js";
+import { createComplianceEndpoints } from "./compliance/complianceEndpoints.js";
+import {
+  createFeatureFlagsService,
+  WALLET_NOT_LIVE_CODE,
+} from "./compliance/featureFlags.js";
+import {
+  acquireWalletProvisioningLock,
+  releaseWalletProvisioningLock,
+  assertValidClientIdempotencyKey,
+} from "./compliance/idempotencyAndLocks.js";
+
+export {
+  acquireWalletProvisioningLock,
+  releaseWalletProvisioningLock,
+  assertValidClientIdempotencyKey,
+};
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -86,10 +148,8 @@ const db = admin.firestore();
 
 // NOTE: Firebase TOTP MFA is configured via Identity Platform / Authentication Settings.
 // Run via an authenticated admin call (or Firebase CLI) rather than module load so cold starts stay clean.
-export const enableTotpMfaConfig = onCall(async (request) => {
-  if (!request.auth?.token?.admin) {
-    throw new HttpsError("permission-denied", "Admin privileges required.");
-  }
+export const enableTotpMfaConfig = onCall({ cors: true }, async (request) => {
+  await verifyAdmin(request, "settings:write");
   await admin.auth().projectConfigManager().updateProjectConfig({
     multiFactorConfig: {
       providerConfigs: [
@@ -107,11 +167,29 @@ export const enableTotpMfaConfig = onCall(async (request) => {
 
 //dotenv.config();
 
-//const FLW_SECRET_KEY = defineSecret("FLW_SECRET_KEY");
-const FLW_SECRET_KEY = new EnvVar("FLW_MSECRET_KEY");
-const FLW_WEBHOOK_HASH = new EnvVar("FLW_WEBHOOK_HASH");
+const FLW_MSECRET_KEY_SECRET = defineSecret("FLW_MSECRET_KEY");
+const FLW_WEBHOOK_HASH_SECRET = defineSecret("FLW_WEBHOOK_HASH");
+const CLUBKONNECT_API_KEY_SECRET = defineSecret("CLUBKONNECT_API_KEY");
+const TOTP_ENCRYPTION_KEY_SECRET = defineSecret("TOTP_ENCRYPTION_KEY");
 const FLW_MERCHANT_ID = new EnvVar("FLW_MERCHANT_ID", { fallback: "100381242" });
-//const FLW_WEBHOOK_HASH = defineSecret("FLW_WEBHOOK_HASH");
+
+function readProcessOrSecret(envKeys, secretParam) {
+  for (const key of envKeys) {
+    if (process.env[key]) return process.env[key];
+  }
+  try {
+    return secretParam.value() || "";
+  } catch {
+    return "";
+  }
+}
+
+const FLW_SECRET_KEY = {
+  value: () => readProcessOrSecret(["FLW_MSECRET_KEY", "FLW_SECRET_KEY"], FLW_MSECRET_KEY_SECRET),
+};
+const FLW_WEBHOOK_HASH = {
+  value: () => readProcessOrSecret(["FLW_WEBHOOK_HASH"], FLW_WEBHOOK_HASH_SECRET),
+};
 const RESEND_API_KEY = defineSecret("RESEND_API_KEY");
 export const PIN_PEPPER_SECRETS = {
   1: defineSecret("PIN_PEPPER_SECRET_V1"),
@@ -119,6 +197,25 @@ export const PIN_PEPPER_SECRETS = {
 };
 export const PIN_PEPPER_SECRET = PIN_PEPPER_SECRETS[1];
 const ALL_PIN_SECRETS = Object.values(PIN_PEPPER_SECRETS);
+const KYC_HASH_PEPPER_SECRET = defineSecret("KYC_HASH_PEPPER");
+
+export function getKycPepper() {
+  if (process.env.KYC_HASH_PEPPER) return process.env.KYC_HASH_PEPPER;
+  try {
+    const val = KYC_HASH_PEPPER_SECRET.value();
+    if (val) return val;
+  } catch {
+    // Fallback below
+  }
+  try {
+    return getPinPepper(1);
+  } catch {
+    if (process.env.FUNCTIONS_EMULATOR === "true") {
+      return "paywaka-emulator-kyc-pepper";
+    }
+    throw new Error("KYC_HASH_PEPPER not configured.");
+  }
+}
 const REFERRAL_REWARD_POINTS = 20;
 const REFERRAL_MIN_BILL_AMOUNT_NAIRA = 1000;
 const DAILY_CHECKIN_POINTS = 3;
@@ -148,28 +245,43 @@ export function getLagosDateParts(baseDate = new Date()) {
   };
 }
 
-async function syncPsaAccountIndex(accountNumber, accountReference, uid) {
+async function syncPsaAccountIndex(accountNumber, accountReference, uid, extra = {}) {
   const cleanNum = String(accountNumber || "").trim();
   const cleanRef = String(accountReference || "").trim();
-  if (!cleanNum || !uid) return;
-  await db
-    .collection("psa_accounts")
-    .doc(cleanNum)
-    .set(
-      {
-        uid,
-        accountNumber: cleanNum,
-        accountReference: cleanRef,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      },
-      { merge: true },
-    )
-    .catch((err) => logger.warn(`PSA account index sync warning for ${uid}:`, err?.message));
+  const cleanBarterId = String(extra?.barterId || extra?.barter_id || "").trim();
+  const cleanFlwPsaId = String(extra?.flwPsaId || extra?.flw_psa_id || "").trim();
+  if (!uid) return;
+
+  const basePayload = {
+    uid,
+    accountNumber: cleanNum,
+    accountReference: cleanRef,
+    barter_id: cleanBarterId || null,
+    flw_psa_id: cleanFlwPsaId || null,
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+
+  const writes = [];
+  if (cleanNum) {
+    writes.push(db.collection("psa_accounts").doc(cleanNum).set(basePayload, { merge: true }));
+  }
+  if (cleanBarterId && cleanBarterId !== cleanNum) {
+    writes.push(db.collection("psa_accounts").doc(cleanBarterId).set(basePayload, { merge: true }));
+  }
+  if (cleanFlwPsaId) {
+    writes.push(
+      db.collection("psa_accounts").doc(`flw_id_${cleanFlwPsaId}`).set(basePayload, { merge: true }),
+    );
+  }
+  if (writes.length === 0) return;
+  await Promise.all(writes).catch((err) =>
+    logger.warn(`PSA account index sync warning for ${uid}:`, err?.message),
+  );
 }
 
 function getTotpEncryptionKey() {
   return (
-    process.env.TOTP_ENCRYPTION_KEY ||
+    readProcessOrSecret(["TOTP_ENCRYPTION_KEY"], TOTP_ENCRYPTION_KEY_SECRET) ||
     getPinPepper(1) ||
     "paywaka-emulator-totp-dev-key"
   );
@@ -307,9 +419,859 @@ export async function writeUpperLevelTransaction(txRef, data = {}, firestoreTx =
   }
 }
 
-export const flutterwaveWebhook = onRequest(async (req, res) => {
+let _featureFlagsServiceInstance = null;
+export function getFeatureFlagsService(overrides = null) {
+  if (overrides && typeof overrides === "object") {
+    return createFeatureFlagsService({
+      db,
+      HttpsError,
+      ...overrides,
+    });
+  }
+  if (!_featureFlagsServiceInstance) {
+    _featureFlagsServiceInstance = createFeatureFlagsService({
+      db,
+      HttpsError,
+    });
+  }
+  return _featureFlagsServiceInstance;
+}
+
+let _limitsEngineInstance = null;
+export function getLimitsEngine() {
+  if (!_limitsEngineInstance) {
+    _limitsEngineInstance = createLimitsEngine({
+      db,
+      admin,
+      HttpsError,
+      getLagosDateParts,
+      logger,
+    });
+  }
+  return _limitsEngineInstance;
+}
+
+let _bankAccountServiceInstance = null;
+export function getBankAccountService(overrides = null) {
+  const buildService = (opts = null) =>
+    createBankAccountService({
+      db,
+      admin,
+      logger,
+      HttpsError,
+      getFlwSecretKey: () => FLW_SECRET_KEY.value(),
+      fetchFn: opts?.fetchFn || globalThis.fetch,
+      ...(opts || {}),
+    });
+
+  if (overrides && typeof overrides === "object") {
+    return buildService(overrides);
+  }
+  if (!_bankAccountServiceInstance) {
+    _bankAccountServiceInstance = buildService();
+  }
+  return _bankAccountServiceInstance;
+}
+
+let _monitoringServiceInstance = null;
+export function getMonitoringService(overrides = null) {
+  const buildService = (opts = null) =>
+    createMonitoringService({
+      db,
+      admin,
+      logger,
+      HttpsError,
+      getKycPepper,
+      hasAdminPermission,
+      getLagosIsoWeekInfo,
+      resolveSafeAppOrigin,
+      sendDigestEmailFn:
+        opts?.sendDigestEmailFn ||
+        (async ({ weekKey, totalOpenFlags, groupedByType, pendingUpgradesCount, dashboardUrl }) => {
+          const to = process.env.COMPLIANCE_OFFICER_EMAIL || ADMIN_REPORT_EMAIL;
+          const resend = getResendClient();
+          const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+          if (!resend) {
+            if (isEmulator) {
+              logger.info(
+                `[ComplianceDigest Emulator] to=${to} week=${weekKey} openFlags=${totalOpenFlags}`,
+              );
+            }
+            return { sent: false };
+          }
+          const from = getResendFromAddress();
+          if (!from) return { sent: false };
+          const replyTo = getResendReplyTo();
+          const resolvedUrl = dashboardUrl || `${resolveSafeAppOrigin()}/admin?tab=Compliance`;
+          const groupedSummary = Object.entries(groupedByType || {})
+            .map(([k, v]) => `- ${k}: ${v}`)
+            .join("\n") || "- None";
+          const { error } = await resend.emails.send({
+            from,
+            ...(replyTo ? { replyTo } : {}),
+            to,
+            subject: `PayWaka Weekly AML/CFT Compliance Digest (${weekKey}) — ${totalOpenFlags} Open`,
+            text: [
+              `PayWaka Weekly AML/CFT Compliance Digest (${weekKey})`,
+              "",
+              `Total Open Flags: ${totalOpenFlags}`,
+              `Pending Tier 2/3 Upgrades: ${pendingUpgradesCount}`,
+              "",
+              "Open Flags by Type:",
+              groupedSummary,
+              "",
+              `Review in Compliance Console: ${resolvedUrl}`,
+            ].join("\n"),
+            html: getWeeklyComplianceDigestEmailHtml({
+              weekKey,
+              totalOpenFlags,
+              groupedByType,
+              pendingUpgradesCount,
+              dashboardUrl: resolvedUrl,
+            }),
+            attachments: [getPaywakaLogoAttachment()],
+          });
+          if (error) {
+            logger.warn("[ComplianceDigest] Resend error:", error);
+            return { sent: false };
+          }
+          return { sent: true };
+        }),
+    });
+
+  if (overrides && typeof overrides === "object") {
+    return buildService(overrides);
+  }
+  if (!_monitoringServiceInstance) {
+    _monitoringServiceInstance = buildService();
+  }
+  return _monitoringServiceInstance;
+}
+
+let _sanctionsServiceInstance = null;
+export function getSanctionsService(overrides = null) {
+  const buildService = (opts = null) =>
+    createSanctionsService({
+      db,
+      admin,
+      logger,
+      monitoringService: opts?.monitoringService || getMonitoringService(opts),
+      getKycPepper,
+      sendSanctionsAlertEmailFn:
+        opts?.sendSanctionsAlertEmailFn ||
+        (async ({ uid, matchType, listSource, matchedEntryName, flagId }) => {
+          const to = process.env.COMPLIANCE_OFFICER_EMAIL || ADMIN_REPORT_EMAIL;
+          const resend = getResendClient();
+          const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+          if (!resend) {
+            if (isEmulator) {
+              logger.warn(
+                `[Sanctions Emulator Alert] to=${to} uid=${uid} match=${matchType} flagId=${flagId}`,
+              );
+            }
+            return { sent: false };
+          }
+          const from = getResendFromAddress();
+          if (!from) return { sent: false };
+          const replyTo = getResendReplyTo();
+          const dashboardUrl = `${resolveSafeAppOrigin()}/admin?tab=Compliance`;
+          const { error } = await resend.emails.send({
+            from,
+            ...(replyTo ? { replyTo } : {}),
+            to,
+            subject: `URGENT P0 Sanctions Match Auto-Lock — ${uid}`,
+            text: [
+              "URGENT P0 SANCTIONS MATCH AUTO-LOCK",
+              "",
+              `User UID: ${uid}`,
+              `Match Type: ${matchType}`,
+              `List Source: ${listSource}`,
+              `Matched Entry: ${matchedEntryName}`,
+              `Flag ID: ${flagId}`,
+              "",
+              `Inspect Flag in Admin Console: ${dashboardUrl}`,
+            ].join("\n"),
+            html: getSanctionsAlertEmailHtml({
+              uid,
+              matchType,
+              listSource,
+              matchedEntryName,
+              flagId,
+              dashboardUrl,
+            }),
+            attachments: [getPaywakaLogoAttachment()],
+          });
+          if (error) {
+            logger.warn("[SanctionsAlert] Resend error:", error);
+            return { sent: false };
+          }
+          return { sent: true };
+        }),
+    });
+
+  if (overrides && typeof overrides === "object") {
+    return buildService(overrides);
+  }
+  if (!_sanctionsServiceInstance) {
+    _sanctionsServiceInstance = buildService();
+  }
+  return _sanctionsServiceInstance;
+}
+
+let _kycServiceInstance = null;
+export function getKycService(overrides = null) {
+  const buildService = (opts = null) => {
+    const kycProvider = createKycProvider({
+      getFlwSecretKey: () => FLW_SECRET_KEY.value(),
+      fetchFn: opts?.fetchFn || globalThis.fetch,
+      logger,
+    });
+    return createKycService({
+      db,
+      admin,
+      auth: admin.auth(),
+      logger,
+      HttpsError,
+      kycProvider,
+      getKycPepper,
+      createWalletFn: (...args) => createWallet(...args),
+      createVirtualAccountFn: (...args) => createVirtualAccount(...args),
+      sanctionsService: opts?.sanctionsService || getSanctionsService(opts),
+      monitoringService: opts?.monitoringService || getMonitoringService(opts),
+      featureFlagsService: opts?.featureFlagsService || getFeatureFlagsService(opts),
+      sendWalletReadyEmailFn:
+        opts?.sendWalletReadyEmailFn ||
+        (async ({ to, displayName, email, bankName, accountNumber, tierLabel }) => {
+          const resend = getResendClient();
+          const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+          if (!resend) {
+            if (isEmulator) {
+              logger.info(
+                `[WalletReady Emulator Email] to=${to} bank=${bankName} acct=${maskAccountNumber(accountNumber)}`,
+              );
+            }
+            return { sent: false };
+          }
+          const from = getResendFromAddress();
+          if (!from) return { sent: false };
+          const replyTo = getResendReplyTo();
+          const walletUrl = `${resolveSafeAppOrigin()}/wallet`;
+          const { error } = await resend.emails.send({
+            from,
+            ...(replyTo ? { replyTo } : {}),
+            to,
+            subject: "Your PayWaka account is ready",
+            text: [
+              `Hi ${displayName || "there"},`,
+              "",
+              "Your BVN check succeeded and your PayWaka virtual bank account is now active.",
+              "",
+              `Bank Name: ${bankName || "PayWaka Partner Bank"}`,
+              `Account Number: ${accountNumber || ""}`,
+              `KYC Tier: ${tierLabel || "Tier 1"}`,
+              email ? `Account Email: ${email}` : "",
+              "",
+              `Open your PayWaka Wallet: ${walletUrl}`,
+            ]
+              .filter((line) => line !== "")
+              .join("\n"),
+            html: getWalletActivatedEmailHtml({
+              displayName,
+              email,
+              bankName,
+              accountNumber,
+              tierLabel,
+              walletUrl,
+            }),
+            attachments: [getPaywakaLogoAttachment()],
+          });
+          if (error) {
+            logger.warn("[WalletReady Email] Resend returned error:", error);
+            return { sent: false };
+          }
+          return { sent: true };
+        }),
+      notifyUserSafe,
+      resolveSafeAppOrigin,
+    });
+  };
+
+  if (overrides && typeof overrides === "object") {
+    return buildService(overrides);
+  }
+  if (!_kycServiceInstance) {
+    _kycServiceInstance = buildService();
+  }
+  return _kycServiceInstance;
+}
+
+export { syncPsaTierWithFlutterwave };
+
+let _kycUpgradeServiceInstance = null;
+export function getKycUpgradeService(overrides = null) {
+  const buildService = (opts = null) => {
+    const kycProvider = createKycProvider({
+      getFlwSecretKey: () => FLW_SECRET_KEY.value(),
+      fetchFn: opts?.fetchFn || globalThis.fetch,
+      logger,
+    });
+    return createKycUpgradeService({
+      db,
+      admin,
+      logger,
+      HttpsError,
+      kycProvider,
+      getKycPepper,
+      hasAdminPermission,
+      featureFlagsService: opts?.featureFlagsService || getFeatureFlagsService(opts),
+      sendUpgradeEmailFn:
+        opts?.sendUpgradeEmailFn ||
+        (async ({ to, displayName, approved, targetTierLabel, reviewNote, limitsSummary }) => {
+          const resend = getResendClient();
+          const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+          if (!resend) {
+            if (isEmulator) {
+              logger.info(
+                `[KYCUpgrade Emulator Email] to=${to} approved=${approved} tier=${targetTierLabel}`,
+              );
+            }
+            return { sent: false };
+          }
+          const from = getResendFromAddress();
+          if (!from) return { sent: false };
+          const replyTo = getResendReplyTo();
+          const actionPath = approved ? "/wallet" : "/auth/upgrade-kyc";
+          const actionUrl = `${resolveSafeAppOrigin()}${actionPath}`;
+          const { error } = await resend.emails.send({
+            from,
+            ...(replyTo ? { replyTo } : {}),
+            to,
+            subject: approved
+              ? `Your PayWaka account is now ${targetTierLabel}`
+              : `Update on your PayWaka ${targetTierLabel} upgrade request`,
+            text: [
+              `Hi ${displayName || "there"},`,
+              "",
+              approved
+                ? `Your PayWaka account has been upgraded to ${targetTierLabel}.`
+                : `Your request to upgrade to ${targetTierLabel} was not approved at this time.`,
+              limitsSummary ? `Updated Limits: ${limitsSummary}` : "",
+              reviewNote ? `Reviewer Note: ${reviewNote}` : "",
+              "",
+              `Continue on PayWaka: ${actionUrl}`,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+            html: getKycUpgradeDecisionEmailHtml({
+              displayName,
+              approved,
+              targetTierLabel,
+              reviewNote,
+              limitsSummary,
+              actionUrl,
+            }),
+            attachments: [getPaywakaLogoAttachment()],
+          });
+          if (error) {
+            logger.warn("[KYCUpgrade Email] Resend returned error:", error);
+            return { sent: false };
+          }
+          return { sent: true };
+        }),
+      notifyUserSafe,
+    });
+  };
+
+  if (overrides && typeof overrides === "object") {
+    return buildService(overrides);
+  }
+  if (!_kycUpgradeServiceInstance) {
+    _kycUpgradeServiceInstance = buildService();
+  }
+  return _kycUpgradeServiceInstance;
+}
+
+let _accountClosureServiceInstance = null;
+export function getAccountClosureService(overrides = null) {
+  const buildService = (opts = null) =>
+    createAccountClosureService({
+      db,
+      admin,
+      auth: admin.auth(),
+      logger,
+      HttpsError,
+      verifyUserPinCore: opts?.verifyUserPinCore || verifyUserPinCore,
+      sendClosureEmailFn:
+        opts?.sendClosureEmailFn ||
+        (async ({ to, displayName, email, closedDateLabel, retentionUntilLabel }) => {
+          const resend = getResendClient();
+          const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
+          if (!resend) {
+            if (isEmulator) {
+              logger.info(
+                `[AccountClosure Emulator Email] to=${to} closed=${closedDateLabel} retainUntil=${retentionUntilLabel}`,
+              );
+            }
+            return { sent: false };
+          }
+          const from = getResendFromAddress();
+          if (!from) return { sent: false };
+          const replyTo = getResendReplyTo();
+          const { error } = await resend.emails.send({
+            from,
+            ...(replyTo ? { replyTo } : {}),
+            to,
+            subject: "Your PayWaka account has been closed",
+            text: [
+              `Hi ${displayName || "there"},`,
+              "",
+              "Your PayWaka account has been closed per your request.",
+              email ? `Account Email: ${email}` : "",
+              closedDateLabel ? `Closed On: ${closedDateLabel}` : "",
+              retentionUntilLabel ? `Regulatory Record Retention Until: ${retentionUntilLabel}` : "",
+              "",
+              "If you need assistance or believe this was unauthorized, please contact PayWaka Support.",
+            ]
+              .filter((line) => line !== "")
+              .join("\n"),
+            html: getAccountClosedEmailHtml({
+              displayName,
+              email,
+              closedDateLabel,
+              retentionUntilLabel,
+            }),
+            attachments: [getPaywakaLogoAttachment()],
+          });
+          if (error) {
+            logger.warn("[AccountClosure Email] Resend returned error:", error);
+            return { sent: false };
+          }
+          return { sent: true };
+        }),
+    });
+
+  if (overrides && typeof overrides === "object") {
+    return buildService(overrides);
+  }
+  if (!_accountClosureServiceInstance) {
+    _accountClosureServiceInstance = buildService();
+  }
+  return _accountClosureServiceInstance;
+}
+
+let _webhookRefundServiceInstance = null;
+export function getWebhookRefundService(overrides = null) {
+  if (overrides && typeof overrides === "object") {
+    return createWebhookAndRefundService({
+      db,
+      admin,
+      logger,
+      toKobo,
+      toNairaNumber,
+      calculateExternalTransferFeeKobo,
+      generatePaywakaRef,
+      stripUndefined,
+      writeUpperLevelTransaction,
+      notifyUserSafe,
+      getFlwSecretKey: () => FLW_SECRET_KEY.value(),
+      limitsEngine: getLimitsEngine(),
+      getLagosDateParts,
+      ...overrides,
+    });
+  }
+  if (!_webhookRefundServiceInstance) {
+    _webhookRefundServiceInstance = createWebhookAndRefundService({
+      db,
+      admin,
+      logger,
+      toKobo,
+      toNairaNumber,
+      calculateExternalTransferFeeKobo,
+      generatePaywakaRef,
+      stripUndefined,
+      writeUpperLevelTransaction,
+      notifyUserSafe,
+      getFlwSecretKey: () => FLW_SECRET_KEY.value(),
+      limitsEngine: getLimitsEngine(),
+      getLagosDateParts,
+    });
+  }
+  return _webhookRefundServiceInstance;
+}
+
+export async function reverseFailedWithdrawalOnce(params) {
+  return await getWebhookRefundService().reverseFailedWithdrawalOnce(params);
+}
+
+export async function handleFlutterwaveWebhookCore(payload = {}, options = {}) {
+  if (!(await getFeatureFlagsService().isWalletEnabled())) {
+    logger.warn("[Webhook] Ignoring Flutterwave webhook while walletEnabled=false.", redactWebhookPayload(payload));
+    return {
+      statusCode: 200,
+      body: "wallet_not_live_ignored",
+      ignored: true,
+      reason: WALLET_NOT_LIVE_CODE,
+    };
+  }
+  const service = getWebhookRefundService(
+    options.fetchFn ? { fetchFn: options.fetchFn } : null,
+  );
+  const transactionData = payload?.data || {};
+  const rawIncomingRef = transactionData.tx_ref || transactionData.reference || "";
+  const incomingRef = String(rawIncomingRef).trim();
+
+  const eventType = normalizeFlutterwaveEventType(payload);
+  const isPsaFundingHook = isPsaWalletFundingEvent(eventType);
+  const isLegacyPsaFunding = isLegacyInboundPsaTransfer(eventType, transactionData);
+  const isInboundDeposit =
+    isPsaFundingHook || isLegacyPsaFunding || eventType === "charge.completed";
+
+  const { userID, transferRefMeta } = await service.resolveWebhookUser({
+    txData: transactionData,
+    incomingRef,
+    isInbound: isInboundDeposit,
+  });
+
+  await service.recordRedactedWebhookDebug({
+    payload,
+    eventType,
+    resolvedUid: userID,
+  });
+
+  if (!eventType) {
+    return { statusCode: 200, body: "success" };
+  }
+
+  // BVN Verification (delegated securely to kycService; never writes raw PII)
+  if (eventType === "bvn.completed") {
+    return await getKycService(
+      options.fetchFn ? { fetchFn: options.fetchFn } : null,
+    ).handleBvnCompletedWebhook(payload);
+  }
+
+  // Inbound PSA Wallet Funding (new V3 hook + legacy transfer.completed PSA + charge.completed)
+  if (isInboundDeposit) {
+    if (!userID) {
+      logger.error(
+        `❌ [Webhook Error]: Could not resolve userID for ${eventType} with incomingRef=${incomingRef}`,
+      );
+      return {
+        statusCode: 200,
+        body: eventType === "charge.completed" ? "User not found for charge" : "User not found",
+      };
+    }
+
+    try {
+      const depositRes = await service.processInboundDepositCore({
+        eventType,
+        txData: transactionData,
+        userID,
+        customFetch: options.fetchFn || null,
+        skipNotify: Boolean(options.skipNotify),
+      });
+      if (depositRes.status === "verification_failed") {
+        return { statusCode: 200, body: "Transaction verification failed", result: depositRes };
+      }
+      return { statusCode: 200, body: "success", result: depositRes };
+    } catch (err) {
+      if (err?.isTransientVerificationError) {
+        return { statusCode: 500, body: "Temporary verification failure" };
+      }
+      logger.error(`❌ [${eventType} failed to process]:`, err?.message || err);
+      return { statusCode: 200, body: "success" };
+    }
+  }
+
+  // Outbound Transfers (Withdrawals & P2P/Sweep Guards)
+  if (eventType === "transfer.completed") {
+    if (!userID) {
+      logger.error(
+        `❌ [Webhook Error]: Could not resolve userID for transfer.completed with incomingRef=${incomingRef}`,
+      );
+      return { statusCode: 200, body: "User not found for transfer" };
+    }
+
+    const isP2PWebhook =
+      incomingRef.toLowerCase().startsWith("pwkp2p") ||
+      incomingRef.startsWith("PWK-P2P-") ||
+      transferRefMeta?.type === "P2P";
+
+    const isInternalCashbackOrSweepWebhook =
+      incomingRef.toLowerCase().startsWith("pwkcb") ||
+      incomingRef.toLowerCase().startsWith("pwksweep") ||
+      transferRefMeta?.type === "CASHBACK_TO_WALLET" ||
+      transferRefMeta?.type === "MERCHANT_SWEEP";
+
+    if (isInternalCashbackOrSweepWebhook) {
+      logger.info(
+        `🛡️ [Internal Transfer Webhook Guard]: Preserving ledger for ${incomingRef} (${transferRefMeta?.type || "INTERNAL"}).`,
+      );
+      return { statusCode: 200, body: "success" };
+    }
+
+    if (isP2PWebhook) {
+      logger.info(
+        `🛡️ [P2P Webhook Guard]: Preserving clean PayWaka P2P sender/recipient records for ${incomingRef}.`,
+      );
+      const gatewayStatus = String(transactionData.status || "").toUpperCase();
+      await Promise.all([
+        db
+          .collection("transfer_references")
+          .doc(incomingRef)
+          .set(
+            {
+              flwWebhookId: transactionData.id || null,
+              flwWebhookStatus: gatewayStatus || null,
+              webhookReceivedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          ),
+        writeUpperLevelTransaction(incomingRef, {
+          flwTransferId: transactionData.id || null,
+          flwWebhookStatus: gatewayStatus || null,
+          webhookReceivedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }),
+      ]).catch((e) => logger.warn("P2P webhook metadata update skipped:", e.message));
+
+      return { statusCode: 200, body: "success" };
+    }
+
+    const resolvedTxRef = incomingRef || String(transactionData.id || "");
+    const incomingStatus = String(transactionData.status || "").toUpperCase();
+    const numAmount = Number(transactionData.amount || 0);
+    const isTerminalSuccess = incomingStatus === "SUCCESSFUL";
+    const isTerminalFailure =
+      incomingStatus === "FAILED" || incomingStatus === "CANCELLED";
+    const webhookId = buildWebhookIdempotencyKey(eventType, transactionData, resolvedTxRef);
+
+    if (isTerminalFailure) {
+      try {
+        const revRes = await service.reverseFailedWithdrawalOnce({
+          uid: userID,
+          reference: resolvedTxRef,
+          failureReason:
+            transactionData.complete_message ||
+            transactionData.provider_response ||
+            "Transfer declined",
+          completeMessage: transactionData.complete_message || "",
+          flwData: transactionData,
+          source: "flutterwave_webhook",
+          webhookId,
+          skipNotify: Boolean(options.skipNotify),
+        });
+        return { statusCode: 200, body: "success", result: revRes };
+      } catch (err) {
+        logger.error("Failed to process failed outbound transfer.completed:", err?.message || err);
+        return { statusCode: 200, body: "success" };
+      }
+    }
+
+    const txDocRef = db
+      .collection("users")
+      .doc(userID)
+      .collection("Transactions")
+      .doc(resolvedTxRef);
+
+    try {
+      let notifySuccess = false;
+      await db.runTransaction(async (t) => {
+        const userRef = db.collection("users").doc(userID);
+        const processedRef = db.collection("processed_webhooks").doc(webhookId);
+        const [userSnap, existingDoc, processedSnap] = await Promise.all([
+          t.get(userRef),
+          t.get(txDocRef),
+          t.get(processedRef),
+        ]);
+
+        if (!userSnap.exists) {
+          throw new Error(`User ${userID} not found`);
+        }
+
+        const existingData = existingDoc.exists ? existingDoc.data() || {} : {};
+        const currentStatusUpper = String(existingData.status || "").toUpperCase();
+
+        if (
+          processedSnap.exists ||
+          (existingDoc.exists &&
+            (currentStatusUpper === incomingStatus ||
+              (existingData.failureReason === "Request timed out" &&
+                incomingStatus === "PENDING")))
+        ) {
+          logger.info(
+            `Duplicate withdrawal webhook ignored, status unchanged: ${resolvedTxRef} (${incomingStatus})`,
+          );
+          return;
+        }
+
+        const resolvedFee =
+          existingData.fee !== undefined
+            ? Number(existingData.fee)
+            : Number(calculateExternalTransferFeeKobo(toKobo(numAmount)) / 100);
+
+        if (isTerminalSuccess && existingData.feeRef) {
+          t.set(
+            userRef.collection("Transactions").doc(existingData.feeRef),
+            {
+              status: "SUCCESSFUL",
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
+            { merge: true },
+          );
+          await writeUpperLevelTransaction(
+            existingData.feeRef,
+            {
+              uid: userID,
+              userId: userID,
+              status: "SUCCESSFUL",
+            },
+            t,
+          );
+        }
+
+        const cleanFullname = String(transactionData.fullname || "")
+          .replace(/^PAYOUTSUB\s+/i, "")
+          .trim();
+        const recipientName =
+          existingData.recipientName ||
+          existingData.accountHolder ||
+          cleanFullname ||
+          transactionData.bank_name ||
+          "Beneficiary";
+        const recipientBankName =
+          existingData.recipientBankName ||
+          existingData.bankName ||
+          transactionData.bank_name ||
+          "Bank";
+        const recipientAccountNumber =
+          existingData.recipientAccountNumber ||
+          existingData.account_number ||
+          transactionData.account_number ||
+          "";
+
+        const withdrawalUpdateData = stripUndefined({
+          ...transactionData,
+          tx_ref: resolvedTxRef,
+          reference: resolvedTxRef,
+          flw_ref: transactionData.reference || transactionData.flw_ref || resolvedTxRef,
+          flwTransferId: transactionData.id || null,
+          userId: userID,
+          uid: userID,
+          senderUid: existingData.senderUid || userID,
+          senderName: existingData.senderName || "PayWaka User",
+          amount: existingData.amount ?? numAmount,
+          fee: resolvedFee,
+          currency: transactionData.currency || "NGN",
+          type: "outflow",
+          category: "Withdrawal",
+          transactionType: "withdrawal",
+          isP2P: false,
+          title: existingData.title || `Transfer to ${recipientName}`,
+          recipientName,
+          accountHolder: existingData.accountHolder || recipientName,
+          bankName: recipientBankName,
+          recipientBankName,
+          recipientAccountNumber,
+          narration:
+            existingData.narration ||
+            transactionData.narration ||
+            `Transfer to ${recipientName} | ${resolvedTxRef}`,
+          status: incomingStatus,
+          failureReason: existingData.failureReason ?? null,
+          createdAt:
+            existingDoc.exists && existingData.createdAt
+              ? existingData.createdAt
+              : transactionData.created_at || transactionData.createdAt
+                ? admin.firestore.Timestamp.fromDate(
+                  new Date(transactionData.created_at || transactionData.createdAt),
+                )
+                : admin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+
+        t.set(txDocRef, withdrawalUpdateData, { merge: true });
+        t.set(
+          db.collection("transfer_references").doc(resolvedTxRef),
+          {
+            status: incomingStatus,
+            flwData: transactionData,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true },
+        );
+        t.set(processedRef, {
+          webhookId,
+          eventType,
+          reference: resolvedTxRef,
+          uid: userID,
+          status: incomingStatus,
+          processedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        await writeUpperLevelTransaction(resolvedTxRef, withdrawalUpdateData, t);
+
+        if (isTerminalSuccess) {
+          notifySuccess = true;
+        }
+      });
+
+      if (notifySuccess && !options.skipNotify) {
+        await notifyUserSafe({
+          uid: userID,
+          title: "Transfer Successful",
+          message: `Your ₦${numAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} bank transfer is complete.`,
+          type: "success",
+          category: "transfer",
+          details: `Ref: ${resolvedTxRef}`,
+          link: `/Receipts/${resolvedTxRef}/${userID}`,
+        });
+      }
+      return { statusCode: 200, body: "success" };
+    } catch (err) {
+      logger.error("Failed to process outbound withdrawal transfer.completed:", err?.message || err);
+      return { statusCode: 200, body: "success" };
+    }
+  }
+
+  // Bills payment
+  if (eventType === "singlebillpayment.status" && userID) {
+    const billRef = incomingRef;
+    const billData = stripUndefined({
+      narration: "bill",
+      ...transactionData,
+      tx_ref: billRef,
+      reference: billRef,
+      userId: userID,
+      uid: userID,
+      createdAt: transactionData.createdAt
+        ? admin.firestore.Timestamp.fromDate(new Date(transactionData.createdAt))
+        : admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    await db
+      .collection("users")
+      .doc(userID)
+      .collection("Transactions")
+      .doc(billRef)
+      .set(billData, { merge: true });
+    await writeUpperLevelTransaction(billRef, billData);
+    logger.info("bills payment completed:", redactWebhookPayload(transactionData));
+  }
+
+  return { statusCode: 200, body: "success" };
+}
+
+export const flutterwaveWebhook = onRequest(
+  {
+    secrets: [
+      RESEND_API_KEY,
+      KYC_HASH_PEPPER_SECRET,
+      FLW_MSECRET_KEY_SECRET,
+      FLW_WEBHOOK_HASH_SECRET,
+      ...ALL_PIN_SECRETS,
+    ],
+  },
+  async (req, res) => {
   const payload = req.body;
-  logger.info("Received webhook payload:", payload);
+  logger.info("Received webhook payload:", redactWebhookPayload(payload));
 
   const flwHash = FLW_WEBHOOK_HASH.value();
   const receivedHash = req.headers["verif-hash"] || "";
@@ -319,857 +1281,8 @@ export const flutterwaveWebhook = onRequest(async (req, res) => {
     return res.status(401).send("Unauthorized");
   }
 
-  const transactionData = payload.data || {};
-  const rawIncomingRef = transactionData.tx_ref || transactionData.reference || "";
-  const incomingRef = String(rawIncomingRef).trim();
-
-  const isInboundTransfer =
-    payload.event === "transfer.completed" &&
-    transactionData.debit_currency === "PSA" &&
-    String(transactionData.narration || "").trim().toUpperCase() === "WALLET FUNDING";
-
-  let userID = null;
-  let transferRefMeta = null;
-
-  if (isInboundTransfer || payload.event === "charge.completed") {
-    // 1. Inbound Deposit / Charge: Resolve receiving user by server-managed accountReference or psa_accounts index first
-    const acctRef = String(
-      transactionData.account_reference ||
-      transactionData.meta?.account_reference ||
-      transactionData.account?.account_reference ||
-      "",
-    ).trim();
-    if (acctRef) {
-      const refUserQuery = await db
-        .collection("users")
-        .where("accountReference", "==", acctRef)
-        .limit(1)
-        .get();
-      if (!refUserQuery.empty) {
-        userID = refUserQuery.docs[0].id;
-      }
-    }
-
-    const acctNum =
-      transactionData.account_number ||
-      transactionData.account?.account_number ||
-      transactionData.accountNumber ||
-      transactionData.virtual_account_number;
-    if (!userID && acctNum) {
-      const cleanAcctNum = String(acctNum).trim();
-      const psaSnap = await db.collection("psa_accounts").doc(cleanAcctNum).get();
-      if (psaSnap.exists && psaSnap.data()?.uid) {
-        userID = psaSnap.data().uid;
-      } else {
-        const acctQuery = await db
-          .collection("users")
-          .where("accountNumber", "==", cleanAcctNum)
-          .limit(1)
-          .get();
-        if (!acctQuery.empty) {
-          userID = acctQuery.docs[0].id;
-        }
-      }
-    }
-  }
-
-  // 2. Outbound / Reference Lookup (also serves as fallback if account_number lookup misses)
-  if (!userID && incomingRef) {
-    const refSnap = await db.collection("transfer_references").doc(incomingRef).get();
-    if (refSnap.exists) {
-      transferRefMeta = refSnap.data();
-      userID = transferRefMeta.uid || transferRefMeta.senderUid || null;
-    }
-
-    if (!userID) {
-      const upperSnap = await db.collection("Transactions").doc(incomingRef).get();
-      if (upperSnap.exists) {
-        const uData = upperSnap.data() || {};
-        userID = uData.uid || uData.userId || uData.senderUid || null;
-      }
-    }
-
-    // Legacy Fallback for older dashed references (PWK-UID-TIMESTAMP)
-    if (!userID && incomingRef.includes("-")) {
-      const parts = incomingRef.split("-");
-      for (const candidate of [parts[1], parts[2]]) {
-        if (candidate && !["WD", "P2P", "DEP", "FEE", "SWEEP"].includes(candidate)) {
-          const checkUser = await db.collection("users").doc(candidate).get();
-          if (checkUser.exists) {
-            userID = candidate;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  if (payload.event) {
-    // BVN Verification
-    if (payload.event == "bvn.completed") {
-      if (!userID) {
-        logger.error(
-          `BVN completed webhook received but userID could not be resolved. incomingRef=${incomingRef}`,
-        );
-        return res.status(200).send("User not found");
-      }
-      const q = await db
-        .collection("users")
-        .where("nameOnCard", "==", transactionData["bvn_data"]?.["nameOnCard"])
-        .limit(1)
-        .get();
-      if (!q.empty) return res.status(200).send("success");
-      const { data } = payload;
-      await db
-        .collection("users")
-        .doc(userID)
-        .collection("KYC")
-        .doc("bvnGenerated")
-        .set(
-          {
-            firstName: data?.["first_name"],
-            lastName: data?.["last_name"],
-            status: data?.["status"],
-            email: data?.["bvn_data"]?.["email"],
-            gender: data?.["bvn_data"]?.["gender"],
-            DOB: data?.["bvn_data"]?.["dateOfBirth"],
-            tel1: data?.["bvn_data"]?.["phoneNumber1"],
-            tel2: data?.["bvn_data"]?.["phoneNumber2"],
-            maritalStatus: data?.["bvn_data"]?.["maritalStatus"],
-            stateOfOrigin: data?.["bvn_data"]?.["stateOfOrigin"],
-            lgaOfResidence: data?.["bvn_data"]?.["lgaOfResidence"],
-            stateOfResidence: data?.["bvn_data"]?.["stateOfResidence"],
-            nin: data?.["bvn_data"]?.["nin"],
-            nameOnCard: data?.["bvn_data"]?.["nameOnCard"],
-            createdAt: admin.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true },
-        );
-      return res.status(200).send("success");
-    }
-
-    // Inbound Payments / Card & Virtual Account Charges
-    else if (payload.event == "charge.completed") {
-      if (!userID) {
-        logger.error(
-          `❌ [Webhook Error]: Could not resolve userID for charge.completed with incomingRef=${incomingRef}, account_number=${transactionData?.account_number}`,
-          transactionData,
-        );
-        return res.status(200).send("User not found for charge");
-      }
-
-      const rawDepositRef = String(
-        transactionData.reference || transactionData.flw_ref || transactionData.tx_ref || transactionData.id || "",
-      ).trim();
-      const sessionId =
-        rawDepositRef.replace(/^PSA_/i, "").trim() ||
-        String(transactionData.id || Date.now());
-
-      const incomingStatus = String(transactionData.status || "").toUpperCase();
-      const isSuccessful = incomingStatus === "SUCCESSFUL";
-      const creditAmount = Number(
-        transactionData.amount ||
-        transactionData.charged_amount ||
-        transactionData.settlement_amount ||
-        0,
-      );
-
-      if (
-        isSuccessful &&
-        creditAmount > 0 &&
-        transactionData.id &&
-        process.env.FUNCTIONS_EMULATOR !== "true"
-      ) {
-        try {
-          const verifyRes = await fetch(
-            `https://api.flutterwave.com/v3/transactions/${encodeURIComponent(transactionData.id)}/verify`,
-            {
-              method: "GET",
-              headers: {
-                Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-                Accept: "application/json",
-              },
-            },
-          );
-          const verifyJson = await verifyRes.json().catch(() => null);
-          const verifiedStatus = String(verifyJson?.data?.status || "").toUpperCase();
-          const verifiedCurrency = String(verifyJson?.data?.currency || "").toUpperCase();
-          const verifiedAmount = Number(verifyJson?.data?.amount || 0);
-          if (
-            !verifyRes.ok ||
-            verifyJson?.status !== "success" ||
-            verifiedStatus !== "SUCCESSFUL" ||
-            verifiedCurrency !== "NGN" ||
-            verifiedAmount < creditAmount
-          ) {
-            logger.error(
-              `❌ [Webhook Verify Rejected]: flwId=${transactionData.id}, verifiedStatus=${verifiedStatus}, verifiedCurrency=${verifiedCurrency}, verifiedAmount=${verifiedAmount}, expected=${creditAmount}`,
-            );
-            return res.status(200).send("Transaction verification failed");
-          }
-        } catch (verifyErr) {
-          logger.error(
-            `❌ [Webhook Verify Error]: Could not verify flwId=${transactionData.id}:`,
-            verifyErr?.message || verifyErr,
-          );
-          return res.status(500).send("Temporary verification failure");
-        }
-      }
-
-      const senderName =
-        String(
-          transactionData.meta?.sender_name ||
-          transactionData.customer?.name ||
-          transactionData.fullname ||
-          "External Sender",
-        )
-          .replace(/^PAYOUTSUB\s+/i, "")
-          .trim() || "External Sender";
-      const senderAccountNumber = transactionData.meta?.sender_account_number || "";
-      const senderBankCode = transactionData.meta?.sender_bank_code || "";
-      const recipientAccountNumber =
-        transactionData.account_number ||
-        transactionData.account?.account_number ||
-        "";
-      const recipientBankName = transactionData.bank_name || "Wema Bank PLC";
-
-      try {
-        await db.runTransaction(async (t) => {
-          const userRef = db.collection("users").doc(userID);
-          const sessionLockRef = db.collection("deposit_sessions").doc(sessionId);
-          const [userDoc, sessionSnap] = await Promise.all([
-            t.get(userRef),
-            t.get(sessionLockRef),
-          ]);
-
-          if (!userDoc.exists) {
-            throw new Error(`User ${userID} does not exist`);
-          }
-
-          const paywakaRef =
-            sessionSnap.exists && sessionSnap.data()?.tx_ref
-              ? sessionSnap.data().tx_ref
-              : generatePaywakaRef("default");
-
-          const txDocRef = userRef.collection("Transactions").doc(paywakaRef);
-          const existingTx = await t.get(txDocRef);
-
-          const alreadyDone =
-            (sessionSnap.exists &&
-              ["SUCCESSFUL", "successful"].includes(sessionSnap.data()?.status)) ||
-            (existingTx.exists &&
-              ["SUCCESSFUL", "successful", "completed"].includes(
-                String(existingTx.data()?.status || ""),
-              ));
-
-          if (alreadyDone) {
-            logger.info(
-              `⚡ [Idempotent Deposit Webhook]: sessionId=${sessionId} (tx_ref=${paywakaRef}) already processed for user ${userID}`,
-            );
-            return;
-          }
-
-          const uData = userDoc.data() || {};
-          const recipientName =
-            `${uData.firstName || ""} ${uData.lastName || ""}`.trim() ||
-            uData.userName ||
-            "PayWaka User";
-
-          if (isSuccessful && creditAmount > 0) {
-            t.update(userRef, {
-              walletBalance: admin.firestore.FieldValue.increment(creditAmount),
-              walletBalanceKobo: admin.firestore.FieldValue.increment(toKobo(creditAmount)),
-              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-            logger.info(
-              `💰 [Wallet Credited]: Added ₦${creditAmount} to user ${userID}'s wallet via charge.completed! (ref=${paywakaRef}, sessionId=${sessionId})`,
-            );
-          }
-
-          const isoNow =
-            transactionData.created_at || transactionData.createdAt || new Date().toISOString();
-          const createdTimestamp =
-            transactionData.created_at || transactionData.createdAt
-              ? admin.firestore.Timestamp.fromDate(
-                new Date(transactionData.created_at || transactionData.createdAt),
-              )
-              : admin.firestore.FieldValue.serverTimestamp();
-
-          const depositTxPayload = stripUndefined({
-            ...transactionData,
-            tx_ref: paywakaRef,
-            reference: paywakaRef,
-            sessionId,
-            flw_ref: rawDepositRef,
-            flwTransferId: transactionData.id || null,
-            userId: userID,
-            uid: userID,
-            recipientUid: userID,
-            recipientName,
-            amount: creditAmount,
-            amountKobo: toKobo(creditAmount),
-            fee: Number(transactionData.fee || 0),
-            currency: transactionData.currency || "NGN",
-            type: "inflow",
-            category: "Wallet Funding",
-            transactionType: "deposit",
-            isP2P: false,
-            title: `Transfer from ${senderName}`,
-            senderName,
-            senderAccountNumber,
-            senderBankCode,
-            recipientAccountNumber,
-            recipientBankName,
-            narration: transactionData.narration || `Transfer from ${senderName}`,
-            status: isSuccessful ? "SUCCESSFUL" : incomingStatus || "FAILED",
-            created_at: isoNow,
-            createdAt: createdTimestamp,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          });
-
-          t.set(
-            sessionLockRef,
-            {
-              sessionId,
-              rawFlwRef: rawDepositRef,
-              tx_ref: paywakaRef,
-              uid: userID,
-              amount: creditAmount,
-              senderName,
-              status: isSuccessful ? "SUCCESSFUL" : incomingStatus || "FAILED",
-              createdAt: sessionSnap.exists
-                ? sessionSnap.data().createdAt
-                : admin.firestore.FieldValue.serverTimestamp(),
-              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            },
-            { merge: true },
-          );
-
-          t.set(
-            db.collection("transfer_references").doc(paywakaRef),
-            {
-              reference: paywakaRef,
-              tx_ref: paywakaRef,
-              sessionId,
-              rawFlwRef: rawDepositRef,
-              type: "DEPOSIT",
-              uid: userID,
-              amount: creditAmount,
-              status: isSuccessful ? "SUCCESSFUL" : incomingStatus || "FAILED",
-              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            },
-            { merge: true },
-          );
-
-          t.set(txDocRef, depositTxPayload, { merge: true });
-          await writeUpperLevelTransaction(paywakaRef, depositTxPayload, t);
-        });
-
-        logger.info(
-          `✅ [charge.completed processed]: sessionId=${sessionId} for user ${userID}`,
-        );
-        if (isSuccessful && creditAmount > 0) {
-          await notifyUserSafe({
-            uid: userID,
-            title: "Wallet Credited",
-            message: `₦${creditAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} from ${senderName} has been added to your wallet.`,
-            type: "success",
-            category: "wallet",
-            details: `Ref: ${paywakaRef}`,
-            link: "/wallet",
-          });
-        }
-        return res.status(200).send("success");
-      } catch (err) {
-        logger.error("❌ [charge.completed failed to process]:", err);
-        return res.status(200).send("success");
-      }
-    }
-
-    // Transfers (Inbound PSA Funding, Outbound Withdrawals & P2P Guard)
-    else if (payload.event == "transfer.completed") {
-      if (!userID) {
-        logger.error(
-          `❌ [Webhook Error]: Could not resolve userID for transfer.completed with incomingRef=${incomingRef}, account_number=${transactionData?.account_number}`,
-          transactionData,
-        );
-        return res.status(200).send("User not found for transfer");
-      }
-
-      // Guard 1: Protect P2P, Cashback-to-Wallet, and Sweep ledger records from being overwritten by Flutterwave's generic PSA webhook
-      const isP2PWebhook =
-        incomingRef.toLowerCase().startsWith("pwkp2p") ||
-        incomingRef.startsWith("PWK-P2P-") ||
-        transferRefMeta?.type === "P2P";
-
-      const isInternalCashbackOrSweepWebhook =
-        incomingRef.toLowerCase().startsWith("pwkcb") ||
-        incomingRef.toLowerCase().startsWith("pwksweep") ||
-        transferRefMeta?.type === "CASHBACK_TO_WALLET" ||
-        transferRefMeta?.type === "MERCHANT_SWEEP";
-
-      if (isInternalCashbackOrSweepWebhook) {
-        logger.info(
-          `🛡️ [Internal Transfer Webhook Guard]: Preserving ledger for ${incomingRef} (${transferRefMeta?.type || "INTERNAL"}).`,
-        );
-        return res.status(200).send("success");
-      }
-
-      if (isP2PWebhook) {
-        logger.info(
-          `🛡️ [P2P Webhook Guard]: Preserving clean PayWaka P2P sender/recipient records for ${incomingRef}.`,
-        );
-        const gatewayStatus = String(transactionData.status || "").toUpperCase();
-        await Promise.all([
-          db
-            .collection("transfer_references")
-            .doc(incomingRef)
-            .set(
-              {
-                flwWebhookId: transactionData.id || null,
-                flwWebhookStatus: gatewayStatus || null,
-                webhookReceivedAt: admin.firestore.FieldValue.serverTimestamp(),
-              },
-              { merge: true },
-            ),
-          writeUpperLevelTransaction(incomingRef, {
-            flwTransferId: transactionData.id || null,
-            flwWebhookStatus: gatewayStatus || null,
-            webhookReceivedAt: admin.firestore.FieldValue.serverTimestamp(),
-          }),
-        ]).catch((e) => logger.warn("P2P webhook metadata update skipped:", e.message));
-
-        return res.status(200).send("success");
-      }
-
-      const isCredit = isInboundTransfer;
-      const incomingStatus = String(transactionData.status || "").toUpperCase();
-      const numAmount = Number(transactionData.amount || 0);
-      const isTerminalSuccess = incomingStatus === "SUCCESSFUL";
-      const isTerminalFailure =
-        incomingStatus === "FAILED" || incomingStatus === "CANCELLED";
-
-      if (isCredit) {
-        // =================================================================
-        // INBOUND WALLET DEPOSIT: Strip "PSA_" into sessionId + Session Lock
-        // =================================================================
-        const rawDepositRef = String(
-          transactionData.reference ||
-          transactionData.flw_ref ||
-          transactionData.id ||
-          `${transactionData.account_number || "psa"}-${transactionData.created_at || ""}`,
-        ).trim();
-        const sessionId = rawDepositRef.replace(/^PSA_/i, "").trim();
-
-        const senderName =
-          String(
-            transactionData.meta?.sender_name ||
-            transactionData.fullname ||
-            "External Sender",
-          )
-            .replace(/^PAYOUTSUB\s+/i, "")
-            .trim() || "External Sender";
-        const senderAccountNumber = transactionData.meta?.sender_account_number || "";
-        const senderBankCode = transactionData.meta?.sender_bank_code || "";
-        const recipientAccountNumber = transactionData.account_number || "";
-        const recipientBankName = transactionData.bank_name || "Wema Bank PLC";
-
-        try {
-          await db.runTransaction(async (t) => {
-            const userRef = db.collection("users").doc(userID);
-            const sessionLockRef = db.collection("deposit_sessions").doc(sessionId);
-            const [userSnap, sessionSnap] = await Promise.all([
-              t.get(userRef),
-              t.get(sessionLockRef),
-            ]);
-
-            if (!userSnap.exists) {
-              throw new Error(`User ${userID} not found`);
-            }
-
-            const paywakaRef =
-              sessionSnap.exists && sessionSnap.data()?.tx_ref
-                ? sessionSnap.data().tx_ref
-                : generatePaywakaRef("default");
-
-            const txDocRef = userRef.collection("Transactions").doc(paywakaRef);
-            const existingDoc = await t.get(txDocRef);
-
-            const wasAlreadyTerminal =
-              (sessionSnap.exists &&
-                ["SUCCESSFUL", "FAILED", "CANCELLED"].includes(
-                  String(sessionSnap.data()?.status || "").toUpperCase(),
-                )) ||
-              (existingDoc.exists &&
-                ["SUCCESSFUL", "FAILED", "CANCELLED"].includes(
-                  String(existingDoc.data()?.status || "").toUpperCase(),
-                ));
-
-            if (wasAlreadyTerminal) {
-              logger.info(
-                `⚡ [Idempotent PSA Deposit]: Duplicate webhook ignored for sessionId=${sessionId} (tx_ref=${paywakaRef})`,
-              );
-              return;
-            }
-
-            if (isTerminalSuccess && numAmount > 0) {
-              t.update(userRef, {
-                walletBalance: admin.firestore.FieldValue.increment(numAmount),
-                walletBalanceKobo: admin.firestore.FieldValue.increment(toKobo(numAmount)),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-              });
-              logger.info(
-                `💰 [PSA Inbound Transfer]: Credited ₦${numAmount} to user ${userID} (ref=${paywakaRef}, sessionId=${sessionId})`,
-              );
-            }
-
-            const uData = userSnap.data() || {};
-            const recipientName =
-              `${uData.firstName || ""} ${uData.lastName || ""}`.trim() ||
-              uData.userName ||
-              "PayWaka User";
-
-            const depositTxData = stripUndefined({
-              ...transactionData,
-              tx_ref: paywakaRef,
-              reference: paywakaRef,
-              sessionId,
-              flw_ref: rawDepositRef,
-              flwTransferId: transactionData.id || null,
-              userId: userID,
-              uid: userID,
-              recipientUid: userID,
-              recipientName,
-              amount: numAmount,
-              amountKobo: toKobo(numAmount),
-              fee: Number(transactionData.fee || 0),
-              feeKobo: toKobo(Number(transactionData.fee || 0)),
-              currency: transactionData.currency || "NGN",
-              type: "inflow",
-              category: "Wallet Funding",
-              transactionType: "deposit",
-              isP2P: false,
-              title: `Transfer from ${senderName}`,
-              senderName,
-              senderAccountNumber,
-              senderBankCode,
-              recipientAccountNumber,
-              recipientBankName,
-              narration: transactionData.narration || "WALLET FUNDING",
-              status: incomingStatus || "SUCCESSFUL",
-              created_at:
-                transactionData.created_at ||
-                transactionData.createdAt ||
-                new Date().toISOString(),
-              createdAt:
-                existingDoc.exists && existingDoc.data()?.createdAt
-                  ? existingDoc.data().createdAt
-                  : transactionData.created_at || transactionData.createdAt
-                    ? admin.firestore.Timestamp.fromDate(
-                      new Date(transactionData.created_at || transactionData.createdAt),
-                    )
-                    : admin.firestore.FieldValue.serverTimestamp(),
-              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-
-            t.set(
-              sessionLockRef,
-              {
-                sessionId,
-                rawFlwRef: rawDepositRef,
-                tx_ref: paywakaRef,
-                uid: userID,
-                amount: numAmount,
-                senderName,
-                status: incomingStatus || "SUCCESSFUL",
-                createdAt: sessionSnap.exists
-                  ? sessionSnap.data().createdAt
-                  : admin.firestore.FieldValue.serverTimestamp(),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-              },
-              { merge: true },
-            );
-
-            t.set(
-              db.collection("transfer_references").doc(paywakaRef),
-              {
-                reference: paywakaRef,
-                tx_ref: paywakaRef,
-                sessionId,
-                rawFlwRef: rawDepositRef,
-                type: "DEPOSIT",
-                uid: userID,
-                amount: numAmount,
-                status: incomingStatus || "SUCCESSFUL",
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-              },
-              { merge: true },
-            );
-
-            t.set(txDocRef, depositTxData, { merge: true });
-            await writeUpperLevelTransaction(paywakaRef, depositTxData, t);
-          });
-
-          logger.info(
-            `✅ PSA deposit sessionId=${sessionId} processed cleanly for user ${userID}`,
-          );
-          if (isTerminalSuccess && numAmount > 0) {
-            await notifyUserSafe({
-              uid: userID,
-              title: "Wallet Credited",
-              message: `₦${numAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} from ${senderName} was deposited into your wallet.`,
-              type: "success",
-              category: "wallet",
-              details: `Ref: ${paywakaRef}`,
-              link: "/wallet",
-            });
-          }
-          return res.status(200).send("success");
-        } catch (err) {
-          logger.error("Failed to process inbound deposit transfer.completed:", err);
-          return res.status(200).send("success");
-        }
-      } else {
-        // =================================================================
-        // OUTBOUND WITHDRAWAL COMPLETION / FAILURE RECONCILIATION
-        // =================================================================
-        const resolvedTxRef = incomingRef || String(transactionData.id || "");
-        const txDocRef = db
-          .collection("users")
-          .doc(userID)
-          .collection("Transactions")
-          .doc(resolvedTxRef);
-
-        try {
-          await db.runTransaction(async (t) => {
-            const userRef = db.collection("users").doc(userID);
-            const [userSnap, existingDoc] = await Promise.all([
-              t.get(userRef),
-              t.get(txDocRef),
-            ]);
-
-            if (!userSnap.exists) {
-              throw new Error(`User ${userID} not found`);
-            }
-
-            const existingData = existingDoc.exists ? existingDoc.data() || {} : {};
-            const currentStatusUpper = String(existingData.status || "").toUpperCase();
-
-            if (
-              existingDoc.exists &&
-              (currentStatusUpper === incomingStatus ||
-                (existingData.failureReason === "Request timed out" &&
-                  incomingStatus === "PENDING"))
-            ) {
-              logger.info(
-                `Duplicate withdrawal webhook ignored, status unchanged: ${resolvedTxRef} (${incomingStatus})`,
-              );
-              return;
-            }
-
-            const wasAlreadyTerminal = [
-              "SUCCESSFUL",
-              "FAILED",
-              "CANCELLED",
-            ].includes(currentStatusUpper);
-
-            const resolvedFee =
-              existingData.fee !== undefined
-                ? Number(existingData.fee)
-                : Number(
-                  calculateExternalTransferFeeKobo(toKobo(numAmount)) / 100,
-                );
-
-            if (!wasAlreadyTerminal && isTerminalFailure && numAmount > 0) {
-              const totalRefundNaira = numAmount + resolvedFee;
-              const totalRefundKobo = toKobo(totalRefundNaira);
-
-              t.update(userRef, {
-                walletBalance: admin.firestore.FieldValue.increment(totalRefundNaira),
-                walletBalanceKobo: admin.firestore.FieldValue.increment(totalRefundKobo),
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-              });
-              logger.info(
-                `🔄 [Withdrawal Refund]: Refunded ₦${totalRefundNaira} (Principal ₦${numAmount} + Fee ₦${resolvedFee}) to user ${userID}'s wallet!`,
-              );
-
-              if (existingData.feeRef) {
-                t.set(
-                  userRef.collection("Transactions").doc(existingData.feeRef),
-                  {
-                    status: "FAILED",
-                    failureReason: "Parent transfer failed; fee refunded",
-                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-                  },
-                  { merge: true },
-                );
-                await writeUpperLevelTransaction(
-                  existingData.feeRef,
-                  {
-                    uid: userID,
-                    userId: userID,
-                    status: "FAILED",
-                    failureReason: "Parent transfer failed; fee refunded",
-                  },
-                  t,
-                );
-              }
-            }
-
-            if (isTerminalSuccess && existingData.feeRef) {
-              t.set(
-                userRef.collection("Transactions").doc(existingData.feeRef),
-                {
-                  status: "SUCCESSFUL",
-                  updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-                },
-                { merge: true },
-              );
-              await writeUpperLevelTransaction(
-                existingData.feeRef,
-                {
-                  uid: userID,
-                  userId: userID,
-                  status: "SUCCESSFUL",
-                },
-                t,
-              );
-            }
-
-            const cleanFullname = String(transactionData.fullname || "")
-              .replace(/^PAYOUTSUB\s+/i, "")
-              .trim();
-            const recipientName =
-              existingData.recipientName ||
-              existingData.accountHolder ||
-              cleanFullname ||
-              transactionData.bank_name ||
-              "Beneficiary";
-            const recipientBankName =
-              existingData.recipientBankName ||
-              existingData.bankName ||
-              transactionData.bank_name ||
-              "Bank";
-            const recipientAccountNumber =
-              existingData.recipientAccountNumber ||
-              existingData.account_number ||
-              transactionData.account_number ||
-              "";
-
-            const withdrawalUpdateData = stripUndefined({
-              ...transactionData,
-              tx_ref: resolvedTxRef,
-              reference: resolvedTxRef,
-              flw_ref: transactionData.reference || transactionData.flw_ref || resolvedTxRef,
-              flwTransferId: transactionData.id || null,
-              userId: userID,
-              uid: userID,
-              senderUid: existingData.senderUid || userID,
-              senderName: existingData.senderName || "PayWaka User",
-              amount: existingData.amount ?? numAmount,
-              fee: resolvedFee,
-              currency: transactionData.currency || "NGN",
-              type: "outflow",
-              category: "Withdrawal",
-              transactionType: "withdrawal",
-              isP2P: false,
-              title: existingData.title || `Transfer to ${recipientName}`,
-              recipientName,
-              accountHolder: existingData.accountHolder || recipientName,
-              bankName: recipientBankName,
-              recipientBankName,
-              recipientAccountNumber,
-              narration:
-                existingData.narration ||
-                transactionData.narration ||
-                `Transfer to ${recipientName} | ${resolvedTxRef}`,
-              status: incomingStatus,
-              failureReason: isTerminalFailure
-                ? (transactionData.complete_message || transactionData.provider_response || "Transfer declined")
-                : existingData.failureReason ?? null,
-              createdAt:
-                existingDoc.exists && existingData.createdAt
-                  ? existingData.createdAt
-                  : transactionData.created_at || transactionData.createdAt
-                    ? admin.firestore.Timestamp.fromDate(
-                      new Date(transactionData.created_at || transactionData.createdAt),
-                    )
-                    : admin.firestore.FieldValue.serverTimestamp(),
-              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
-
-            t.set(txDocRef, withdrawalUpdateData, { merge: true });
-            t.set(
-              db.collection("transfer_references").doc(resolvedTxRef),
-              {
-                status: incomingStatus,
-                flwData: transactionData,
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-              },
-              { merge: true },
-            );
-            await writeUpperLevelTransaction(resolvedTxRef, withdrawalUpdateData, t);
-          });
-
-          logger.info(
-            `✅ Withdrawal ${resolvedTxRef} updated to status ${incomingStatus} for user ${userID}`,
-          );
-          if (isTerminalSuccess) {
-            await notifyUserSafe({
-              uid: userID,
-              title: "Transfer Successful",
-              message: `Your ₦${numAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} bank transfer is complete.`,
-              type: "success",
-              category: "transfer",
-              details: `Ref: ${resolvedTxRef}`,
-              link: `/Receipts/${resolvedTxRef}/${userID}`,
-            });
-          } else if (isTerminalFailure) {
-            await notifyUserSafe({
-              uid: userID,
-              title: "Transfer Failed & Refunded",
-              message: `Your ₦${numAmount.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} transfer could not be completed and has been refunded to your wallet.`,
-              type: "alert",
-              category: "transfer",
-              details: `Ref: ${resolvedTxRef}`,
-              link: "/wallet",
-            });
-          }
-          return res.status(200).send("success");
-        } catch (err) {
-          logger.error("Failed to process outbound withdrawal transfer.completed:", err);
-          return res.status(200).send("success");
-        }
-      }
-    }
-
-    // Bills payment
-    else if (payload.event == "singlebillpayment.status") {
-      const billRef = incomingRef;
-      const billData = stripUndefined({
-        narration: "bill",
-        ...transactionData,
-        tx_ref: billRef,
-        reference: billRef,
-        userId: userID,
-        uid: userID,
-        createdAt: transactionData.createdAt
-          ? admin.firestore.Timestamp.fromDate(new Date(transactionData.createdAt))
-          : admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-      await db
-        .collection("users")
-        .doc(userID)
-        .collection("Transactions")
-        .doc(billRef)
-        .set(billData, { merge: true });
-      await writeUpperLevelTransaction(billRef, billData);
-      logger.info("bills payment completed:", transactionData);
-    }
-  }
-
-  return res.status(200).send("success");
+  const outcome = await handleFlutterwaveWebhookCore(payload);
+  return res.status(outcome.statusCode || 200).send(outcome.body || "success");
 });
 
 // const encryption = (BVN, key) => {
@@ -1187,52 +1300,45 @@ export const flutterwaveWebhook = onRequest(async (req, res) => {
 //   return mainEncryption.toString()
 // }
 
-export const initiateBVNConsent = onCall(async (req, context) => {
-  const { firstname, lastname, bvn, redirectURL } = req.data;
-
-  //API timeout Controller
-  const controller = new AbortController();
-
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, 5000); // 5 seconds timeout
-
-  //encryption(BVN, process.env.FLW_ENCRYPTION_KEY)
-
-  try {
-    const res = await fetch(
-      "https://api.flutterwave.com/v3/bvn/verifications",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          firstname,
-          lastname,
-          bvn,
-          redirectURL,
-        }),
-        signal: controller.signal, // Attached the abort signal
-      },
-    );
-    clearTimeout(timeout); // Clear the timeout if the request completes in time
-    console.log("yeah this is from BVNCOnsent context: ", context.auth);
-    logger.info("yeah this is from BVNCOnsent context: ", context.auth);
-    return res.json();
-  } catch (error) {
-    if (error.name === "AbortError") {
-      logger.error(
-        "🔥 Timeout: Flutterwave API took too long to respond: ",
-        error,
-      );
-      return { status: "error", message: "Request timed out" };
-    }
-    logger.error("Error initiating BVN consent:", error);
-    return { status: "error", message: "Failed to initiate BVN consent" };
-  }
+export const initiateBVNConsent = onCall({ cors: true }, async () => {
+  throw new HttpsError(
+    "failed-precondition",
+    "This endpoint has been replaced by initiateTier1Kyc.",
+    { code: "DEPRECATED_CALLABLE" },
+  );
 });
+
+export const initiateTier1Kyc = onCall(
+  {
+    cors: true,
+    secrets: [RESEND_API_KEY, KYC_HASH_PEPPER_SECRET, FLW_MSECRET_KEY_SECRET, ...ALL_PIN_SECRETS],
+  },
+  async (req) => {
+    return await getKycService().initiateTier1KycCore({
+      authContext: req.auth,
+      data: req.data || {},
+      rawOrigin: req.data?.origin || req.rawRequest?.headers?.origin || "",
+    });
+  },
+);
+
+export const completeTier1Kyc = onCall(
+  {
+    cors: true,
+    secrets: [RESEND_API_KEY, KYC_HASH_PEPPER_SECRET, FLW_MSECRET_KEY_SECRET, ...ALL_PIN_SECRETS],
+  },
+  async (req) => {
+    const uid = req.auth?.uid;
+    if (!uid) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    return await getKycService().completeTier1KycCore({
+      uid,
+      reference: req.data?.reference,
+      source: "callable",
+    });
+  },
+);
 
 //wallet functions
 export const createWallet = async (
@@ -1246,6 +1352,24 @@ export const createWallet = async (
   if (!email || !phonenumber || !firstName || !lastName || !country || !uid)
     return logger.error("Missing required parameters for createWallet");
 
+  await getFeatureFlagsService().assertWalletEnabled("create_wallet");
+  await getKycService().assertKycVerifiedForWallet(uid);
+
+  const lockToken = await acquireWalletProvisioningLock(uid, 60_000, db);
+  try {
+  const existingUserSnap = await db.collection("users").doc(uid).get();
+  const existingAccountRef = existingUserSnap.exists
+    ? existingUserSnap.data()?.accountReference
+    : null;
+  if (existingAccountRef) {
+    return {
+      status: "success",
+      message: "Wallet already provisioned",
+      accountReference: existingAccountRef,
+      alreadyProvisioned: true,
+    };
+  }
+
   if (process.env.FUNCTIONS_EMULATOR === "true" && (email.includes("@paywaka.demo") || email.includes("@paywaka.test"))) {
     return { status: "success", accountReference: `mock_ref_${uid}`, isMock: true };
   }
@@ -1256,7 +1380,6 @@ export const createWallet = async (
     country: country || "NG",
     mobilenumber: phonenumber,
   };
-  console.log("hey wallet dets", payload);
   // Retry configuration
   const MAX_RETRIES = 3;
   const BASE_DELAY = 1000; // 1 second
@@ -1362,6 +1485,7 @@ export const createWallet = async (
               fetchWallets?.accountNumber,
               fetchWallets?.accountReference,
               uid,
+              { barterId: fetchWallets?.barter_id, flwPsaId: fetchWallets?.flw_psa_id },
             );
             return {
               status: "success",
@@ -1396,6 +1520,12 @@ export const createWallet = async (
           psaStatus: "ACTIVE",
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         });
+        await syncPsaAccountIndex(
+          wallet?.data?.nuban || "",
+          wallet?.data?.account_reference,
+          uid,
+          { barterId: wallet?.data?.barter_id, flwPsaId: wallet?.data?.id },
+        );
         await db.collection("failedWallets").doc(uid).delete().catch(() => { });
 
         return {
@@ -1446,6 +1576,7 @@ export const createWallet = async (
             fetchWallets?.nuban,
             fetchWallets?.accountReference,
             uid,
+            { barterId: fetchWallets?.barter_id, flwPsaId: fetchWallets?.flw_psa_id },
           );
           return {
             status: "success",
@@ -1479,6 +1610,7 @@ export const createWallet = async (
               fetchWallets?.accountNumber,
               fetchWallets?.accountReference,
               uid,
+              { barterId: fetchWallets?.barter_id, flwPsaId: fetchWallets?.flw_psa_id },
             );
             return {
               status: "success",
@@ -1541,13 +1673,19 @@ export const createWallet = async (
       attempts: MAX_RETRIES + 1,
     };
   }
+  } finally {
+    await releaseWalletProvisioningLock(uid, lockToken, db);
+  }
 };
 
 //create virtual account
 
 const createVirtualAccount = async (accountReference, uid) => {
-  if (!accountReference)
+  if (!accountReference || !uid)
     return logger.error("Missing required parameters for virtual account");
+
+  await getFeatureFlagsService().assertWalletEnabled("create_virtual_account");
+  await getKycService().assertKycVerifiedForWallet(uid);
 
   // Fast path: Check if user in Firestore already has an accountNumber and accountReference
   try {
@@ -1555,7 +1693,9 @@ const createVirtualAccount = async (accountReference, uid) => {
     if (userSnap.exists) {
       const uData = userSnap.data();
       if (uData.accountNumber && uData.accountReference) {
-        logger.info(`✅ User ${uid} already has active virtual account ${uData.accountNumber}`);
+        logger.info(
+          `✅ User ${uid} already has active virtual account ${maskAccountNumber(uData.accountNumber)}`,
+        );
         await db.collection("failedWallets").doc(uid).delete().catch(() => { });
         return {
           status: "success",
@@ -1661,7 +1801,7 @@ const createVirtualAccount = async (accountReference, uid) => {
             const psaJson = await psaRes.json();
             if (psaJson.status === "success" && psaJson.data?.nuban) {
               const psaData = psaJson.data;
-              logger.info(`🎉 Successfully retrieved dedicated PSA NUBAN ${psaData.nuban} for user ${uid}!`);
+              logger.info(`🎉 Successfully retrieved dedicated PSA NUBAN ${maskAccountNumber(psaData.nuban)} for user ${uid}!`);
               await db.collection("users").doc(uid).update({
                 accountNumber: psaData.nuban,
                 bankName: psaData.bank_name || "Wema Bank PLC",
@@ -1672,7 +1812,10 @@ const createVirtualAccount = async (accountReference, uid) => {
                 psaStatus: psaData.status || "ACTIVE",
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
               });
-              await syncPsaAccountIndex(psaData.nuban, psaData.account_reference, uid);
+              await syncPsaAccountIndex(psaData.nuban, psaData.account_reference, uid, {
+                barterId: psaData.barter_id,
+                flwPsaId: psaData.id,
+              });
               await db.collection("failedWallets").doc(uid).delete().catch(() => { });
               return {
                 status: "success",
@@ -1704,9 +1847,8 @@ const createVirtualAccount = async (accountReference, uid) => {
 
       if (wallet.status === "success") {
         logger.info(
-          `Virtual Wallet created successfully for user ${uid} on attempt ${attempt + 1
-          }`,
-          wallet,
+          `Virtual Wallet created successfully for user ${uid} on attempt ${attempt + 1}`,
+          redactWebhookPayload(wallet),
         );
 
         // Update database
@@ -1751,7 +1893,7 @@ const createVirtualAccount = async (accountReference, uid) => {
             const psaJson = await psaRes.json();
             if (psaJson.status === "success" && psaJson.data?.nuban) {
               const psaData = psaJson.data;
-              logger.info(`🎉 Successfully retrieved dedicated PSA NUBAN ${psaData.nuban} for user ${uid}!`);
+              logger.info(`🎉 Successfully retrieved dedicated PSA NUBAN ${maskAccountNumber(psaData.nuban)} for user ${uid}!`);
               await db.collection("users").doc(uid).update({
                 accountNumber: psaData.nuban,
                 bankName: psaData.bank_name || "Wema Bank PLC",
@@ -1762,7 +1904,10 @@ const createVirtualAccount = async (accountReference, uid) => {
                 psaStatus: psaData.status || "ACTIVE",
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
               });
-              await syncPsaAccountIndex(psaData.nuban, psaData.account_reference, uid);
+              await syncPsaAccountIndex(psaData.nuban, psaData.account_reference, uid, {
+                barterId: psaData.barter_id,
+                flwPsaId: psaData.id,
+              });
               await db.collection("failedWallets").doc(uid).delete().catch(() => { });
               return {
                 status: "success",
@@ -1855,6 +2000,7 @@ export const onUserWalletRetryTrigger = onDocumentWritten(
     document: "failedWallets/{userId}",
     timeoutSeconds: 300, // Generous timeout for multiple Flutterwave API roundtrips
     memory: "512MiB",
+    secrets: [FLW_MSECRET_KEY_SECRET],
   },
   async (event) => {
     const change = event.data;
@@ -1899,7 +2045,18 @@ export const onUserWalletRetryTrigger = onDocumentWritten(
 
     logger.info(`⚡ Wallet retry database event triggered for user ${uid}`);
 
+    if (!(await getFeatureFlagsService().isWalletEnabled())) {
+      logger.info(`[Trigger] Skipping wallet retry for ${uid} while walletEnabled=false.`);
+      await Promise.allSettled([
+        db.collection("failedWallets").doc(uid).set({ retryWalletCreation: false, walletStatus: "wallet_not_live" }, { merge: true }),
+        db.collection("users").doc(uid).set({ retryWalletCreation: false, walletStatus: "wallet_not_live" }, { merge: true }),
+      ]);
+      return null;
+    }
+
     try {
+      await getKycService().assertKycVerifiedForWallet(uid);
+
       // 1. Mark status as processing in database to block concurrent attempts
       await db.collection("failedWallets").doc(uid).update({
         walletStatus: "processing",
@@ -1962,12 +2119,16 @@ export const onUserWalletRetryTrigger = onDocumentWritten(
       );
 
       // 6. Record failure to DB but clear trigger flag so we can trigger again in the future
-      await db.collection("failedWallets").doc(uid).update({
-        walletStatus: "failed",
-        walletError: error.message,
-        retryWalletCreation: false,
-        lastUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
+      await db.collection("failedWallets").doc(uid).set(
+        {
+          walletStatus:
+            error?.details?.code === "KYC_REQUIRED" ? "blocked_kyc_required" : "failed",
+          walletError: error.message,
+          retryWalletCreation: false,
+          lastUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
     }
 
     return null;
@@ -2035,11 +2196,12 @@ export const getWallets = async (email) => {
 
 //Wallet Balances
 
-export const fetchBalance = onCall(async (req, context) => {
+export const fetchBalance = onCall({ cors: true, secrets: [FLW_MSECRET_KEY_SECRET] }, async (req, context) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = req.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid)
     return { status: "error", message: "Unauthorized request" };
+  await getFeatureFlagsService().assertWalletEnabled("fetch_balance");
   const userSnap = await db.collection("users").doc(uid).get();
   const userData = userSnap.exists ? userSnap.data() || {} : {};
   const accountReference = String(
@@ -2211,437 +2373,514 @@ export const fetchBalance = onCall(async (req, context) => {
 // =========================================================================
 // WITHDRAWAL ENGINE (EXTERNAL BANK TRANSFERS WITH TIERED PROCESSOR FEE)
 // =========================================================================
-export const withdraw = onCall(
-  { cors: true, secrets: ALL_PIN_SECRETS },
-  async (req) => {
-    const uid = req.auth?.uid;
-    const payload = req.data;
-    if (!uid || !payload) {
-      throw new HttpsError("unauthenticated", "Authentication required for withdrawal.");
-    }
-
-    const {
-      account_bank,
-      account_number,
-      amount,
-      pin,
-      narration,
-      bankName,
-      accountHolder,
-      idempotencyKey,
-    } = payload;
-    if (!account_bank || !account_number || !amount) {
-      throw new HttpsError("invalid-argument", "Missing required transfer parameters.");
-    }
-
-    // 1. PIN Security Verification
-    await verifyUserPinCore(uid, pin);
-
-    // 2. Monetary & Integer Kobo Validation
-    const amountKobo = toKobo(amount);
-    assertWholeNairaKobo(amountKobo);
-    const amountNaira = toNairaNumber(amountKobo);
-
-    const feeKobo = calculateExternalTransferFeeKobo(amountKobo);
-    const feeNaira = toNairaNumber(feeKobo);
-
-    const totalDebitKobo = amountKobo + feeKobo;
-    const totalDebitNaira = toNairaNumber(totalDebitKobo);
-
-    const userRef = db.collection("users").doc(uid);
-
-    // 2b. Authoritative Server-Side PSA Ownership Resolution (NEVER trust client debit_subaccount)
-    const preUserSnap = await userRef.get();
-    if (!preUserSnap.exists) {
-      throw new HttpsError("not-found", "User account not found.");
-    }
-    const preUserData = preUserSnap.data() || {};
-    assertAccountNotFrozen(preUserData);
-    const serverDebitSubaccount = String(
-      preUserData.accountReference || preUserData.account_reference || "",
-    ).trim();
-    if (!serverDebitSubaccount) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Your PayWaka wallet is not provisioned for bank withdrawals.",
-      );
-    }
-
-    // 3. Uniform PayWaka References (deterministic when client supplies idempotencyKey)
-    const cleanIdempKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
-    let reference;
-    let feeRef;
-    if (cleanIdempKey) {
-      const idempHash = crypto
-        .createHash("sha256")
-        .update(`${uid}:WITHDRAWAL:${cleanIdempKey}`)
-        .digest("hex");
-      reference = `pwkwd${idempHash.slice(0, 18)}`;
-      feeRef = `pwkfe${idempHash.slice(18, 36)}`;
-    } else {
-      reference = generatePaywakaRef("default");
-      feeRef = generatePaywakaRef("fee");
-    }
-
-    const refLockDoc = db.collection("transfer_references").doc(reference);
-
-    // 4. Reserve Reference in transfer_references collection for idempotency & O(1) webhook lookup
-    try {
-      await refLockDoc.create({
-        reference,
-        type: "WITHDRAWAL",
-        uid,
-        senderUid: uid,
-        feeRef,
-        debit_subaccount: serverDebitSubaccount,
-        amountKobo,
-        feeKobo,
-        totalDebitKobo,
-        status: "RESERVED",
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-    } catch (e) {
-      if (e.code === 6 || e.message?.includes("already exists")) {
-        const [existingRefSnap, existingTxSnap] = await Promise.all([
-          refLockDoc.get(),
-          userRef.collection("Transactions").doc(reference).get(),
-        ]);
-        const existingRefData = existingRefSnap.exists ? existingRefSnap.data() || {} : {};
-        const existingTxData = existingTxSnap.exists ? existingTxSnap.data() || {} : {};
-        const existingStatus = String(
-          existingTxData.status || existingRefData.status || "PENDING",
-        ).toUpperCase();
-        if (cleanIdempKey && (!existingRefData.uid || existingRefData.uid === uid)) {
-          return {
-            status: existingStatus === "FAILED" ? "error" : "success",
-            duplicate: true,
-            gatewayStatus: existingStatus,
-            message:
-              existingStatus === "FAILED"
-                ? existingTxData.failureReason || "Transfer was declined by payment processor"
-                : "Transfer request already processed.",
-            reference,
-            feeRef: existingRefData.feeRef || feeRef,
-            narration: existingTxData.narration || reference,
-            title: existingTxData.title || "Bank Transfer",
-            amount: existingTxData.amount || amountNaira,
-            fee: existingTxData.fee || feeNaira,
-            totalDebit: existingTxData.totalDebit || totalDebitNaira,
-          };
-        }
-        throw new HttpsError("already-exists", "This transfer reference is already being processed.");
-      }
-      throw e;
-    }
-
-    // 5. Pre-check live PSA balance from Flutterwave before debiting
-    try {
-      const flwSec = FLW_SECRET_KEY.value();
-      const psaBalRes = await fetch(
-        `https://api.flutterwave.com/v3/payout-subaccounts/${encodeURIComponent(serverDebitSubaccount)}/balances?currency=NGN`,
-        {
-          headers: {
-            Authorization: `Bearer ${flwSec}`,
-            Accept: "application/json",
-          },
-        }
-      );
-      if (psaBalRes.ok) {
-        const psaBalData = await psaBalRes.json();
-        const availablePsaNaira = Number(psaBalData?.data?.available_balance || 0);
-        if (availablePsaNaira < totalDebitNaira) {
-          await refLockDoc.delete().catch(() => { });
-          throw new HttpsError(
-            "failed-precondition",
-            `Insufficient PSA wallet balance. Your Flutterwave PSA has ₦${availablePsaNaira.toLocaleString()}, but ₦${totalDebitNaira.toLocaleString()} (including ₦${feeNaira} fee) is required.`
-          );
-        }
-      }
-    } catch (psaErr) {
-      if (psaErr instanceof HttpsError) throw psaErr;
-      logger.warn("PSA live balance check bypassed/errored:", psaErr.message);
-    }
-
-    // 6. Atomic Firestore Debit of (amount + fee) & Capture Sender Name
-    let senderName = "PayWaka User";
-    try {
-      await db.runTransaction(async (t) => {
-        const userDoc = await t.get(userRef);
-        if (!userDoc.exists) throw new HttpsError("not-found", "User account not found.");
-        const uData = userDoc.data() || {};
-        const txAccountRef = String(
-          uData.accountReference || uData.account_reference || "",
-        ).trim();
-        if (!txAccountRef || txAccountRef !== serverDebitSubaccount) {
-          throw new HttpsError(
-            "failed-precondition",
-            "Wallet subaccount ownership verification failed.",
-          );
-        }
-        senderName =
-          `${uData.firstName || ""} ${uData.lastName || ""}`.trim() ||
-          uData.displayName ||
-          uData.userName ||
-          "PayWaka User";
-
-        const currentBalKobo = uData.walletBalanceKobo ?? toKobo(uData.walletBalance || 0);
-        if (currentBalKobo < totalDebitKobo) {
-          throw new HttpsError(
-            "failed-precondition",
-            `Insufficient wallet balance. Total required: ₦${totalDebitNaira.toLocaleString()} (Amount: ₦${amountNaira.toLocaleString()} + Fee: ₦${feeNaira.toLocaleString()}).`
-          );
-        }
-        t.update(userRef, {
-          walletBalance: admin.firestore.FieldValue.increment(-totalDebitNaira),
-          walletBalanceKobo: admin.firestore.FieldValue.increment(-totalDebitKobo),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
-      });
-    } catch (debitErr) {
-      await refLockDoc.delete().catch(() => { });
-      throw debitErr;
-    }
-
-    // 7. Write Initial Pending Transaction Documents (Main Tx + Fee Slip + Upper-Level Registry)
-    const now = admin.firestore.FieldValue.serverTimestamp();
-    const isoNow = new Date().toISOString();
-
-    const cleanRecipientName = String(accountHolder || "").trim();
-    const cleanBankName = String(bankName || "").trim();
-    const recipientDisplay = cleanRecipientName || cleanBankName || account_number;
-    const txTitle = `Transfer to ${recipientDisplay}`;
-
-    const cleanUserNarration = String(narration || "").trim();
-    const finalNarration = cleanUserNarration
-      ? (cleanUserNarration.includes(reference) ? cleanUserNarration : `${cleanUserNarration} | ${reference}`)
-      : `Transfer to ${recipientDisplay} | ${reference}`;
-
-    const mainTxDoc = userRef.collection("Transactions").doc(reference);
-    const feeTxDoc = userRef.collection("Transactions").doc(feeRef);
-
-    const initialTxData = stripUndefined({
-      tx_ref: reference,
-      reference,
-      feeRef,
-      userId: uid,
-      uid,
-      senderUid: uid,
-      senderName,
-      recipientName: cleanRecipientName || recipientDisplay,
-      accountHolder: cleanRecipientName || recipientDisplay,
-      bankName: cleanBankName || "Destination Bank",
-      recipientBankName: cleanBankName || "Destination Bank",
-      recipientAccountNumber: String(account_number),
-      amount: amountNaira,
-      amountKobo,
-      fee: feeNaira,
-      feeKobo,
-      totalDebit: totalDebitNaira,
-      totalDebitKobo,
-      account_bank,
-      account_number: String(account_number),
-      debit_subaccount: serverDebitSubaccount,
-      title: txTitle,
-      narration: finalNarration,
-      type: "outflow",
-      category: "Withdrawal",
-      transactionType: "withdrawal",
-      isP2P: false,
-      status: "PENDING",
-      createdAt: now,
-      created_at: isoNow,
-      updatedAt: now,
-    });
-
-    const feeTxData = stripUndefined({
-      tx_ref: feeRef,
-      reference: feeRef,
-      parentTxRef: reference,
-      userId: uid,
-      uid,
-      senderUid: uid,
-      senderName,
-      recipientName: "Payment Processor Gateway",
-      title: "Payment Processor Fee",
-      amount: feeNaira,
-      amountKobo: feeKobo,
-      type: "outflow",
-      category: "Fee",
-      transactionType: "fee",
-      narration: `Payment Processor Fee | ${reference}`,
-      isProcessorFeeSlip: true,
-      isP2P: false,
-      status: "PENDING",
-      createdAt: now,
-      created_at: isoNow,
-      updatedAt: now,
-    });
-
-    await Promise.all([
-      mainTxDoc.set(initialTxData),
-      feeTxDoc.set(feeTxData),
-      writeUpperLevelTransaction(reference, initialTxData),
-      writeUpperLevelTransaction(feeRef, feeTxData),
-    ]);
-
-    // 8. Call Flutterwave Transfers API with clean amount and reference in narration
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000); // 20s timeout
-
-    try {
-      const flwRes = await fetch("https://api.flutterwave.com/v3/transfers", {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          account_bank,
-          account_number,
-          amount: amountNaira,
-          debit_subaccount: serverDebitSubaccount,
-          narration: finalNarration,
-          currency: "NGN",
-          debit_currency: "NGN",
-          reference,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-
-      const response = await flwRes.json();
-      logger.info(`Withdrawal response for ${reference}:`, response);
-
-      const flwRawStatus = String(response?.data?.status || "").toUpperCase();
-      const isQueued =
-        response?.status === "success" &&
-        (response?.message === "Transfer Queued Successfully" ||
-          flwRawStatus === "NEW" ||
-          flwRawStatus === "PENDING" ||
-          flwRawStatus === "SUCCESSFUL");
-
-      if (isQueued) {
-        const resolvedInitialStatus = flwRawStatus === "SUCCESSFUL" ? "SUCCESSFUL" : "PENDING";
-        const flwPatch = stripUndefined({
-          ...response.data,
-          tx_ref: reference,
-          reference,
-          flwTransferId: response?.data?.id || null,
-          recipientName: initialTxData.recipientName,
-          accountHolder: initialTxData.accountHolder,
-          bankName: initialTxData.bankName,
-          recipientBankName: initialTxData.recipientBankName,
-          title: initialTxData.title,
-          narration: finalNarration,
-          fee: feeNaira,
-          status: resolvedInitialStatus,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
-
-        await Promise.all([
-          mainTxDoc.set(flwPatch, { merge: true }),
-          feeTxDoc.set({ status: "SUCCESSFUL", updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true }),
-          refLockDoc.set({ status: resolvedInitialStatus, flwData: response.data }, { merge: true }),
-          writeUpperLevelTransaction(reference, { ...initialTxData, ...flwPatch }),
-          writeUpperLevelTransaction(feeRef, { ...feeTxData, status: "SUCCESSFUL" }),
-        ]);
-
-        return {
-          status: "success",
-          gatewayStatus: resolvedInitialStatus,
-          message: "Transfer Queued Successfully",
-          reference,
-          feeRef,
-          narration: finalNarration,
-          title: txTitle,
-          amount: amountNaira,
-          fee: feeNaira,
-          totalDebit: totalDebitNaira,
-        };
-      }
-
-      // If Flutterwave rejected outright -> refund immediately
-      logger.error(`Flutterwave outright rejected transfer ${reference}:`, response);
-      await userRef.update({
-        walletBalance: admin.firestore.FieldValue.increment(totalDebitNaira),
-        walletBalanceKobo: admin.firestore.FieldValue.increment(totalDebitKobo),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-
-      const failureReason = response?.message || "Transfer was declined by payment processor";
-      await Promise.all([
-        mainTxDoc.set({ status: "FAILED", failureReason, refunded: true, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true }),
-        feeTxDoc.set({ status: "FAILED", failureReason, refunded: true, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true }),
-        refLockDoc.set({ status: "FAILED", failureReason }, { merge: true }),
-        writeUpperLevelTransaction(reference, { ...initialTxData, status: "FAILED", failureReason, refunded: true }),
-        writeUpperLevelTransaction(feeRef, { ...feeTxData, status: "FAILED", failureReason, refunded: true }),
-      ]);
-
-      await notifyUserSafe({
-        uid,
-        title: "Transfer Failed & Refunded",
-        message: `Your ₦${amountNaira.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} bank transfer was declined and refunded to your wallet.`,
-        type: "alert",
-        category: "transfer",
-        details: `Ref: ${reference}`,
-        link: "/wallet",
-      });
-
-      return {
-        status: "error",
-        message: failureReason,
-        refunded: true,
-      };
-    } catch (fetchErr) {
-      clearTimeout(timeout);
-      if (fetchErr.name === "AbortError") {
-        logger.warn(`Transfer ${reference} timed out. Leaving in PENDING for webhook / reconciliation.`);
-        await Promise.all([
-          mainTxDoc.set({ failureReason: "Request timed out, awaiting webhook confirmation" }, { merge: true }),
-          writeUpperLevelTransaction(reference, { ...initialTxData, failureReason: "Request timed out, awaiting webhook confirmation" }),
-        ]);
-        return {
-          status: "pending",
-          message: "Transfer initiated but gateway response timed out. Please check status shortly.",
-          reference,
-          feeRef,
-          narration: finalNarration,
-        };
-      }
-
-      // Unexpected error before submission: refund safely
-      logger.error(`Network error on transfer ${reference}:`, fetchErr);
-      await userRef.update({
-        walletBalance: admin.firestore.FieldValue.increment(totalDebitNaira),
-        walletBalanceKobo: admin.firestore.FieldValue.increment(totalDebitKobo),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-      await Promise.all([
-        mainTxDoc.set({ status: "FAILED", failureReason: fetchErr.message, refunded: true }, { merge: true }),
-        feeTxDoc.set({ status: "FAILED", failureReason: fetchErr.message, refunded: true }, { merge: true }),
-        refLockDoc.set({ status: "FAILED", failureReason: fetchErr.message }, { merge: true }),
-        writeUpperLevelTransaction(reference, { ...initialTxData, status: "FAILED", failureReason: fetchErr.message, refunded: true }),
-        writeUpperLevelTransaction(feeRef, { ...feeTxData, status: "FAILED", failureReason: fetchErr.message, refunded: true }),
-      ]);
-      return {
-        status: "error",
-        message: "Failed to communicate with payment processor. Your wallet has been refunded.",
-        refunded: true,
-      };
-    }
+export async function withdrawCore(uid, payload, options = {}) {
+  const activeFetch = options.fetchFn || globalThis.fetch;
+  if (!uid || !payload) {
+    throw new HttpsError("unauthenticated", "Authentication required for withdrawal.");
   }
+  await getFeatureFlagsService().assertWalletEnabled("withdraw");
+
+  const {
+    account_bank,
+    account_number,
+    amount,
+    pin,
+    narration,
+    bankName,
+    accountHolder,
+    idempotencyKey,
+  } = payload;
+  if (!account_bank || !account_number || !amount) {
+    throw new HttpsError("invalid-argument", "Missing required transfer parameters.");
+  }
+
+  // 1. PIN Security Verification
+  if (!options.skipPinCheck) {
+    await verifyUserPinCore(uid, pin);
+  }
+
+  // 2. Monetary & Integer Kobo Validation
+  const amountKobo = toKobo(amount);
+  assertWholeNairaKobo(amountKobo);
+  const amountNaira = toNairaNumber(amountKobo);
+
+  const feeKobo = calculateExternalTransferFeeKobo(amountKobo);
+  const feeNaira = toNairaNumber(feeKobo);
+
+  const totalDebitKobo = amountKobo + feeKobo;
+  const totalDebitNaira = toNairaNumber(totalDebitKobo);
+
+  const userRef = db.collection("users").doc(uid);
+
+  // 2b. Authoritative Server-Side PSA Ownership + KYC/Restriction Check
+  const [preUserSnap, privateKycSnap] = await Promise.all([
+    userRef.get(),
+    db.collection("private_kyc").doc(uid).get(),
+  ]);
+  if (!preUserSnap.exists) {
+    throw new HttpsError("not-found", "User account not found.");
+  }
+  const preUserData = preUserSnap.data() || {};
+  const privateKycData = privateKycSnap.exists ? privateKycSnap.data() || {} : {};
+  getLimitsEngine().assertUserActiveAndUnlocked(preUserData, { checkWithdrawalsLocked: true });
+  if (normalizeKycTier(preUserData.kycTier) < 1) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Complete Tier 1 BVN verification before withdrawing funds from your PayWaka wallet.",
+      { code: "KYC_REQUIRED", tier: 0 },
+    );
+  }
+  const serverDebitSubaccount = String(
+    preUserData.accountReference || preUserData.account_reference || "",
+  ).trim();
+  if (!serverDebitSubaccount) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Your PayWaka wallet is not provisioned for bank withdrawals.",
+    );
+  }
+
+  // 3. Uniform PayWaka References (deterministic when client supplies idempotencyKey)
+  const cleanIdempKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
+  let reference;
+  let feeRef;
+  if (cleanIdempKey) {
+    const idempHash = crypto
+      .createHash("sha256")
+      .update(`${uid}:WITHDRAWAL:${cleanIdempKey}`)
+      .digest("hex");
+    reference = `pwkwd${idempHash.slice(0, 18)}`;
+    feeRef = `pwkfe${idempHash.slice(18, 36)}`;
+  } else {
+    reference = generatePaywakaRef("default");
+    feeRef = generatePaywakaRef("fee");
+  }
+
+  const refLockDoc = db.collection("transfer_references").doc(reference);
+
+  // 4. Reserve Reference in transfer_references collection for idempotency & O(1) webhook lookup
+  try {
+    await refLockDoc.create({
+      reference,
+      type: "WITHDRAWAL",
+      uid,
+      senderUid: uid,
+      feeRef,
+      debit_subaccount: serverDebitSubaccount,
+      amountKobo,
+      feeKobo,
+      totalDebitKobo,
+      status: "RESERVED",
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  } catch (e) {
+    if (e.code === 6 || e.message?.includes("already exists")) {
+      const [existingRefSnap, existingTxSnap] = await Promise.all([
+        refLockDoc.get(),
+        userRef.collection("Transactions").doc(reference).get(),
+      ]);
+      const existingRefData = existingRefSnap.exists ? existingRefSnap.data() || {} : {};
+      const existingTxData = existingTxSnap.exists ? existingTxSnap.data() || {} : {};
+      const existingStatus = String(
+        existingTxData.status || existingRefData.status || "PENDING",
+      ).toUpperCase();
+      if (cleanIdempKey && (!existingRefData.uid || existingRefData.uid === uid)) {
+        return {
+          status: existingStatus === "FAILED" ? "error" : "success",
+          duplicate: true,
+          gatewayStatus: existingStatus,
+          message:
+            existingStatus === "FAILED"
+              ? existingTxData.failureReason || "Transfer was declined by payment processor"
+              : "Transfer request already processed.",
+          reference,
+          feeRef: existingRefData.feeRef || feeRef,
+          narration: existingTxData.narration || reference,
+          title: existingTxData.title || "Bank Transfer",
+          amount: existingTxData.amount || amountNaira,
+          fee: existingTxData.fee || feeNaira,
+          totalDebit: existingTxData.totalDebit || totalDebitNaira,
+        };
+      }
+      throw new HttpsError("already-exists", "This transfer reference is already being processed.");
+    }
+    throw e;
+  }
+
+  // 5. Pre-check live PSA balance from Flutterwave before debiting
+  try {
+    const flwSec = FLW_SECRET_KEY.value();
+    const psaBalRes = await activeFetch(
+      `https://api.flutterwave.com/v3/payout-subaccounts/${encodeURIComponent(serverDebitSubaccount)}/balances?currency=NGN`,
+      {
+        headers: {
+          Authorization: `Bearer ${flwSec}`,
+          Accept: "application/json",
+        },
+      }
+    );
+    if (psaBalRes.ok) {
+      const psaBalData = await psaBalRes.json();
+      const availablePsaNaira = Number(psaBalData?.data?.available_balance || 0);
+      if (availablePsaNaira < totalDebitNaira) {
+        await refLockDoc.delete().catch(() => { });
+        throw new HttpsError(
+          "failed-precondition",
+          `Insufficient PSA wallet balance. Your Flutterwave PSA has ₦${availablePsaNaira.toLocaleString()}, but ₦${totalDebitNaira.toLocaleString()} (including ₦${feeNaira} fee) is required.`
+        );
+      }
+    }
+  } catch (psaErr) {
+    if (psaErr instanceof HttpsError) throw psaErr;
+    logger.warn("PSA live balance check bypassed/errored:", psaErr.message);
+  }
+
+  // 5b. Authoritative Account Name Resolution & Non-Blocking Owner Name Match (Task 1.6)
+  let resolvedAccountName = null;
+  let nameMatchesUser = null;
+  try {
+    const resolvedAcct = await getBankAccountService({ fetchFn: activeFetch }).resolveBankAccountCore({
+      uid,
+      accountBank: account_bank,
+      accountNumber: account_number,
+      skipRateLimit: true,
+      fetchFn: activeFetch,
+    });
+    resolvedAccountName = resolvedAcct?.account_name || null;
+    if (resolvedAccountName) {
+      const matchResult = computeBankAccountNameMatch({
+        resolvedAccountName,
+        userNames: {
+          verifiedFirstName: privateKycData.verifiedFirstName,
+          verifiedMiddleName: privateKycData.verifiedMiddleName,
+          verifiedLastName: privateKycData.verifiedLastName,
+          firstName: preUserData.firstName,
+          lastName: preUserData.lastName,
+        },
+      });
+      nameMatchesUser = matchResult.nameMatchesUser;
+    }
+  } catch (resolveErr) {
+    logger.warn(
+      `[Withdraw] Non-blocking account resolve skipped for ${reference} (${maskAccountNumber(account_number)}):`,
+      resolveErr?.message || resolveErr,
+    );
+  }
+
+  // 6. Atomic Firestore Debit of (amount + fee) + CBN Tier Limit Enforcement
+  let senderName = "PayWaka User";
+  let limitRecord = null;
+  try {
+    await db.runTransaction(async (t) => {
+      const [userDoc, limitCtx] = await Promise.all([
+        t.get(userRef),
+        getLimitsEngine().readLimitContextTx(t, { uid }),
+      ]);
+      if (!userDoc.exists) throw new HttpsError("not-found", "User account not found.");
+      const uData = userDoc.data() || {};
+      const txAccountRef = String(
+        uData.accountReference || uData.account_reference || "",
+      ).trim();
+      if (!txAccountRef || txAccountRef !== serverDebitSubaccount) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Wallet subaccount ownership verification failed.",
+        );
+      }
+      senderName =
+        `${uData.firstName || ""} ${uData.lastName || ""}`.trim() ||
+        uData.displayName ||
+        uData.userName ||
+        "PayWaka User";
+
+      const currentBalKobo = uData.walletBalanceKobo ?? toKobo(uData.walletBalance || 0);
+      if (currentBalKobo < totalDebitKobo) {
+        throw new HttpsError(
+          "failed-precondition",
+          `Insufficient wallet balance. Total required: ₦${totalDebitNaira.toLocaleString()} (Amount: ₦${amountNaira.toLocaleString()} + Fee: ₦${feeNaira.toLocaleString()}).`
+        );
+      }
+
+      limitRecord = getLimitsEngine().assertAndRecordOutgoingLimitTx(t, {
+        uid,
+        userData: uData,
+        amountKobo,
+        txType: "WITHDRAWAL",
+        limitCtx,
+      });
+
+      t.update(userRef, {
+        walletBalance: admin.firestore.FieldValue.increment(-totalDebitNaira),
+        walletBalanceKobo: admin.firestore.FieldValue.increment(-totalDebitKobo),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    });
+  } catch (debitErr) {
+    await refLockDoc.delete().catch(() => { });
+    throw debitErr;
+  }
+
+  // 7. Write Initial Pending Transaction Documents (Main Tx + Fee Slip + Upper-Level Registry)
+  const now = admin.firestore.FieldValue.serverTimestamp();
+  const isoNow = new Date().toISOString();
+
+  const cleanRecipientName = String(resolvedAccountName || accountHolder || "").trim();
+  const cleanBankName = String(bankName || "").trim();
+  const recipientDisplay = cleanRecipientName || cleanBankName || maskAccountNumber(account_number);
+  const txTitle = `Transfer to ${recipientDisplay}`;
+
+  const cleanUserNarration = String(narration || "").trim();
+  const finalNarration = cleanUserNarration
+    ? (cleanUserNarration.includes(reference) ? cleanUserNarration : `${cleanUserNarration} | ${reference}`)
+    : `Transfer to ${recipientDisplay} | ${reference}`;
+
+  const mainTxDoc = userRef.collection("Transactions").doc(reference);
+  const feeTxDoc = userRef.collection("Transactions").doc(feeRef);
+
+  const initialTxData = stripUndefined({
+    tx_ref: reference,
+    reference,
+    feeRef,
+    userId: uid,
+    uid,
+    senderUid: uid,
+    senderName,
+    recipientName: cleanRecipientName || recipientDisplay,
+    accountHolder: cleanRecipientName || recipientDisplay,
+    resolvedAccountName,
+    nameMatchesUser,
+    bankName: cleanBankName || "Destination Bank",
+    recipientBankName: cleanBankName || "Destination Bank",
+    recipientAccountNumber: String(account_number),
+    amount: amountNaira,
+    amountKobo,
+    fee: feeNaira,
+    feeKobo,
+    totalDebit: totalDebitNaira,
+    totalDebitKobo,
+    limitDateKey: limitRecord?.dateKey || null,
+    limitRecordedKobo: limitRecord?.recordedKobo || amountKobo,
+    account_bank,
+    account_number: String(account_number),
+    debit_subaccount: serverDebitSubaccount,
+    title: txTitle,
+    narration: finalNarration,
+    type: "outflow",
+    category: "Withdrawal",
+    transactionType: "withdrawal",
+    isP2P: false,
+    status: "PENDING",
+    createdAt: now,
+    created_at: isoNow,
+    updatedAt: now,
+  });
+
+  const feeTxData = stripUndefined({
+    tx_ref: feeRef,
+    reference: feeRef,
+    parentTxRef: reference,
+    userId: uid,
+    uid,
+    senderUid: uid,
+    senderName,
+    recipientName: "Payment Processor Gateway",
+    title: "Payment Processor Fee",
+    amount: feeNaira,
+    amountKobo: feeKobo,
+    type: "outflow",
+    category: "Fee",
+    transactionType: "fee",
+    narration: `Payment Processor Fee | ${reference}`,
+    isProcessorFeeSlip: true,
+    isP2P: false,
+    status: "PENDING",
+    createdAt: now,
+    created_at: isoNow,
+    updatedAt: now,
+  });
+
+  await Promise.all([
+    mainTxDoc.set(initialTxData),
+    feeTxDoc.set(feeTxData),
+    writeUpperLevelTransaction(reference, initialTxData),
+    writeUpperLevelTransaction(feeRef, feeTxData),
+  ]);
+
+  // 8. Call Flutterwave Transfers API with clean amount and reference in narration
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000); // 20s timeout
+
+  try {
+    const flwRes = await activeFetch("https://api.flutterwave.com/v3/transfers", {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        account_bank,
+        account_number,
+        amount: amountNaira,
+        debit_subaccount: serverDebitSubaccount,
+        narration: finalNarration,
+        currency: "NGN",
+        debit_currency: "NGN",
+        reference,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    const response = await flwRes.json();
+    logger.info(`Withdrawal response for ${reference}:`, redactWebhookPayload(response));
+
+    const flwRawStatus = String(response?.data?.status || "").toUpperCase();
+    const isQueued =
+      response?.status === "success" &&
+      (response?.message === "Transfer Queued Successfully" ||
+        flwRawStatus === "NEW" ||
+        flwRawStatus === "PENDING" ||
+        flwRawStatus === "SUCCESSFUL");
+
+    if (isQueued) {
+      const resolvedInitialStatus = flwRawStatus === "SUCCESSFUL" ? "SUCCESSFUL" : "PENDING";
+      const flwPatch = stripUndefined({
+        ...response.data,
+        tx_ref: reference,
+        reference,
+        flwTransferId: response?.data?.id || null,
+        recipientName: initialTxData.recipientName,
+        accountHolder: initialTxData.accountHolder,
+        resolvedAccountName,
+        nameMatchesUser,
+        bankName: initialTxData.bankName,
+        recipientBankName: initialTxData.recipientBankName,
+        title: initialTxData.title,
+        narration: finalNarration,
+        fee: feeNaira,
+        status: resolvedInitialStatus,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+
+      await Promise.all([
+        mainTxDoc.set(flwPatch, { merge: true }),
+        feeTxDoc.set({ status: "SUCCESSFUL", updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true }),
+        refLockDoc.set({ status: resolvedInitialStatus, flwData: response.data }, { merge: true }),
+        writeUpperLevelTransaction(reference, { ...initialTxData, ...flwPatch }),
+        writeUpperLevelTransaction(feeRef, { ...feeTxData, status: "SUCCESSFUL" }),
+      ]);
+
+      await getMonitoringService()
+        .checkTakeoverSignalCore({
+          uid,
+          txType: "WITHDRAWAL",
+          reference,
+          amountNaira,
+          nameMatchesUser,
+          userData: preUserData,
+        })
+        .catch((monErr) =>
+          logger.warn(`[Monitoring] Takeover check skipped for ${reference}:`, monErr?.message),
+        );
+
+      return {
+        status: "success",
+        gatewayStatus: resolvedInitialStatus,
+        message: "Transfer Queued Successfully",
+        reference,
+        feeRef,
+        narration: finalNarration,
+        title: txTitle,
+        amount: amountNaira,
+        fee: feeNaira,
+        totalDebit: totalDebitNaira,
+      };
+    }
+
+    // If Flutterwave rejected outright -> atomic single-execution refund
+    logger.error(`Flutterwave outright rejected transfer ${reference}:`, redactWebhookPayload(response));
+    const failureReason =
+      response?.data?.complete_message ||
+      response?.message ||
+      "Transfer was declined by payment processor";
+    await getWebhookRefundService().reverseFailedWithdrawalOnce({
+      uid,
+      reference,
+      failureReason,
+      completeMessage: response?.data?.complete_message || response?.message || "",
+      flwData: response?.data || response || null,
+      source: "withdraw_sync_rejection",
+    });
+
+    return {
+      status: "error",
+      message: failureReason,
+      refunded: true,
+    };
+  } catch (fetchErr) {
+    clearTimeout(timeout);
+    if (fetchErr.name === "AbortError") {
+      logger.warn(`Transfer ${reference} timed out. Leaving in PENDING for webhook / reconciliation.`);
+      await Promise.all([
+        mainTxDoc.set({ failureReason: "Request timed out, awaiting webhook confirmation" }, { merge: true }),
+        writeUpperLevelTransaction(reference, { ...initialTxData, failureReason: "Request timed out, awaiting webhook confirmation" }),
+      ]);
+      return {
+        status: "pending",
+        message: "Transfer initiated but gateway response timed out. Please check status shortly.",
+        reference,
+        feeRef,
+        narration: finalNarration,
+      };
+    }
+
+    // Unexpected error before submission: atomic single-execution refund
+    logger.error(`Network error on transfer ${reference}:`, fetchErr?.message || fetchErr);
+    await getWebhookRefundService().reverseFailedWithdrawalOnce({
+      uid,
+      reference,
+      failureReason: fetchErr.message || "Network error before gateway confirmation",
+      flwData: null,
+      source: "withdraw_network_error",
+      skipNotify: true,
+    });
+    return {
+      status: "error",
+      message: "Failed to communicate with payment processor. Your wallet has been refunded.",
+      refunded: true,
+    };
+  }
+}
+
+export const withdraw = onCall(
+  {
+    cors: true,
+    enforceAppCheck: ENFORCE_APP_CHECK,
+    secrets: [...ALL_PIN_SECRETS, FLW_MSECRET_KEY_SECRET],
+  },
+  async (req) => {
+    if (!req.auth?.uid) {
+      throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    await getFeatureFlagsService().assertWalletEnabled("withdraw");
+    assertValidClientIdempotencyKey(req.data?.idempotencyKey, "withdraw");
+    return withdrawCore(req.auth.uid, req.data);
+  },
 );
 
 // =========================================================================
 // RECIPIENT RESOLUTION & P2P WALLET TRANSFER (₦0 FEE VIA BARTER ID)
 // =========================================================================
-export const resolvePaywakaRecipient = onCall({ cors: true }, async (req) => {
+export const resolvePaywakaRecipient = onCall(
+  { cors: true, secrets: [FLW_MSECRET_KEY_SECRET] },
+  async (req) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const callerUid = req.auth?.uid || (isEmulator ? "dev_caller" : null);
   if (!callerUid) {
     throw new HttpsError("unauthenticated", "Authentication required.");
   }
+  await getFeatureFlagsService().assertWalletEnabled("resolve_recipient");
   const rawIdentifier = String(req.data?.identifier || "").trim();
   if (!rawIdentifier) {
     throw new HttpsError("invalid-argument", "Please enter a Barter ID, username, phone number, or email.");
@@ -2757,101 +2996,275 @@ export const resolvePaywakaRecipient = onCall({ cors: true }, async (req) => {
   };
 });
 
-export const transferPaywakaP2P = onCall(
-  { cors: true, secrets: ALL_PIN_SECRETS },
-  async (req) => {
-    const senderUid = req.auth?.uid;
-    const payload = req.data;
-    if (!senderUid || !payload) {
-      throw new HttpsError("unauthenticated", "Authentication required for P2P transfer.");
-    }
+export async function transferPaywakaP2PCore(senderUid, payload, options = {}) {
+  const activeFetch = options.fetchFn || globalThis.fetch;
+  if (!senderUid || !payload) {
+    throw new HttpsError("unauthenticated", "Authentication required for P2P transfer.");
+  }
+  await getFeatureFlagsService().assertWalletEnabled("p2p_transfer");
 
-    const { recipientBarterId, recipientUid, amount, pin, narration } = payload;
-    if ((!recipientBarterId && !recipientUid) || !amount) {
-      throw new HttpsError("invalid-argument", "Missing recipient or transfer amount.");
-    }
+  const { recipientBarterId, recipientUid, amount, pin, narration, idempotencyKey } = payload;
+  if ((!recipientBarterId && !recipientUid) || !amount) {
+    throw new HttpsError("invalid-argument", "Missing recipient or transfer amount.");
+  }
 
-    // 1. PIN verification
+  // 1. PIN verification
+  if (!options.skipPinCheck) {
     await verifyUserPinCore(senderUid, pin);
+  }
 
-    // 2. Kobo Arithmetic & Validation
-    const amountKobo = toKobo(amount);
-    assertWholeNairaKobo(amountKobo);
-    const amountNaira = toNairaNumber(amountKobo);
+  // 2. Kobo Arithmetic & Validation
+  const amountKobo = toKobo(amount);
+  assertWholeNairaKobo(amountKobo);
+  const amountNaira = toNairaNumber(amountKobo);
 
-    // 3. Resolve Sender Profile & PSA Details
-    const senderRef = db.collection("users").doc(senderUid);
-    const senderDoc = await senderRef.get();
-    if (!senderDoc.exists) throw new HttpsError("not-found", "Sender profile not found.");
-    const senderData = senderDoc.data();
-    assertAccountNotFrozen(senderData);
+  // 3. Resolve Sender Profile & KYC/Restriction Check
+  const senderRef = db.collection("users").doc(senderUid);
+  const senderDoc = await senderRef.get();
+  if (!senderDoc.exists) throw new HttpsError("not-found", "Sender profile not found.");
+  const senderData = senderDoc.data();
+  getLimitsEngine().assertUserActiveAndUnlocked(senderData, { checkWithdrawalsLocked: true });
+  if (normalizeKycTier(senderData.kycTier) < 1) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Complete Tier 1 BVN verification before sending P2P transfers.",
+      { code: "KYC_REQUIRED", tier: 0 },
+    );
+  }
 
-    if (!senderData.accountReference) {
-      throw new HttpsError("failed-precondition", "Your PayWaka wallet is not active for transfers.");
+  if (!senderData.accountReference) {
+    throw new HttpsError("failed-precondition", "Your PayWaka wallet is not active for transfers.");
+  }
+
+  // 4. Resolve Recipient Profile
+  let recipientRef = null;
+  let rData = null;
+  let targetBarterId = recipientBarterId;
+
+  if (recipientUid) {
+    if (recipientUid === senderUid) {
+      throw new HttpsError("invalid-argument", "You cannot transfer funds to yourself.");
     }
-
-    // 4. Resolve Recipient Profile
-    let recipientRef = null;
-    let rData = null;
-    let targetBarterId = recipientBarterId;
-
-    if (recipientUid) {
-      if (recipientUid === senderUid) {
-        throw new HttpsError("invalid-argument", "You cannot transfer funds to yourself.");
-      }
-      recipientRef = db.collection("users").doc(recipientUid);
-      const rSnap = await recipientRef.get();
-      if (!rSnap.exists) throw new HttpsError("not-found", "Recipient account not found.");
-      rData = rSnap.data();
-      targetBarterId = rData.barter_id || rData.barterID || targetBarterId;
-    } else {
-      let qSnap = await db.collection("users").where("barter_id", "==", recipientBarterId).limit(1).get();
-      if (qSnap.empty) {
-        qSnap = await db.collection("users").where("barterID", "==", recipientBarterId).limit(1).get();
-      }
-      if (qSnap.empty) {
-        throw new HttpsError("not-found", "Recipient Barter ID not found in PayWaka registry.");
-      }
-      recipientRef = qSnap.docs[0].ref;
-      if (recipientRef.id === senderUid) {
-        throw new HttpsError("invalid-argument", "You cannot transfer funds to yourself.");
-      }
-      rData = qSnap.docs[0].data();
-      targetBarterId = rData.barter_id || rData.barterID;
+    recipientRef = db.collection("users").doc(recipientUid);
+    const rSnap = await recipientRef.get();
+    if (!rSnap.exists) throw new HttpsError("not-found", "Recipient account not found.");
+    rData = rSnap.data();
+    targetBarterId = rData.barter_id || rData.barterID || targetBarterId;
+  } else {
+    let qSnap = await db.collection("users").where("barter_id", "==", recipientBarterId).limit(1).get();
+    if (qSnap.empty) {
+      qSnap = await db.collection("users").where("barterID", "==", recipientBarterId).limit(1).get();
     }
-
-    if (!targetBarterId) {
-      throw new HttpsError("failed-precondition", "Recipient wallet is missing a valid Barter ID.");
+    if (qSnap.empty) {
+      throw new HttpsError("not-found", "Recipient Barter ID not found in PayWaka registry.");
     }
+    recipientRef = qSnap.docs[0].ref;
+    if (recipientRef.id === senderUid) {
+      throw new HttpsError("invalid-argument", "You cannot transfer funds to yourself.");
+    }
+    rData = qSnap.docs[0].data();
+    targetBarterId = rData.barter_id || rData.barterID;
+  }
 
-    // Uniform P2P reference format: pwkp2p{YYYYMMDD}{random digits}
-    const reference = generatePaywakaRef("p2p");
-    const refLockDoc = db.collection("transfer_references").doc(reference);
+  if (normalizeKycTier(rData?.kycTier) < 1) {
+    throw new HttpsError(
+      "failed-precondition",
+      "This recipient has not completed Tier 1 BVN verification yet and cannot receive P2P transfers.",
+      { code: "KYC_REQUIRED", tier: 0 },
+    );
+  }
 
-    // Strictly user-defined P2P narration; fallback to reference if blank
-    const finalNarration = String(narration || "").trim() || reference;
+  if (!targetBarterId) {
+    throw new HttpsError("failed-precondition", "Recipient wallet is missing a valid Barter ID.");
+  }
 
-    const senderName =
-      `${senderData.firstName || ""} ${senderData.lastName || ""}`.trim() ||
-      senderData.displayName ||
-      senderData.userName ||
-      "PayWaka User";
-    const senderUserName = senderData.userName || "";
-    const senderBarterId = senderData.barter_id || senderData.barterID || "";
+  // Uniform P2P reference format (deterministic when client supplies idempotencyKey)
+  const cleanP2PIdempKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
+  const reference = cleanP2PIdempKey
+    ? `pwkp2p${crypto.createHash("sha256").update(`${senderUid}:P2P:${cleanP2PIdempKey}`).digest("hex").slice(0, 18)}`
+    : generatePaywakaRef("p2p");
+  const refLockDoc = db.collection("transfer_references").doc(reference);
 
-    const recipientName =
-      `${rData.firstName || ""} ${rData.lastName || ""}`.trim() ||
-      rData.displayName ||
-      rData.userName ||
-      "PayWaka Recipient";
-    const recipientUserName = rData.userName || "";
+  // Strictly user-defined P2P narration; fallback to reference if blank
+  const finalNarration = String(narration || "").trim() || reference;
 
-    // 5. Idempotency reservation
-    try {
-      await refLockDoc.create({
-        reference,
-        type: "P2P",
+  const senderName =
+    `${senderData.firstName || ""} ${senderData.lastName || ""}`.trim() ||
+    senderData.displayName ||
+    senderData.userName ||
+    "PayWaka User";
+  const senderUserName = senderData.userName || "";
+  const senderBarterId = senderData.barter_id || senderData.barterID || "";
+
+  const recipientName =
+    `${rData.firstName || ""} ${rData.lastName || ""}`.trim() ||
+    rData.displayName ||
+    rData.userName ||
+    "PayWaka Recipient";
+  const recipientUserName = rData.userName || "";
+
+  // 5. Idempotency reservation
+  try {
+    await refLockDoc.create({
+      reference,
+      type: "P2P",
+      uid: senderUid,
+      senderUid,
+      senderName,
+      senderUserName,
+      senderBarterId,
+      recipientUid: recipientRef.id,
+      recipientName,
+      recipientUserName,
+      recipientBarterId: targetBarterId,
+      amountKobo,
+      feeKobo: 0,
+      narration: finalNarration,
+      status: "RESERVED",
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  } catch (e) {
+    if (e.code === 6 || e.message?.includes("already exists")) {
+      throw new HttpsError("already-exists", "This P2P transfer is already being processed.");
+    }
+    throw e;
+  }
+
+  // 6. Pre-check live PSA balance
+  try {
+    const flwSec = FLW_SECRET_KEY.value();
+    const psaBalRes = await activeFetch(
+      `https://api.flutterwave.com/v3/payout-subaccounts/${senderData.accountReference}/balances?currency=NGN`,
+      {
+        headers: {
+          Authorization: `Bearer ${flwSec}`,
+          Accept: "application/json",
+        },
+      }
+    );
+    if (psaBalRes.ok) {
+      const psaBalData = await psaBalRes.json();
+      const availablePsaNaira = Number(psaBalData?.data?.available_balance || 0);
+      if (availablePsaNaira < amountNaira) {
+        await refLockDoc.delete().catch(() => { });
+        throw new HttpsError(
+          "failed-precondition",
+          `Insufficient wallet balance. Available: ₦${availablePsaNaira.toLocaleString()}, Required: ₦${amountNaira.toLocaleString()}`
+        );
+      }
+    }
+  } catch (psaErr) {
+    if (psaErr instanceof HttpsError) throw psaErr;
+    logger.warn("PSA balance pre-check skipped/errored for P2P:", psaErr.message);
+  }
+
+  // 7. Atomic sender debit + CBN Tier limits (sender outflow + recipient maxBalance)
+  let limitRecord = null;
+  try {
+    await db.runTransaction(async (t) => {
+      const [sSnap, rSnapTx, limitCtx] = await Promise.all([
+        t.get(senderRef),
+        t.get(recipientRef),
+        getLimitsEngine().readLimitContextTx(t, { uid: senderUid }),
+      ]);
+      const sDataTx = sSnap.exists ? sSnap.data() || {} : {};
+      const rDataTx = rSnapTx.exists ? rSnapTx.data() || {} : {};
+
+      const curKobo = sDataTx.walletBalanceKobo ?? toKobo(sDataTx.walletBalance || 0);
+      if (curKobo < amountKobo) {
+        throw new HttpsError(
+          "failed-precondition",
+          `Insufficient wallet balance. Available: ₦${toNairaNumber(curKobo).toLocaleString()}`
+        );
+      }
+
+      limitRecord = getLimitsEngine().assertAndRecordOutgoingLimitTx(t, {
         uid: senderUid,
+        userData: sDataTx,
+        amountKobo,
+        txType: "P2P_SEND",
+        limitCtx,
+      });
+
+      const recipientCurrentKobo =
+        rDataTx.walletBalanceKobo !== undefined
+          ? Number(rDataTx.walletBalanceKobo || 0)
+          : toKobo(rDataTx.walletBalance || 0);
+      getLimitsEngine().assertInboundWalletCreditAllowed({
+        userData: rDataTx,
+        currentWalletKobo: recipientCurrentKobo,
+        creditKobo: amountKobo,
+        settingsData: limitCtx.settingsData,
+        isRecipient: true,
+      });
+
+      t.update(senderRef, {
+        walletBalance: admin.firestore.FieldValue.increment(-amountNaira),
+        walletBalanceKobo: admin.firestore.FieldValue.increment(-amountKobo),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    });
+  } catch (debitErr) {
+    await refLockDoc.delete().catch(() => { });
+    throw debitErr;
+  }
+
+  // 8. Execute Flutterwave transfer using barter_id and debit_subaccount (₦0 fee)
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+
+  try {
+    const flwRes = await activeFetch("https://api.flutterwave.com/v3/transfers", {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        account_bank: "flutterwave",
+        account_number: targetBarterId,
+        amount: amountNaira,
+        debit_subaccount: senderData.accountReference,
+        narration: finalNarration,
+        currency: "NGN",
+        debit_currency: "NGN",
+        reference,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    const response = await flwRes.json();
+    logger.info(`P2P Transfer response for ${reference}:`, redactWebhookPayload(response));
+
+    const isQueuedOrSuccess =
+      response?.status === "success" ||
+      response?.data?.status === "NEW" ||
+      response?.data?.status === "PENDING" ||
+      response?.data?.status === "SUCCESSFUL";
+
+    if (isQueuedOrSuccess) {
+      const now = admin.firestore.FieldValue.serverTimestamp();
+      const isoNow = new Date().toISOString();
+
+      const senderTxData = stripUndefined({
+        tx_ref: reference,
+        reference,
+        flwTransferId: response?.data?.id || null,
+        userId: senderUid,
+        uid: senderUid,
+        amount: amountNaira,
+        amountKobo,
+        fee: 0,
+        feeKobo: 0,
+        limitDateKey: limitRecord?.dateKey || null,
+        limitRecordedKobo: limitRecord?.recordedKobo || amountKobo,
+        type: "outflow",
+        category: "Transfer",
+        transactionType: "transfer",
+        isP2P: true,
+        title: `Transfer to ${recipientName}`,
         senderUid,
         senderName,
         senderUserName,
@@ -2860,194 +3273,70 @@ export const transferPaywakaP2P = onCall(
         recipientName,
         recipientUserName,
         recipientBarterId: targetBarterId,
-        amountKobo,
-        feeKobo: 0,
+        recipientBankName: "PayWaka Wallet",
+        bankName: "PayWaka Wallet",
+        recipientAccountNumber: targetBarterId,
+        accountNumber: targetBarterId,
         narration: finalNarration,
-        status: "RESERVED",
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        status: "SUCCESSFUL",
+        createdAt: now,
+        created_at: isoNow,
+        updatedAt: now,
       });
-    } catch (e) {
-      if (e.code === 6 || e.message?.includes("already exists")) {
-        throw new HttpsError("already-exists", "This P2P transfer is already being processed.");
-      }
-      throw e;
-    }
 
-    // 6. Pre-check live PSA balance
-    try {
-      const flwSec = FLW_SECRET_KEY.value();
-      const psaBalRes = await fetch(
-        `https://api.flutterwave.com/v3/payout-subaccounts/${senderData.accountReference}/balances?currency=NGN`,
-        {
-          headers: {
-            Authorization: `Bearer ${flwSec}`,
-            Accept: "application/json",
-          },
-        }
-      );
-      if (psaBalRes.ok) {
-        const psaBalData = await psaBalRes.json();
-        const availablePsaNaira = Number(psaBalData?.data?.available_balance || 0);
-        if (availablePsaNaira < amountNaira) {
-          await refLockDoc.delete().catch(() => { });
-          throw new HttpsError(
-            "failed-precondition",
-            `Insufficient wallet balance. Available: ₦${availablePsaNaira.toLocaleString()}, Required: ₦${amountNaira.toLocaleString()}`
-          );
-        }
-      }
-    } catch (psaErr) {
-      if (psaErr instanceof HttpsError) throw psaErr;
-      logger.warn("PSA balance pre-check skipped/errored for P2P:", psaErr.message);
-    }
-
-    // 7. Atomic sender debit
-    try {
-      await db.runTransaction(async (t) => {
-        const sSnap = await t.get(senderRef);
-        const curKobo = sSnap.data().walletBalanceKobo ?? toKobo(sSnap.data().walletBalance || 0);
-        if (curKobo < amountKobo) {
-          throw new HttpsError(
-            "failed-precondition",
-            `Insufficient wallet balance. Available: ₦${toNairaNumber(curKobo).toLocaleString()}`
-          );
-        }
-        t.update(senderRef, {
-          walletBalance: admin.firestore.FieldValue.increment(-amountNaira),
-          walletBalanceKobo: admin.firestore.FieldValue.increment(-amountKobo),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+      const recipientTxData = stripUndefined({
+        tx_ref: reference,
+        reference,
+        flwTransferId: response?.data?.id || null,
+        userId: recipientRef.id,
+        uid: recipientRef.id,
+        amount: amountNaira,
+        amountKobo,
+        fee: 0,
+        feeKobo: 0,
+        type: "inflow",
+        category: "Wallet Funding",
+        transactionType: "transfer",
+        isP2P: true,
+        title: `Transfer from ${senderName}`,
+        senderUid,
+        senderName,
+        senderUserName,
+        senderBarterId,
+        senderBankName: "PayWaka Wallet",
+        recipientUid: recipientRef.id,
+        recipientName,
+        recipientUserName,
+        recipientBarterId: targetBarterId,
+        recipientBankName: "PayWaka Wallet",
+        bankName: "PayWaka Wallet",
+        recipientAccountNumber: targetBarterId,
+        narration: finalNarration,
+        status: "SUCCESSFUL",
+        createdAt: now,
+        created_at: isoNow,
+        updatedAt: now,
       });
-    } catch (debitErr) {
-      await refLockDoc.delete().catch(() => { });
-      throw debitErr;
-    }
 
-    // 8. Execute Flutterwave transfer using barter_id and debit_subaccount (₦0 fee)
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
-
-    try {
-      const flwRes = await fetch("https://api.flutterwave.com/v3/transfers", {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          account_bank: "flutterwave",
-          account_number: targetBarterId,
-          amount: amountNaira,
-          debit_subaccount: senderData.accountReference,
-          narration: finalNarration,
-          currency: "NGN",
-          debit_currency: "NGN",
-          reference,
+      // Credit recipient wallet in Firestore + write sender, recipient, lock & upper-level audit records
+      await Promise.all([
+        recipientRef.update({
+          walletBalance: admin.firestore.FieldValue.increment(amountNaira),
+          walletBalanceKobo: admin.firestore.FieldValue.increment(amountKobo),
+          updatedAt: now,
         }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
+        senderRef.collection("Transactions").doc(reference).set(senderTxData),
+        recipientRef.collection("Transactions").doc(reference).set(recipientTxData),
+        refLockDoc.set({ status: "SUCCESSFUL", flwData: response.data }, { merge: true }),
+        writeUpperLevelTransaction(reference, {
+          ...senderTxData,
+          senderTitle: `Transfer to ${recipientName}`,
+          recipientTitle: `Transfer from ${senderName}`,
+          flwData: response.data || null,
+        }),
+      ]);
 
-      const response = await flwRes.json();
-      logger.info(`P2P Transfer response for ${reference}:`, response);
-
-      const isQueuedOrSuccess =
-        response?.status === "success" ||
-        response?.data?.status === "NEW" ||
-        response?.data?.status === "PENDING" ||
-        response?.data?.status === "SUCCESSFUL";
-
-      if (isQueuedOrSuccess) {
-        const now = admin.firestore.FieldValue.serverTimestamp();
-        const isoNow = new Date().toISOString();
-
-        const senderTxData = stripUndefined({
-          tx_ref: reference,
-          reference,
-          flwTransferId: response?.data?.id || null,
-          userId: senderUid,
-          uid: senderUid,
-          amount: amountNaira,
-          amountKobo,
-          fee: 0,
-          feeKobo: 0,
-          type: "outflow",
-          category: "Transfer",
-          transactionType: "transfer",
-          isP2P: true,
-          title: `Transfer to ${recipientName}`,
-          senderUid,
-          senderName,
-          senderUserName,
-          senderBarterId,
-          recipientUid: recipientRef.id,
-          recipientName,
-          recipientUserName,
-          recipientBarterId: targetBarterId,
-          recipientBankName: "PayWaka Wallet",
-          bankName: "PayWaka Wallet",
-          recipientAccountNumber: targetBarterId,
-          accountNumber: targetBarterId,
-          narration: finalNarration,
-          status: "SUCCESSFUL",
-          createdAt: now,
-          created_at: isoNow,
-          updatedAt: now,
-        });
-
-        const recipientTxData = stripUndefined({
-          tx_ref: reference,
-          reference,
-          flwTransferId: response?.data?.id || null,
-          userId: recipientRef.id,
-          uid: recipientRef.id,
-          amount: amountNaira,
-          amountKobo,
-          fee: 0,
-          feeKobo: 0,
-          type: "inflow",
-          category: "Wallet Funding",
-          transactionType: "transfer",
-          isP2P: true,
-          title: `Transfer from ${senderName}`,
-          senderUid,
-          senderName,
-          senderUserName,
-          senderBarterId,
-          senderBankName: "PayWaka Wallet",
-          recipientUid: recipientRef.id,
-          recipientName,
-          recipientUserName,
-          recipientBarterId: targetBarterId,
-          recipientBankName: "PayWaka Wallet",
-          bankName: "PayWaka Wallet",
-          recipientAccountNumber: targetBarterId,
-          narration: finalNarration,
-          status: "SUCCESSFUL",
-          createdAt: now,
-          created_at: isoNow,
-          updatedAt: now,
-        });
-
-        // Credit recipient wallet in Firestore + write sender, recipient, lock & upper-level audit records
-        await Promise.all([
-          recipientRef.update({
-            walletBalance: admin.firestore.FieldValue.increment(amountNaira),
-            walletBalanceKobo: admin.firestore.FieldValue.increment(amountKobo),
-            updatedAt: now,
-          }),
-          senderRef.collection("Transactions").doc(reference).set(senderTxData),
-          recipientRef.collection("Transactions").doc(reference).set(recipientTxData),
-          refLockDoc.set({ status: "SUCCESSFUL", flwData: response.data }, { merge: true }),
-          writeUpperLevelTransaction(reference, {
-            ...senderTxData,
-            senderTitle: `Transfer to ${recipientName}`,
-            recipientTitle: `Transfer from ${senderName}`,
-            flwData: response.data || null,
-          }),
-        ]);
-
+      if (!options.skipNotify) {
         await Promise.allSettled([
           notifyUserSafe({
             uid: senderUid,
@@ -3068,87 +3357,134 @@ export const transferPaywakaP2P = onCall(
             link: `/Receipts/${reference}/${recipientRef.id}`,
           }),
         ]);
-
-        return {
-          status: "success",
-          message: `₦${amountNaira.toLocaleString()} transferred successfully to ${recipientName}!`,
-          reference,
-          amount: amountNaira,
-          fee: 0,
-          narration: finalNarration,
-          title: `Transfer to ${recipientName}`,
-          senderName,
-          recipientName,
-          recipientUserName,
-          recipientBarterId: targetBarterId,
-        };
       }
 
-      // Rejection by Flutterwave -> refund sender
-      logger.error(`P2P outright rejected: ${reference}:`, response);
-      await senderRef.update({
-        walletBalance: admin.firestore.FieldValue.increment(amountNaira),
-        walletBalanceKobo: admin.firestore.FieldValue.increment(amountKobo),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-      const failReason = response?.message || "Transfer was declined by payment network.";
-      const failedP2PData = stripUndefined({
-        tx_ref: reference,
+      await getMonitoringService()
+        .checkTakeoverSignalCore({
+          uid: senderUid,
+          txType: "P2P_SEND",
+          reference,
+          amountNaira,
+        })
+        .catch((monErr) =>
+          logger.warn(`[Monitoring] P2P takeover check skipped for ${reference}:`, monErr?.message),
+        );
+
+      return {
+        status: "success",
+        message: `₦${amountNaira.toLocaleString()} transferred successfully to ${recipientName}!`,
         reference,
-        userId: senderUid,
-        uid: senderUid,
-        senderUid,
+        amount: amountNaira,
+        fee: 0,
+        narration: finalNarration,
+        title: `Transfer to ${recipientName}`,
         senderName,
-        senderUserName,
-        senderBarterId,
-        recipientUid: recipientRef.id,
         recipientName,
         recipientUserName,
         recipientBarterId: targetBarterId,
-        title: `Transfer to ${recipientName}`,
-        narration: finalNarration,
-        amount: amountNaira,
-        fee: 0,
-        status: "FAILED",
-        failureReason: failReason,
-        refunded: true,
-        isP2P: true,
-        category: "Transfer",
-        type: "outflow",
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        created_at: new Date().toISOString(),
-      });
-      await Promise.all([
-        senderRef.collection("Transactions").doc(reference).set(failedP2PData),
-        refLockDoc.set({ status: "FAILED", failureReason: failReason }, { merge: true }),
-        writeUpperLevelTransaction(reference, failedP2PData),
-      ]);
-
-      return {
-        status: "error",
-        message: failReason,
-        refunded: true,
       };
-    } catch (fetchErr) {
-      clearTimeout(timeout);
-      logger.error(`P2P Fetch error for ${reference}:`, fetchErr);
-      if (fetchErr.name === "AbortError") {
-        return {
-          status: "pending",
-          message: "Transfer initiated but gateway response timed out. Please check your transaction history shortly.",
-          reference,
-          narration: finalNarration,
-        };
-      }
-      // Refund sender on unexpected network failure before submission
-      await senderRef.update({
+    }
+
+    // Rejection by Flutterwave -> atomic refund + daily limit rollback
+    logger.error(`P2P outright rejected: ${reference}:`, redactWebhookPayload(response));
+    const failReason = response?.message || "Transfer was declined by payment network.";
+    const failedP2PData = stripUndefined({
+      tx_ref: reference,
+      reference,
+      userId: senderUid,
+      uid: senderUid,
+      senderUid,
+      senderName,
+      senderUserName,
+      senderBarterId,
+      recipientUid: recipientRef.id,
+      recipientName,
+      recipientUserName,
+      recipientBarterId: targetBarterId,
+      title: `Transfer to ${recipientName}`,
+      narration: finalNarration,
+      amount: amountNaira,
+      amountKobo,
+      fee: 0,
+      status: "FAILED",
+      failureReason: failReason,
+      refunded: true,
+      dailyLimitRolledBack: Boolean(limitRecord?.dateKey),
+      isP2P: true,
+      category: "Transfer",
+      type: "outflow",
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      created_at: new Date().toISOString(),
+    });
+
+    await db.runTransaction(async (t) => {
+      const lockSnap = await t.get(refLockDoc);
+      const dailyRef = limitRecord?.dateKey
+        ? senderRef.collection("daily_totals").doc(limitRecord.dateKey)
+        : null;
+      const dailySnap = dailyRef ? await t.get(dailyRef) : null;
+      if (lockSnap.exists && lockSnap.data()?.refunded === true) return;
+
+      t.update(senderRef, {
         walletBalance: admin.firestore.FieldValue.increment(amountNaira),
         walletBalanceKobo: admin.firestore.FieldValue.increment(amountKobo),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
-      await Promise.all([
-        refLockDoc.set({ status: "FAILED", failureReason: fetchErr.message }, { merge: true }),
-        writeUpperLevelTransaction(reference, {
+      if (dailyRef && dailySnap?.exists) {
+        getLimitsEngine().applyDailyLimitRollbackTx(t, {
+          uid: senderUid,
+          dailyRef,
+          dailySnap,
+          rollbackKobo: limitRecord?.recordedKobo || amountKobo,
+        });
+      }
+      t.set(senderRef.collection("Transactions").doc(reference), failedP2PData);
+      t.set(refLockDoc, { status: "FAILED", refunded: true, failureReason: failReason }, { merge: true });
+      await writeUpperLevelTransaction(reference, failedP2PData, t);
+    });
+
+    return {
+      status: "error",
+      message: failReason,
+      refunded: true,
+    };
+  } catch (fetchErr) {
+    clearTimeout(timeout);
+    logger.error(`P2P Fetch error for ${reference}:`, fetchErr?.message || fetchErr);
+    if (fetchErr.name === "AbortError") {
+      return {
+        status: "pending",
+        message: "Transfer initiated but gateway response timed out. Please check your transaction history shortly.",
+        reference,
+        narration: finalNarration,
+      };
+    }
+    // Atomic refund + daily limit rollback on unexpected network failure
+    await db.runTransaction(async (t) => {
+      const lockSnap = await t.get(refLockDoc);
+      const dailyRef = limitRecord?.dateKey
+        ? senderRef.collection("daily_totals").doc(limitRecord.dateKey)
+        : null;
+      const dailySnap = dailyRef ? await t.get(dailyRef) : null;
+      if (lockSnap.exists && lockSnap.data()?.refunded === true) return;
+
+      t.update(senderRef, {
+        walletBalance: admin.firestore.FieldValue.increment(amountNaira),
+        walletBalanceKobo: admin.firestore.FieldValue.increment(amountKobo),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      if (dailyRef && dailySnap?.exists) {
+        getLimitsEngine().applyDailyLimitRollbackTx(t, {
+          uid: senderUid,
+          dailyRef,
+          dailySnap,
+          rollbackKobo: limitRecord?.recordedKobo || amountKobo,
+        });
+      }
+      t.set(refLockDoc, { status: "FAILED", refunded: true, failureReason: fetchErr.message }, { merge: true });
+      await writeUpperLevelTransaction(
+        reference,
+        {
           userId: senderUid,
           uid: senderUid,
           senderUid,
@@ -3159,25 +3495,46 @@ export const transferPaywakaP2P = onCall(
           status: "FAILED",
           failureReason: fetchErr.message,
           refunded: true,
-        }),
-      ]);
-      return {
-        status: "error",
-        message: "Network error occurred while communicating with Flutterwave. Your wallet has been refunded.",
-        refunded: true,
-      };
-    }
+          dailyLimitRolledBack: Boolean(limitRecord?.dateKey),
+        },
+        t,
+      );
+    });
+    return {
+      status: "error",
+      message: "Network error occurred while communicating with Flutterwave. Your wallet has been refunded.",
+      refunded: true,
+    };
   }
+}
+
+export const transferPaywakaP2P = onCall(
+  {
+    cors: true,
+    enforceAppCheck: ENFORCE_APP_CHECK,
+    secrets: [...ALL_PIN_SECRETS, FLW_MSECRET_KEY_SECRET],
+  },
+  async (req) => {
+    if (!req.auth?.uid) {
+      throw new HttpsError("unauthenticated", "Authentication required for P2P transfer.");
+    }
+    await getFeatureFlagsService().assertWalletEnabled("p2p_transfer");
+    assertValidClientIdempotencyKey(req.data?.idempotencyKey, "p2p_transfer");
+    return transferPaywakaP2PCore(req.auth.uid, req.data);
+  },
 );
 
 // =========================================================================
 // GATEWAY STATUS VERIFICATION & WALLET RETRY
 // =========================================================================
-export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
+export const verifyWithdrawalStatus = onCall(
+  { cors: true, secrets: [FLW_MSECRET_KEY_SECRET] },
+  async (req) => {
   const uid = req.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "Authentication required.");
   }
+  await getFeatureFlagsService().assertWalletEnabled("verify_withdrawal_status");
   const reference = String(req.data?.reference || "").trim();
   if (!reference) {
     throw new HttpsError("invalid-argument", "Missing transfer reference.");
@@ -3200,7 +3557,7 @@ export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
     });
 
     const result = await res.json();
-    logger.info(`Transfer verification query for ${reference}:`, result);
+    logger.info(`Transfer verification query for ${reference}:`, redactWebhookPayload(result));
 
     let flwTransfer = null;
     if (result.status === "success" && Array.isArray(result.data) && result.data.length > 0) {
@@ -3222,7 +3579,7 @@ export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
     const isFailed = flwStatus === "FAILED" || flwStatus === "CANCELLED";
 
     let transitionOutcome = null;
-    if (isSuccess || isFailed) {
+    if (isSuccess) {
       await db.runTransaction(async (t) => {
         const userRef = db.collection("users").doc(uid);
         const latestTxSnap = await t.get(txDocRef);
@@ -3234,86 +3591,46 @@ export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
           return;
         }
 
-        if (isSuccess) {
-          transitionOutcome = { type: "success", amount: Number(latest.amount || 0) };
-          const patch = {
-            status: "SUCCESSFUL",
-            flwData: flwTransfer,
-            flwTransferId: flwTransfer.id || null,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          };
-          t.update(txDocRef, patch);
-          t.set(db.collection("transfer_references").doc(reference), { status: "SUCCESSFUL", flwData: flwTransfer }, { merge: true });
-          await writeUpperLevelTransaction(reference, { ...latest, ...patch }, t);
+        transitionOutcome = { type: "success", amount: Number(latest.amount || 0) };
+        const patch = {
+          status: "SUCCESSFUL",
+          flwData: flwTransfer,
+          flwTransferId: flwTransfer.id || null,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        };
+        t.update(txDocRef, patch);
+        t.set(db.collection("transfer_references").doc(reference), { status: "SUCCESSFUL", flwData: flwTransfer }, { merge: true });
+        await writeUpperLevelTransaction(reference, { ...latest, ...patch }, t);
 
-          if (latest.feeRef) {
-            t.set(
-              userRef.collection("Transactions").doc(latest.feeRef),
-              { status: "SUCCESSFUL", updatedAt: admin.firestore.FieldValue.serverTimestamp() },
-              { merge: true },
-            );
-            await writeUpperLevelTransaction(latest.feeRef, { uid, userId: uid, status: "SUCCESSFUL" }, t);
-          }
-        } else if (isFailed) {
-          const refundNaira = Number(latest.totalDebit || (Number(latest.amount || 0) + Number(latest.fee || 0)));
-          transitionOutcome = { type: "failed", amount: refundNaira };
-          const refundKobo = toKobo(refundNaira);
-          t.update(userRef, {
-            walletBalance: admin.firestore.FieldValue.increment(refundNaira),
-            walletBalanceKobo: admin.firestore.FieldValue.increment(refundKobo),
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          });
-          const failPatch = {
-            status: "FAILED",
-            failureReason: flwTransfer.complete_message || "Transfer was declined by destination bank.",
-            flwData: flwTransfer,
-            refunded: true,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          };
-          t.update(txDocRef, failPatch);
-          t.set(db.collection("transfer_references").doc(reference), { status: "FAILED", flwData: flwTransfer }, { merge: true });
-          await writeUpperLevelTransaction(reference, { ...latest, ...failPatch }, t);
-
-          if (latest.feeRef) {
-            t.set(
-              userRef.collection("Transactions").doc(latest.feeRef),
-              {
-                status: "FAILED",
-                failureReason: "Parent transfer failed; fee refunded",
-                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-              },
-              { merge: true },
-            );
-            await writeUpperLevelTransaction(latest.feeRef, {
-              uid,
-              userId: uid,
-              status: "FAILED",
-              failureReason: "Parent transfer failed; fee refunded",
-            }, t);
-          }
+        if (latest.feeRef) {
+          t.set(
+            userRef.collection("Transactions").doc(latest.feeRef),
+            { status: "SUCCESSFUL", updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+            { merge: true },
+          );
+          await writeUpperLevelTransaction(latest.feeRef, { uid, userId: uid, status: "SUCCESSFUL" }, t);
         }
       });
-    }
 
-    if (transitionOutcome?.type === "success") {
-      await notifyUserSafe({
+      if (transitionOutcome?.type === "success") {
+        await notifyUserSafe({
+          uid,
+          title: "Transfer Successful",
+          message: `Your bank transfer of ₦${Number(transitionOutcome.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} is complete.`,
+          type: "success",
+          category: "transfer",
+          details: `Ref: ${reference}`,
+          link: `/Receipts/${reference}/${uid}`,
+        });
+      }
+    } else if (isFailed) {
+      await getWebhookRefundService().reverseFailedWithdrawalOnce({
         uid,
-        title: "Transfer Successful",
-        message: `Your bank transfer of ₦${Number(transitionOutcome.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} is complete.`,
-        type: "success",
-        category: "transfer",
-        details: `Ref: ${reference}`,
-        link: `/Receipts/${reference}/${uid}`,
-      });
-    } else if (transitionOutcome?.type === "failed") {
-      await notifyUserSafe({
-        uid,
-        title: "Transfer Failed & Refunded",
-        message: `Your transfer could not be completed and ₦${Number(transitionOutcome.amount || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} has been refunded to your wallet.`,
-        type: "alert",
-        category: "transfer",
-        details: `Ref: ${reference}`,
-        link: "/wallet",
+        reference,
+        failureReason: flwTransfer.complete_message || "Transfer was declined by destination bank.",
+        completeMessage: flwTransfer.complete_message || "",
+        flwData: flwTransfer,
+        source: "verify_withdrawal_status",
       });
     }
 
@@ -3331,11 +3648,16 @@ export const verifyWithdrawalStatus = onCall({ cors: true }, async (req) => {
   }
 });
 
-export const retryCreateWallet = onCall({ cors: true }, async (req) => {
+export const retryCreateWallet = onCall(
+  { cors: true, secrets: [FLW_MSECRET_KEY_SECRET] },
+  async (req) => {
   const uid = req.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "Authentication required to retry wallet creation.");
   }
+  await getFeatureFlagsService().assertWalletEnabled("retry_create_wallet");
+  await getKycService().assertKycVerifiedForWallet(uid);
+
   const userDoc = await db.collection("users").doc(uid).get();
   if (!userDoc.exists) {
     throw new HttpsError("not-found", "User profile not found.");
@@ -3379,7 +3701,7 @@ export const retryCreateWallet = onCall({ cors: true }, async (req) => {
 // =========================================================================
 // BANK CACHE & FETCHING
 // =========================================================================
-export const fetchBanks = onCall(async (req, context) => {
+export const fetchBanks = onCall({ cors: true, secrets: [FLW_MSECRET_KEY_SECRET] }, async (req, context) => {
   const uid = req.auth?.uid;
   if (!uid) return { status: "error", message: "Unauthorized request" };
 
@@ -3442,6 +3764,7 @@ export const refreshNigerianBanksCache = onSchedule(
   {
     schedule: "0 0 * * *", // Midnight Africa/Lagos
     timeZone: "Africa/Lagos",
+    secrets: [FLW_MSECRET_KEY_SECRET],
   },
   async () => {
     logger.info("⏰ Running scheduled nightly refresh of Nigerian banks cache...");
@@ -3473,8 +3796,13 @@ export const nightlyPsaWalletReconciliation = onSchedule(
   {
     schedule: "0 0 * * *", // Midnight Africa/Lagos
     timeZone: "Africa/Lagos",
+    secrets: [FLW_MSECRET_KEY_SECRET],
   },
   async () => {
+    if (!(await getFeatureFlagsService().isWalletEnabled())) {
+      logger.info("[FeatureFlag] Skipping nightlyPsaWalletReconciliation while walletEnabled=false.");
+      return;
+    }
     const dateKey = new Date().toISOString().split("T")[0];
     logger.info(`⏰ Starting Nightly PSA Wallet Reconciliation for ${dateKey}...`);
     try {
@@ -3544,194 +3872,44 @@ export const nightlyPsaWalletReconciliation = onSchedule(
   }
 );
 
-//confirm Account details before user make a transfer/withdrawal
-export const confirmAccountDetails = onCall(async (req, context) => {
-  const uid = req.auth.uid;
-  const payload = req.data;
-  if (!uid || !payload)
-    return { status: "error", message: "Unauthorized request" };
-  const { account_bank, account_number } = payload;
-  if (!account_bank || !account_number)
-    return { status: "error", message: "Missing some payloads" };
-  logger.info(`confirming account details for user ${uid}`);
-  try {
-    const response = await fetch(
-      "https://api.flutterwave.com/v3/accounts/resolve",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          account_number,
-          account_bank,
-        }),
-      },
-    );
+// Confirm destination bank account details before a transfer/withdrawal (v2 + cached + rate-limited)
+export async function confirmAccountDetailsCore(uid, payload, options = {}) {
+  await getFeatureFlagsService().assertWalletEnabled("confirm_account_details");
+  const service = getBankAccountService(options);
+  const { account_bank, account_number } = payload || {};
+  const result = await service.resolveBankAccountCore({
+    uid,
+    accountBank: account_bank,
+    accountNumber: account_number,
+    skipRateLimit: Boolean(options.skipRateLimit),
+    fetchFn: options.fetchFn || null,
+  });
+  return {
+    account_number: result.account_number,
+    account_name: result.account_name,
+  };
+}
 
-    const data = await response.json();
-
-    if (data.status !== "success") {
-      throw new Error(data.message || "Account resolution failed");
-    }
-
-    return data.data; // { account_number, account_name }
-  } catch (err) {
-    console.error("Account resolve error:", err);
-    throw err;
-  }
-});
+export const confirmAccountDetails = onCall(
+  { cors: true, secrets: [FLW_MSECRET_KEY_SECRET] },
+  async (request) =>
+    confirmAccountDetailsCore(request.auth?.uid, request.data),
+);
 
 //end of wallet functions
 
-export const paymentRedirect = onCall(async (req, context) => {
-  const { email, phonenumber, name, amount, userID } = req.data;
-  const payload = {
-    tx_ref: `PayWaka-${userID}-${Date.now()}`,
-    amount,
-    currency: "NGN",
-    redirect_url: "http://localhost:8080/paymentSuccesful",
-    customer: {
-      email,
-      name,
-      phonenumber,
-    },
-    customizations: {
-      title: "Paywaka Payment Page",
-    },
-    configurations: {
-      session_duration: 30, // Session timeout in minutes (maxValue: 1440)
-      max_retry_attempt: 5, // Max retry (int)
-    },
-  };
-
-  //API timeout Controller
-  const controller = new AbortController();
-
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, 5000); // 5 seconds timeout
-
-  //encryption(BVN, process.env.FLW_ENCRYPTION_KEY)
-
-  try {
-    const res = await fetch("https://api.flutterwave.com/v3/payments", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal, // Attached the abort signal
-    });
-    clearTimeout(timeout); // Clear the timeout if the request completes in time
-    console.log("yeah this is from PaymentUI context: ", context.auth);
-    logger.info("yeah this is from PaymentUI context: ", context.auth);
-    return res.json();
-  } catch (error) {
-    if (error.name === "AbortError") {
-      logger.error(
-        "🔥 Timeout: Flutterwave API took too long to respond: ",
-        error,
-      );
-      return { status: "error", message: "Request timed out" };
-    }
-    logger.error("Error initiating Payment:", error);
-    return { status: "error", message: "Failed to initiate Payment" };
-  }
+export const paymentRedirect = onCall({ cors: true }, async () => {
+  throw new HttpsError("failed-precondition", "This legacy checkout endpoint has been retired.");
 });
 
-//Verification of payment status before value is given to a user
-export const verifyTransactionStatus = onCall(async (req, context) => {
-  const payload = req.data;
-  const expectedAmount = 50; //payload.amount;
-  const tx_id = payload.tx_id;
-  const url = `https://api.flutterwave.com/v3/transactions/${tx_id}/verify`;
-  //API timeout Controller
-  const controller = new AbortController();
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, 5000); // 5 seconds timeout
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        accept: "application/json",
-        Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-        "Content-Type": "application/json",
-      },
-      signal: controller.signal, // Attached the abort signal
-    });
-    clearTimeout(timeout); // Clear the timeout if the request completes in time
-    const data = await res.json();
-    console.log("Transaction verification response:", data);
-    if (
-      data.status == "success" &&
-      data.data.amount == expectedAmount &&
-      data.data.currency == "NGN"
-    ) {
-      // return info to the clientside
-      logger.info("Transaction verification successful:", data);
-      return {
-        status: "success",
-        message: "Transaction verified successfully",
-      };
-    }
-    console.log("verify", data.status, data.data.amount, data.data.currency);
-    return logger.info(
-      "Transaction verification unsuccessful as data mismatch:",
-      data,
-    );
-  } catch (error) {
-    if (error.name === "AbortError") {
-      logger.error(
-        "🔥 Timeout: Flutterwave Transaction verification API took too long to respond: ",
-        error,
-      );
-      return { status: "error", message: "Request timed out" };
-    }
-    logger.error("Error verifying transaction status:", error);
-    return { status: "error", message: "Failed to verify transaction status" };
-  }
+// Retired legacy transaction verification endpoint (replaced by server-side webhook & ClubKonnect flows)
+export const verifyTransactionStatus = onCall({ cors: true }, async () => {
+  throw new HttpsError("failed-precondition", "This legacy verification endpoint has been retired.");
 });
 
-//Fetching bills info
-export const billsFetch = onCall(async (req, context) => {
-  const payload = req.data;
-  const billerCode = payload.billerCode;
-  const url = `https://api.flutterwave.com/v3/billers/${billerCode}/items`;
-  //API timeout Controller
-  const controller = new AbortController();
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, 5000); // 5 seconds timeout
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        accept: "application/json",
-        Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-        "Content-Type": "application/json",
-      },
-      signal: controller.signal, // Attached the abort signal
-    });
-    clearTimeout(timeout); // Clear the timeout if the request completes in time
-    const data = await res.json();
-    logger.info("successfully fetched bills info:", data);
-    // return info to the clientside
-    return data;
-  } catch (error) {
-    if (error.name === "AbortError") {
-      logger.error(
-        "🔥 Timeout: Flutterwave bills fetch API took too long to respond: ",
-        error,
-      );
-      return { status: "error", message: "Request timed out" };
-    }
-    logger.error("Error fetching bills:", error);
-    return { status: "error", message: "Failed to fetch bills" };
-  }
+// Retired legacy unguarded bill catalog endpoint
+export const billsFetch = onCall({ cors: true }, async () => {
+  throw new HttpsError("failed-precondition", "This legacy bill catalog endpoint has been retired.");
 });
 
 //payout Bill core function
@@ -3924,7 +4102,9 @@ const validateCustomerCore = async (itemCode, customerID) => {
 };
 
 // Validate Meter Number / Smartcard IUC (ClubKonnect Legacy V1 + legacy Flutterwave fallback)
-export const validateCustomer = onCall({ cors: true }, async (req) => {
+export const validateCustomer = onCall(
+  { cors: true, secrets: [CLUBKONNECT_API_KEY_SECRET, FLW_MSECRET_KEY_SECRET] },
+  async (req) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = req.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
@@ -3933,6 +4113,7 @@ export const validateCustomer = onCall({ cors: true }, async (req) => {
       "Authentication required to validate customer details.",
     );
   }
+  await getFeatureFlagsService().assertWalletEnabled("validate_customer");
   const payload = req.data || {};
   const billType = String(payload.billType || "").toLowerCase().trim();
   const provider = String(payload.provider || payload.company || payload.cableTV || "").trim();
@@ -4018,134 +4199,19 @@ export const validateCustomer = onCall({ cors: true }, async (req) => {
   }
 });
 
-//Fetching paying out bill to customer
-export const payoutBill = onCall(async (req, context) => {
-  const payload = req.data;
-  const country = payload.country;
-  const network = payload.network;
-  const uid = payload.uid;
-  const customer_id = payload.customerID;
-  const amount = payload.amount;
-  const billType = payload.billType;
-  //const userID = payload.userID
-  //same as the refernce that was used to pay for the bill on the payment page but now has an extra _(1) at the end
-  const reference = `${payload.reference}-one`;
-  const billerCode = payload.billerCode;
-  const itemCode = payload.itemCode;
-
-  try {
-    await payoutBillCore(
-      network,
-      uid,
-      billType,
-      country,
-      customer_id,
-      amount,
-      reference,
-      billerCode,
-      itemCode,
-    );
-  } catch (error) {
-    logger.error("Error paying out bill:", error);
-  }
+// Retired legacy unguarded bill payout endpoint (replaced by PIN-verified ClubKonnect callables)
+export const payoutBill = onCall({ cors: true }, async () => {
+  throw new HttpsError("failed-precondition", "This legacy bill payout endpoint has been retired.");
 });
 
-//Fetching paying out bill to customer
-export const verifyBillPaymentStatus = onCall(async (req, context) => {
-  const payload = req.data;
-  const reference = payload.rawTx_Ref;
-  //same as the refernce that was used to pay for the bill on the payment page but now has an extra _(1) at the end
-  //const tx_ref = payload.ref
-  const url = `https://api.flutterwave.com/v3/bills/PayWaka-EBOpxIuxxwUkdCi1cBtkKDzq7cV2-1754159103042?verbose=1`;
-  //API timeout Controller
-  const controller = new AbortController();
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, 5000); // 5 seconds timeout
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        accept: "application/json",
-        Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-        "Content-Type": "application/json",
-      },
-      signal: controller.signal, // Attached the abort signal
-    });
-    clearTimeout(timeout); // Clear the timeout if the request completes in time
-    const data = await res.json();
-    logger.info(
-      "successfully fetched bill payment status:",
-      data,
-      "payload: " + reference,
-    );
-    // return info to the clientside
-    return data;
-  } catch (error) {
-    if (error.name === "AbortError") {
-      logger.error(
-        "🔥 Timeout: Flutterwave bills verification payment status API took too long to respond: ",
-        error,
-      );
-      return { status: "error", message: "Request timed out" };
-    }
-    logger.error("Error verifying bills payment status:", error);
-    return {
-      status: "error",
-      message: "Failed to verify bills payment status",
-    };
-  }
+// Retired legacy unguarded bill verification endpoint
+export const verifyBillPaymentStatus = onCall({ cors: true }, async () => {
+  throw new HttpsError("failed-precondition", "This legacy bill status endpoint has been retired.");
 });
 
-//Bills History
-export const billHistory = onCall(async (req, context) => {
-  const payload = req.data;
-  const { from, to, status, category, pageStart } = payload;
-  //same as the refernce that was used to pay for the bill on the payment page but now has an extra _(1) at the end
-  //const tx_ref = payload.ref
-  const url = `https://api.flutterwave.com/v3/bills/history?status=${status}&from=${from}&to=${to}&page=${pageStart}&limit=10&category=${category}`;
-  //API timeout Controller
-  const controller = new AbortController();
-  const timeout = setTimeout(() => {
-    controller.abort();
-  }, 5000); // 5 seconds timeout
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        accept: "application/json",
-        Authorization: `Bearer ${FLW_SECRET_KEY.value()}`,
-        "Content-Type": "application/json",
-      },
-      signal: controller.signal, // Attached the abort signal
-    });
-    clearTimeout(timeout); // Clear the timeout if the request completes in time
-    const data = await res.json();
-    if (data.status == "success") {
-      logger.info("successfully fetched bills history");
-      return {
-        status: "success",
-        message: "successfully fetched bills history",
-        data: data.data,
-        totalPages: data.meta["page_info"]["total_pages"],
-        currentPages: data.meta["page_info"]["current_page"],
-      };
-    }
-    logger.error("error occured", data);
-  } catch (error) {
-    if (error.name === "AbortError") {
-      logger.error(
-        "🔥 Timeout: Flutterwave bills Transactions History API took too long to respond: ",
-        error,
-      );
-      return { status: "error", message: "Request timed out" };
-    }
-    logger.error("Error fetching bills history:", error);
-    return {
-      status: "error",
-      message: "Failed to fetch bills transactions history",
-    };
-  }
+// Retired legacy unguarded bill history endpoint
+export const billHistory = onCall({ cors: true }, async () => {
+  throw new HttpsError("failed-precondition", "This legacy bill history endpoint has been retired.");
 });
 
 // export const generateReceipt = functions.https.onCall(async (req, context) => {
@@ -4285,6 +4351,351 @@ const getUniqueCode = async () => {
   return +Date.now().toString(36);
 };
 
+export async function processNewUserSignupCore({ uid, snapshotData = {} } = {}) {
+  if (!uid) return null;
+  const userData = snapshotData || {};
+
+  // Enforce anti-duplicate canonical email & alias lock before provisioning wallet or referrals
+  let authUserRecord = null;
+  try {
+    authUserRecord = await admin.auth().getUser(uid);
+  } catch (authLookupErr) {
+    logger.warn(`[SignupGuard] Could not fetch Auth user ${uid}:`, authLookupErr?.message || authLookupErr);
+  }
+
+  const rawSignupEmail = String(
+    userData.userEmail || userData.email || authUserRecord?.email || "",
+  ).trim();
+
+  if (!rawSignupEmail) {
+    logger.warn(`[SignupGuard] Blocking profile creation without email for UID ${uid}`);
+    await db.collection("users").doc(uid).delete().catch(() => { });
+    return null;
+  }
+
+  const emailCheck = validateAndCanonicalizeEmail(rawSignupEmail);
+  if (!emailCheck.valid) {
+    logger.warn(`[SignupGuard] Rejected disallowed email (${emailCheck.code}) for UID ${uid}`);
+    await Promise.allSettled([
+      db.collection("admin_audit_logs").add({
+        action: "SIGNUP_EMAIL_POLICY_BLOCKED",
+        uid,
+        code: emailCheck.code,
+        reason: emailCheck.message,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      db.collection("users").doc(uid).collection("preferences").doc(uid).delete(),
+      db.collection("users").doc(uid).collection("achievements").doc("stats").delete(),
+      db.collection("users").doc(uid).delete(),
+      admin.auth().deleteUser(uid),
+    ]);
+    return null;
+  }
+
+  const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
+  try {
+    // Check legacy users documents for existing canonical or exact match first
+    const [legacyCanonSnap, legacyEmailSnap, legacyUserEmailSnap] = await Promise.all([
+      db.collection("users").where("canonicalEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
+      db.collection("users").where("email", "==", emailCheck.canonicalEmail).limit(2).get(),
+      db.collection("users").where("userEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
+    ]);
+
+    const conflictingDoc = [
+      ...legacyCanonSnap.docs,
+      ...legacyEmailSnap.docs,
+      ...legacyUserEmailSnap.docs,
+    ].find((d) => d.id !== uid);
+
+    if (conflictingDoc) {
+      throw new Error(`DUPLICATE_LEGACY_USER:${conflictingDoc.id}`);
+    }
+
+    const uniqueEmailRef = db.collection("unique_emails").doc(canonicalHash);
+    await db.runTransaction(async (tx) => {
+      const lockSnap = await tx.get(uniqueEmailRef);
+      if (lockSnap.exists && lockSnap.data()?.uid && lockSnap.data().uid !== uid) {
+        throw new Error(`DUPLICATE_CANONICAL_LOCK:${lockSnap.data().uid}`);
+      }
+      tx.set(
+        uniqueEmailRef,
+        {
+          uid,
+          canonicalEmail: emailCheck.canonicalEmail,
+          rawEmail: emailCheck.normalizedEmail,
+          domain: emailCheck.canonicalDomain,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+      tx.set(
+        db.collection("users").doc(uid),
+        {
+          userEmail: emailCheck.normalizedEmail,
+          canonicalEmail: emailCheck.canonicalEmail,
+          canonicalEmailHash: canonicalHash,
+        },
+        { merge: true },
+      );
+    });
+  } catch (dupErr) {
+    logger.warn(`[SignupGuard] Duplicate account blocked for UID ${uid}:`, dupErr?.message || dupErr);
+    await Promise.allSettled([
+      db.collection("admin_audit_logs").add({
+        action: "DUPLICATE_CANONICAL_SIGNUP_BLOCKED",
+        uid,
+        canonicalEmailHash: canonicalHash,
+        reason: dupErr?.message || String(dupErr),
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      db.collection("users").doc(uid).collection("preferences").doc(uid).delete(),
+      db.collection("users").doc(uid).collection("achievements").doc("stats").delete(),
+      db.collection("users").doc(uid).delete(),
+      admin.auth().deleteUser(uid),
+    ]);
+    return null;
+  }
+
+  // Create User Preferences
+  await db
+    .collection("users")
+    .doc(uid)
+    .collection("preferences")
+    .doc(uid)
+    .set(
+      {
+        email: true,
+        push: true,
+        sms: false,
+        marketing: true,
+        surveys: true,
+        rewards: true,
+        loginAlerts: false,
+        sessionTimeout: null,
+      },
+      { merge: true },
+    );
+
+  const initialTier = normalizeKycTier(userData.kycTier);
+  const rawFallbackName = String(
+    userData.userName || authUserRecord?.displayName || emailCheck.normalizedEmail.split("@")[0] || "PayWaka User",
+  ).trim();
+  const fallbackNameParts = rawFallbackName.split(/\s+/).filter(Boolean);
+  const resolvedFirstName = String(userData.firstName || fallbackNameParts[0] || "PayWaka").trim();
+  const resolvedLastName = String(
+    userData.lastName || fallbackNameParts.slice(1).join(" ") || "Member",
+  ).trim();
+  const resolvedPhone = String(
+    userData.userPhone || userData.phonenumber || userData.phoneNumber || authUserRecord?.phoneNumber || "",
+  ).trim();
+
+  // Re-read live user doc so an async onDocumentCreated trigger never downgrades
+  // a user whose KYC or 2FA completed before the trigger reached this write.
+  const latestUserSnap = await db.collection("users").doc(uid).get().catch(() => null);
+  const latestUserData = latestUserSnap?.exists ? latestUserSnap.data() || {} : {};
+  const liveTier = normalizeKycTier(latestUserData.kycTier);
+  const effectiveTier = Math.max(initialTier, liveTier);
+
+  await db
+    .collection("users")
+    .doc(uid)
+    .set(
+      {
+        twoFactor: Boolean(latestUserData.twoFactor),
+        kycTier: effectiveTier,
+        kycStatus: effectiveTier >= 1 ? "verified" : "unverified",
+        ...(!userData.firstName || !userData.lastName
+          ? {
+            firstName: resolvedFirstName,
+            lastName: resolvedLastName,
+            userName: userData.userName || rawFallbackName,
+          }
+          : {}),
+        ...(!userData.userPhone ? { userPhone: resolvedPhone } : {}),
+      },
+      { merge: true },
+    )
+    .catch(() => { });
+
+  // CBN Compliance: Never create a PSA or static virtual account until Tier 1 BVN KYC passes.
+  logger.info(`[Signup] Profile initialized for ${uid} at kycTier=${effectiveTier} (PSA creation deferred until BVN KYC).`);
+
+  // Assign referralCode if missing
+  if (!userData.referralCode) {
+    const newCode = await getUniqueCode();
+    await db.collection("users").doc(uid).update({ referralCode: newCode });
+  }
+
+  const walletEnabled = await getFeatureFlagsService().isWalletEnabled().catch(() => false);
+  const welcomeTitle = "Welcome to PayWaka!";
+  const welcomeMessage = walletEnabled
+    ? "Verify your email and complete a quick BVN check to unlock your PayWaka virtual account."
+    : "Verify your email to start earning daily check-in streaks and claiming partner Meal Vouchers. PayWaka wallets are coming soon!";
+  const welcomeLink = walletEnabled ? "/auth/verify-kyc" : "/earn";
+
+  const referredByCode = userData.referredBy || null;
+  if (!referredByCode) {
+    await db.collection("users").doc(uid).update({ referralHandled: true });
+    await notifyUserSafe({
+      uid,
+      title: welcomeTitle,
+      message: welcomeMessage,
+      type: "info",
+      category: "system",
+      link: welcomeLink,
+    });
+    return { uid, kycTier: initialTier };
+  }
+
+  const referrerSnapShot = await db
+    .collection("users")
+    .where("referralCode", "==", referredByCode)
+    .limit(1)
+    .get();
+
+  if (referrerSnapShot.empty) {
+    await db.collection("users").doc(uid).update({
+      referralHandled: true,
+      referredByInvalid: true,
+      referredBy: referredByCode,
+    });
+    await notifyUserSafe({
+      uid,
+      title: welcomeTitle,
+      message: welcomeMessage,
+      type: "info",
+      category: "system",
+      link: welcomeLink,
+    });
+    return { uid, kycTier: initialTier };
+  }
+
+  const referrerDoc = referrerSnapShot.docs[0];
+  const referrerId = referrerDoc.id;
+
+  if (referrerId === uid) {
+    await db.collection("users").doc(uid).update({
+      referralHandled: true,
+      selfReferralBlocked: true,
+    });
+    return { uid, kycTier: initialTier };
+  }
+
+  const existingReferral = await db
+    .collection("referrals")
+    .where("referredId", "==", uid)
+    .limit(1)
+    .get();
+  if (!existingReferral.empty) {
+    await db.collection("users").doc(uid).update({
+      referralHandled: true,
+      duplicateReferralIgnored: true,
+    });
+    return { uid, kycTier: initialTier };
+  }
+
+  try {
+    let alreadyRecorded = false;
+    await db.runTransaction(async (tx) => {
+      const newUserLastLogRef = db
+        .collection("users")
+        .doc(uid)
+        .collection("lastLogin")
+        .doc("details01");
+      const referrerDocRef = db.collection("users").doc(referrerId);
+      const referrerRefDocs = db
+        .collection("users")
+        .doc(referrerId)
+        .collection("referrals")
+        .doc(uid);
+      const referralRef = db.collection("referrals").doc(uid);
+
+      const [referrerSnap, existingRefSnap] = await Promise.all([
+        tx.get(referrerDocRef),
+        tx.get(referralRef),
+      ]);
+      if (!referrerSnap.exists) {
+        throw new Error("The referrer does not exists");
+      }
+      if (existingRefSnap.exists) {
+        alreadyRecorded = true;
+        return;
+      }
+
+      tx.set(referralRef, {
+        referrerId,
+        referredId: uid,
+        status: "pending_first_bill",
+        points: 0,
+        targetPoints: REFERRAL_REWARD_POINTS,
+        minBillAmountNaira: REFERRAL_MIN_BILL_AMOUNT_NAIRA,
+        rewardType: "points",
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+
+      tx.set(
+        newUserLastLogRef,
+        {
+          refferredBy: referrerId,
+        },
+        { merge: true },
+      );
+
+      tx.set(
+        referrerRefDocs,
+        {
+          name: userData.userName || userData.firstName || "PayWaka Member",
+          status: "pending_first_bill",
+          points: 0,
+          targetPoints: REFERRAL_REWARD_POINTS,
+          email: userData.userEmail || userData.email || "",
+          referredOn: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      const newUserRef = db.collection("users").doc(uid);
+      tx.update(newUserRef, {
+        referredByUid: referrerId,
+        referralHandled: true,
+      });
+    });
+
+    if (!alreadyRecorded) {
+      const invitedDisplay = userData.userName || userData.firstName || "A friend";
+      await Promise.allSettled([
+        notifyUserSafe({
+          uid: referrerId,
+          title: "Referral Joined!",
+          message: `${invitedDisplay} joined with your link. You'll earn +${REFERRAL_REWARD_POINTS} PayWaka points once they pay a bill of ₦${REFERRAL_MIN_BILL_AMOUNT_NAIRA.toLocaleString("en-NG")}+.`,
+          type: "info",
+          category: "referral",
+          link: "/referrals",
+        }),
+        notifyUserSafe({
+          uid,
+          title: "Welcome to PayWaka!",
+          message: "Verify your email and complete your BVN check to unlock your PayWaka wallet and earn rewards.",
+          type: "info",
+          category: "system",
+          link: "/auth/verify-kyc",
+        }),
+      ]);
+    }
+  } catch (err) {
+    console.error("referral transaction failed:", err);
+    await db
+      .collection("users")
+      .doc(uid)
+      .update({
+        referralHandled: false,
+        referralError: err.message || String(err),
+      });
+    return null;
+  }
+  return { uid, kycTier: initialTier };
+}
+
 export const handleNewRefferal = onDocumentCreated(
   {
     document: "users/{userId}",
@@ -4303,385 +4714,18 @@ export const handleNewRefferal = onDocumentCreated(
       logger.info("Empty user document snapshot, skipping.");
       return null;
     }
-    logger.info("New user signup detected, processing referral...", snapshot);
-
-    const uid = event.params.userId;
-
-    // Enforce anti-duplicate canonical email & alias lock before provisioning wallet or referrals
-    let authUserRecord = null;
-    try {
-      authUserRecord = await admin.auth().getUser(uid);
-    } catch (authLookupErr) {
-      logger.warn(`[SignupGuard] Could not fetch Auth user ${uid}:`, authLookupErr?.message || authLookupErr);
-    }
-
-    const rawSignupEmail = String(
-      userData.userEmail || userData.email || authUserRecord?.email || "",
-    ).trim();
-
-    if (!rawSignupEmail) {
-      logger.warn(`[SignupGuard] Blocking profile creation without email for UID ${uid}`);
-      await db.collection("users").doc(uid).delete().catch(() => { });
-      return null;
-    }
-
-    const emailCheck = validateAndCanonicalizeEmail(rawSignupEmail);
-    if (!emailCheck.valid) {
-      logger.warn(`[SignupGuard] Rejected disallowed email (${emailCheck.code}) for UID ${uid}`);
-      await Promise.allSettled([
-        db.collection("admin_audit_logs").add({
-          action: "SIGNUP_EMAIL_POLICY_BLOCKED",
-          uid,
-          code: emailCheck.code,
-          reason: emailCheck.message,
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        }),
-        db.collection("users").doc(uid).collection("preferences").doc(uid).delete(),
-        db.collection("users").doc(uid).collection("achievements").doc("stats").delete(),
-        db.collection("users").doc(uid).delete(),
-        admin.auth().deleteUser(uid),
-      ]);
-      return null;
-    }
-
-    const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
-    try {
-      // Check legacy users documents for existing canonical or exact match first
-      const [legacyCanonSnap, legacyEmailSnap, legacyUserEmailSnap] = await Promise.all([
-        db.collection("users").where("canonicalEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
-        db.collection("users").where("email", "==", emailCheck.canonicalEmail).limit(2).get(),
-        db.collection("users").where("userEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
-      ]);
-
-      const conflictingDoc = [
-        ...legacyCanonSnap.docs,
-        ...legacyEmailSnap.docs,
-        ...legacyUserEmailSnap.docs,
-      ].find((d) => d.id !== uid);
-
-      if (conflictingDoc) {
-        throw new Error(`DUPLICATE_LEGACY_USER:${conflictingDoc.id}`);
-      }
-
-      const uniqueEmailRef = db.collection("unique_emails").doc(canonicalHash);
-      await db.runTransaction(async (tx) => {
-        const lockSnap = await tx.get(uniqueEmailRef);
-        if (lockSnap.exists && lockSnap.data()?.uid && lockSnap.data().uid !== uid) {
-          throw new Error(`DUPLICATE_CANONICAL_LOCK:${lockSnap.data().uid}`);
-        }
-        tx.set(
-          uniqueEmailRef,
-          {
-            uid,
-            canonicalEmail: emailCheck.canonicalEmail,
-            rawEmail: emailCheck.normalizedEmail,
-            domain: emailCheck.canonicalDomain,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true },
-        );
-        tx.set(
-          db.collection("users").doc(uid),
-          {
-            userEmail: emailCheck.normalizedEmail,
-            canonicalEmail: emailCheck.canonicalEmail,
-            canonicalEmailHash: canonicalHash,
-          },
-          { merge: true },
-        );
-      });
-    } catch (dupErr) {
-      logger.warn(`[SignupGuard] Duplicate account blocked for UID ${uid}:`, dupErr?.message || dupErr);
-      await Promise.allSettled([
-        db.collection("admin_audit_logs").add({
-          action: "DUPLICATE_CANONICAL_SIGNUP_BLOCKED",
-          uid,
-          canonicalEmailHash: canonicalHash,
-          reason: dupErr?.message || String(dupErr),
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        }),
-        db.collection("users").doc(uid).collection("preferences").doc(uid).delete(),
-        db.collection("users").doc(uid).collection("achievements").doc("stats").delete(),
-        db.collection("users").doc(uid).delete(),
-        admin.auth().deleteUser(uid),
-      ]);
-      return null;
-    }
-
-    //Create User Preferences
-    const userPreferences = await db
-      .collection("users")
-      .doc(uid)
-      .collection("preferences")
-      .doc(uid)
-      .set(
-        {
-          email: true,
-          push: true,
-          sms: false,
-          marketing: true,
-          surveys: true,
-          rewards: true,
-          loginAlerts: false,
-          sessionTimeout: null,
-        },
-        { merge: true },
-      );
-    const twoFactor = db
-      .collection("users")
-      .doc(uid)
-      .set({ twoFactor: false }, { merge: true });
-    const shouldSkipWalletProvision =
-      userData.skipTriggerWalletProvision === true ||
-      Boolean(userData.accountReference) ||
-      Boolean(userData.accountNumber);
-
-    const rawFallbackName = String(
-      userData.userName || authUserRecord?.displayName || emailCheck.normalizedEmail.split("@")[0] || "PayWaka User",
-    ).trim();
-    const fallbackNameParts = rawFallbackName.split(/\s+/).filter(Boolean);
-    const resolvedFirstName = String(userData.firstName || fallbackNameParts[0] || "PayWaka").trim();
-    const resolvedLastName = String(
-      userData.lastName || fallbackNameParts.slice(1).join(" ") || "Member",
-    ).trim();
-    const resolvedPhone = String(
-      userData.userPhone || userData.phonenumber || userData.phoneNumber || authUserRecord?.phoneNumber || "08000000000",
-    ).trim();
-
-    if (!userData.firstName || !userData.lastName) {
-      await db
-        .collection("users")
-        .doc(uid)
-        .set(
-          {
-            firstName: resolvedFirstName,
-            lastName: resolvedLastName,
-            userName: userData.userName || rawFallbackName,
-            ...(userData.userPhone ? {} : { userPhone: authUserRecord?.phoneNumber || "" }),
-          },
-          { merge: true },
-        )
-        .catch(() => { });
-    }
-
-    const walletCreate = shouldSkipWalletProvision
-      ? {
-        status: "skipped",
-        accountReference: userData.accountReference || null,
-        accountNumber: userData.accountNumber || null,
-      }
-      : await createWallet(
-        userData.userEmail || emailCheck.normalizedEmail,
-        resolvedPhone,
-        resolvedFirstName,
-        resolvedLastName,
-        "NG",
-        uid,
-      );
-    if (walletCreate && walletCreate.status === "success") {
-      logger.info("virtual Wallet args:", walletCreate);
-      if (walletCreate.accountNumber) {
-        logger.info(`🎉 Virtual account already resolved with NUBAN ${walletCreate.accountNumber} for user ${uid}`);
-      } else {
-        const virtualAccount = await createVirtualAccount(
-          walletCreate?.accountReference,
-          uid,
-        );
-        if (virtualAccount && virtualAccount.status === "success") {
-          logger.info("Virtual account created successfully for user:", uid);
-        } else {
-          logger.error(
-            "Error creating virtual account for user:",
-            virtualAccount?.message,
-            "and" + virtualAccount?.error,
-          );
-        }
-      }
-    }
-    if (walletCreate && walletCreate.status === "error") {
-      logger.error("Error creating wallet for user:", walletCreate.message);
-    }
-    logger.info("New user created:", uid, userData);
-
-    //if the user has no referralCode assign one to them
-    if (!userData.referralCode) {
-      const newCode = await getUniqueCode();
-      await db.collection("users").doc(uid).update({ referralCode: newCode });
-    }
-
-    //if the new user signed up with a referral code get the snapshot of the user that referred
-    const referredByCode = userData.referredBy || null;
-    if (!referredByCode) {
-      await db.collection("users").doc(uid).update({ referralHandled: true });
-      await notifyUserSafe({
-        uid,
-        title: "Welcome to PayWaka!",
-        message: "Your PayWaka account is ready. Fund your wallet to pay bills and earn rewards.",
-        type: "info",
-        category: "system",
-        link: "/dashboard",
-      });
-      return null;
-    }
-
-    const referrerSnapShot = await db
-      .collection("users")
-      .where("referralCode", "==", referredByCode)
-      .limit(1)
-      .get();
-
-    if (referrerSnapShot.empty) {
-      await db.collection("users").doc(uid).update({
-        referralHandled: true,
-        referredByInvalid: true,
-        referredBy: referredByCode, // keep original used code for auditing
-      });
-      await notifyUserSafe({
-        uid,
-        title: "Welcome to PayWaka!",
-        message: "Your PayWaka account is ready. Fund your wallet to pay bills and earn rewards.",
-        type: "info",
-        category: "system",
-        link: "/dashboard",
-      });
-      return null;
-    }
-
-    //if the referrerSnapShot is not empty extract the uid of the referrer from the snapshot
-    const referrerDoc = referrerSnapShot.docs[0];
-    const referrerId = referrerDoc.id;
-
-    //avoid users referring themselves
-    if (referrerId === uid) {
-      await db.collection("users").doc(uid).update({
-        referralHandled: true,
-        selfReferralBlocked: true,
-      });
-      return null;
-    }
-
-    //check if the new user has been referred in the past (standardized lowercase collection).
-    const existingReferral = await db
-      .collection("referrals")
-      .where("referredId", "==", uid)
-      .limit(1)
-      .get();
-    if (!existingReferral.empty) {
-      await db.collection("users").doc(uid).update({
-        referralHandled: true,
-        duplicateReferralIgnored: true,
-      });
-      return null;
-    }
-
-    // 4) Record pending referral atomically with deterministic doc IDs (20 pts awarded on first ₦1,000+ funded bill)
-    try {
-      let alreadyRecorded = false;
-      await db.runTransaction(async (tx) => {
-        const newUserLastLogRef = db
-          .collection("users")
-          .doc(uid)
-          .collection("lastLogin")
-          .doc("details01");
-        const referrerDocRef = db.collection("users").doc(referrerId);
-        const referrerRefDocs = db
-          .collection("users")
-          .doc(referrerId)
-          .collection("referrals")
-          .doc(uid);
-        const referralRef = db.collection("referrals").doc(uid);
-
-        const [referrerSnap, existingRefSnap] = await Promise.all([
-          tx.get(referrerDocRef),
-          tx.get(referralRef),
-        ]);
-        if (!referrerSnap.exists) {
-          throw new Error("The referrer does not exists");
-        }
-        if (existingRefSnap.exists) {
-          alreadyRecorded = true;
-          return;
-        }
-
-        tx.set(referralRef, {
-          referrerId,
-          referredId: uid,
-          status: "pending_first_bill",
-          points: 0,
-          targetPoints: REFERRAL_REWARD_POINTS,
-          minBillAmountNaira: REFERRAL_MIN_BILL_AMOUNT_NAIRA,
-          rewardType: "points",
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
-
-        tx.set(
-          newUserLastLogRef,
-          {
-            refferredBy: referrerId,
-          },
-          { merge: true },
-        );
-
-        tx.set(
-          referrerRefDocs,
-          {
-            name: userData.userName || userData.firstName || "PayWaka Member",
-            status: "pending_first_bill",
-            points: 0,
-            targetPoints: REFERRAL_REWARD_POINTS,
-            email: userData.userEmail || userData.email || "",
-            referredOn: admin.firestore.FieldValue.serverTimestamp(),
-          },
-          { merge: true },
-        );
-
-        const newUserRef = db.collection("users").doc(uid);
-        tx.update(newUserRef, {
-          referredByUid: referrerId,
-          referralHandled: true,
-        });
-      });
-
-      if (!alreadyRecorded) {
-        const invitedDisplay = userData.userName || userData.firstName || "A friend";
-        await Promise.allSettled([
-          notifyUserSafe({
-            uid: referrerId,
-            title: "Referral Joined!",
-            message: `${invitedDisplay} joined with your link. You'll earn +${REFERRAL_REWARD_POINTS} PayWaka points once they pay a bill of ₦${REFERRAL_MIN_BILL_AMOUNT_NAIRA.toLocaleString("en-NG")}+.`,
-            type: "info",
-            category: "referral",
-            link: "/referrals",
-          }),
-          notifyUserSafe({
-            uid,
-            title: "Welcome to PayWaka!",
-            message: "Your account is ready. Fund your wallet to pay bills and earn rewards.",
-            type: "info",
-            category: "system",
-            link: "/dashboard",
-          }),
-        ]);
-      }
-    } catch (err) {
-      // transaction failed — log and mark the user doc so you can debug
-      console.error("referral transaction failed:", err);
-      await db
-        .collection("users")
-        .doc(uid)
-        .update({
-          referralHandled: false,
-          referralError: err.message || String(err),
-        });
-      return null;
-    }
-    //done
-    return null;
+    return await processNewUserSignupCore({
+      uid: event.params.userId,
+      snapshotData: userData,
+    });
   },
 );
 
 export const processAirtimeTopupRequest = onDocumentCreated(
-  "airtimeTopupRequests/{reqId}",
+  {
+    document: "airtimeTopupRequests/{reqId}",
+    secrets: [FLW_MSECRET_KEY_SECRET],
+  },
   async (event) => {
     // request data
     const snapshot = event.data;
@@ -4699,6 +4743,15 @@ export const processAirtimeTopupRequest = onDocumentCreated(
         retiredAt: admin.firestore.FieldValue.serverTimestamp(),
       });
       logger.info(`Retired referral airtime top-up request ${reqRef} (points-only policy).`);
+      return null;
+    }
+
+    if (!(await getFeatureFlagsService().isWalletEnabled())) {
+      await db.collection("airtimeTopupRequests").doc(reqRef).update({
+        status: "blocked_wallet_not_live",
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      logger.info(`[FeatureFlag] Blocked airtimeTopupRequest ${reqRef} while walletEnabled=false.`);
       return null;
     }
 
@@ -5012,7 +5065,7 @@ export async function awardQualifiedReferralBonusCore({
 }
 
 // Authoritative server-time daily check-in (immune to client clock tampering & race conditions)
-export const checkin = onCall({ cors: true }, async (req) => {
+export const checkin = onCall({ cors: true, enforceAppCheck: ENFORCE_APP_CHECK }, async (req) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = req.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
@@ -5169,113 +5222,159 @@ export const loginNotification = beforeUserSignedIn(
   { secrets: [RESEND_API_KEY] },
   async (event) => {
     const user = event.data;
+    if (user?.uid) {
+      try {
+        const userStatusSnap = await db.collection("users").doc(user.uid).get();
+        const userStatusLower = String(userStatusSnap.data()?.status || "").trim().toLowerCase();
+        if (userStatusLower === "closed") {
+          throw new HttpsError(
+            "permission-denied",
+            "This PayWaka account has been closed. Please contact support@paywakaapp.com for assistance.",
+          );
+        }
+      } catch (statusErr) {
+        if (statusErr instanceof HttpsError) {
+          throw statusErr;
+        }
+        logger.warn(
+          "[loginNotification] Account status lookup skipped due to transient error:",
+          statusErr?.message || statusErr,
+        );
+      }
+    }
     if (!user?.email) return;
 
-    const prefSnap = await db
-      .collection("users")
-      .doc(user.uid)
-      .collection("preferences")
-      .doc(user.uid)
-      .get();
+    try {
+      const prefSnap = await db
+        .collection("users")
+        .doc(user.uid)
+        .collection("preferences")
+        .doc(user.uid)
+        .get();
 
-    if (!prefSnap.exists) {
-      logger.info(`No preferences doc found for ${user.uid}, skipping login alert.`);
-      return;
-    }
+      if (!prefSnap.exists) {
+        logger.info(`No preferences doc found for ${user.uid}, skipping login alert.`);
+        return;
+      }
 
-    const { loginAlerts } = prefSnap.data() || {};
-    if (!loginAlerts) {
-      logger.info(`Login alerts disabled for ${user.uid}, skipping.`);
-      return;
-    }
+      const { loginAlerts } = prefSnap.data() || {};
+      if (!loginAlerts) {
+        logger.info(`Login alerts disabled for ${user.uid}, skipping.`);
+        return;
+      }
 
-    // 1. Send FCM push notification to all registered tokens (QuerySnapshot uses .empty)
-    const tokensSnap = await db
-      .collection("users")
-      .doc(user.uid)
-      .collection("fcmTokens")
-      .get();
+      // 1. Send FCM push notification to all registered tokens (QuerySnapshot uses .empty)
+      const tokensSnap = await db
+        .collection("users")
+        .doc(user.uid)
+        .collection("fcmTokens")
+        .get();
 
-    if (!tokensSnap.empty) {
-      const tokens = tokensSnap.docs
-        .map((d) => d.data()?.token)
-        .filter((t) => typeof t === "string" && t.length > 0);
+      if (!tokensSnap.empty) {
+        const tokens = tokensSnap.docs
+          .map((d) => d.data()?.token)
+          .filter((t) => typeof t === "string" && t.length > 0);
 
-      if (tokens.length > 0) {
-        const pushTitle = "New Sign-In Detected";
-        const pushBody = "A new sign-in was recorded on your PayWaka account.";
-        const pushResp = await getMessaging().sendEachForMulticast({
-          tokens,
-          notification: {
-            title: pushTitle,
-            body: pushBody,
-          },
-          data: {
-            link: "/settings",
-            category: "security",
-            type: "alert",
-          },
-          webpush: {
-            headers: { Urgency: "high" },
+        if (tokens.length > 0) {
+          const pushTitle = "New Sign-In Detected";
+          const pushBody = "A new sign-in was recorded on your PayWaka account.";
+          const pushResp = await getMessaging().sendEachForMulticast({
+            tokens,
             notification: {
               title: pushTitle,
               body: pushBody,
-              icon: "/logo.png",
-              badge: "/plogo.svg",
-              tag: "paywaka-login-alert",
             },
-            fcmOptions: {
+            data: {
               link: "/settings",
+              category: "security",
+              type: "alert",
             },
-          },
-        });
+            webpush: {
+              headers: { Urgency: "high" },
+              notification: {
+                title: pushTitle,
+                body: pushBody,
+                icon: "/logo.png",
+                badge: "/plogo.svg",
+                tag: "paywaka-login-alert",
+              },
+              fcmOptions: {
+                link: "/settings",
+              },
+            },
+          });
 
-        const cleanupOps = [];
-        pushResp?.responses?.forEach((r, idx) => {
-          if (
-            !r.success &&
-            (r.error?.code === "messaging/registration-token-not-registered" ||
-              r.error?.code === "messaging/invalid-registration-token")
-          ) {
-            cleanupOps.push(tokensSnap.docs[idx]?.ref?.delete().catch(() => { }));
+          const cleanupOps = [];
+          pushResp?.responses?.forEach((r, idx) => {
+            if (
+              !r.success &&
+              (r.error?.code === "messaging/registration-token-not-registered" ||
+                r.error?.code === "messaging/invalid-registration-token")
+            ) {
+              cleanupOps.push(tokensSnap.docs[idx]?.ref?.delete().catch(() => { }));
+            }
+          });
+          if (cleanupOps.length > 0) {
+            await Promise.allSettled(cleanupOps);
           }
-        });
-        if (cleanupOps.length > 0) {
-          await Promise.allSettled(cleanupOps);
         }
       }
-    }
 
-    // 2. Send branded Resend security email
-    const resend = getResendClient();
-    if (!resend) {
-      logger.warn("[LoginAlert] Resend client not configured, skipping email.");
-      return;
-    }
+      // 2. Send branded Resend security email
+      const resend = getResendClient();
+      if (!resend) {
+        logger.warn("[LoginAlert] Resend client not configured, skipping email.");
+        return;
+      }
 
-    const loginTime = new Date().toLocaleString("en-GB", {
-      timeZone: "Africa/Lagos",
-      dateStyle: "full",
-      timeStyle: "short",
-    });
+      const from = getResendFromAddress();
+      if (!from) return;
+      const replyTo = getResendReplyTo();
 
-    const signInMethod = event.credential?.signInMethod ?? "Email & Password";
+      const loginTime = new Date().toLocaleString("en-GB", {
+        timeZone: "Africa/Lagos",
+        dateStyle: "full",
+        timeStyle: "short",
+      });
 
-    const { error } = await resend.emails.send({
-      from: getResendFromAddress(),
-      to: user.email,
-      subject: "New sign-in to your PayWaka account",
-      html: getLoginAlertEmailHtml({
-        displayName: user.displayName,
-        email: user.email,
-        loginTime,
-        signInMethod,
-      }),
-      attachments: [getPaywakaLogoAttachment()],
-    });
+      const signInMethod = event.credential?.signInMethod ?? "Email & Password";
+      const appOrigin = resolveSafeAppOrigin();
+      const securityUrl = `${appOrigin}/auth/forgot-password`;
+      const settingsUrl = `${appOrigin}/settings`;
 
-    if (error) {
-      logger.error("Resend failed to send login notification:", error);
+      const { error } = await resend.emails.send({
+        from,
+        ...(replyTo ? { replyTo } : {}),
+        to: user.email,
+        subject: "New sign-in to your PayWaka account",
+        text: [
+          `Hi ${user.displayName || "there"},`,
+          "",
+          "A new sign-in was recorded on your PayWaka account.",
+          "",
+          `Account: ${user.email}`,
+          `Time: ${loginTime} (WAT)`,
+          `Method: ${signInMethod}`,
+          "",
+          `If this wasn't you, reset your password immediately: ${securityUrl}`,
+          `Manage security settings: ${settingsUrl}`,
+        ].join("\n"),
+        html: getLoginAlertEmailHtml({
+          displayName: user.displayName,
+          email: user.email,
+          loginTime,
+          signInMethod,
+          securityUrl,
+          settingsUrl,
+        }),
+        attachments: [getPaywakaLogoAttachment()],
+      });
+
+      if (error) {
+        logger.error("Resend failed to send login notification:", error);
+      }
+    } catch (alertErr) {
+      logger.warn("[LoginAlert] Non-blocking login alert failed:", alertErr?.message || alertErr);
     }
   },
 );
@@ -5329,7 +5428,9 @@ function getClubKonnectUserId() {
 
 function getClubKonnectApiKey() {
   refreshLocalEnvIfNeeded();
-  return sanitizeEnvCredential(process.env.CLUBKONNECT_API_KEY);
+  return sanitizeEnvCredential(
+    readProcessOrSecret(["CLUBKONNECT_API_KEY"], CLUBKONNECT_API_KEY_SECRET),
+  );
 }
 
 function getClubKonnectNetworkCode(networkName) {
@@ -5806,7 +5907,6 @@ async function fetchClubKonnectApi(targetUrl, timeoutMs = 15000) {
     logger.info(
       `📥 [ClubKonnect API Inbound Response (HTTP ${res.status})]: ${rawText.substring(0, 500)}`,
     );
-    console.log("what's happening", rawText)
 
     if (!res.ok || rawText.trim().startsWith("<")) {
       return {
@@ -6148,6 +6248,10 @@ export async function sendPinSecurityNotification(uid, action) {
     const resend = getResendClient();
     if (userEmail && resend) {
       try {
+        const from = getResendFromAddress();
+        if (!from) return;
+        const replyTo = getResendReplyTo();
+        const securityUrl = `${resolveSafeAppOrigin()}/settings`;
         const eventTime = new Date().toLocaleString("en-GB", {
           timeZone: "Africa/Lagos",
           dateStyle: "full",
@@ -6155,15 +6259,27 @@ export async function sendPinSecurityNotification(uid, action) {
         });
 
         await resend.emails.send({
-          from: getResendFromAddress(),
+          from,
+          ...(replyTo ? { replyTo } : {}),
           to: userEmail,
           subject: title,
           attachments: [getPaywakaLogoAttachment()],
+          text: [
+            `Hi ${displayName},`,
+            "",
+            body,
+            "",
+            `Action: ${isChange ? "Transaction PIN Changed" : "Transaction PIN Reset"}`,
+            `Time: ${eventTime} (WAT)`,
+            "",
+            `Review Security Settings: ${securityUrl}`,
+          ].join("\n"),
           html: getPinSecurityEmailHtml({
             displayName,
             actionLabel: isChange ? "Transaction PIN Changed" : "Transaction PIN Reset",
             bodyText: body.replace(/^Your PayWaka transaction PIN /i, "your PayWaka transaction PIN "),
             eventTime,
+            securityUrl,
           }),
         });
         logger.info(`✉️ Security alert email dispatched to ${userEmail} for user ${uid}`);
@@ -6342,7 +6458,7 @@ export const createTransactionPin = onCall({ cors: true, secrets: ALL_PIN_SECRET
   return { success: true, message: "Transaction PIN created successfully." };
 });
 
-export const changeTransactionPin = onCall({ cors: true, secrets: ALL_PIN_SECRETS }, async (request) => {
+export const changeTransactionPin = onCall({ cors: true, secrets: [...ALL_PIN_SECRETS, RESEND_API_KEY] }, async (request) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
@@ -6382,6 +6498,8 @@ export const changeTransactionPin = onCall({ cors: true, secrets: ALL_PIN_SECRET
 
   batch.set(db.collection("users").doc(uid), {
     hasTransactionPin: true,
+    lastPinResetAt: admin.firestore.FieldValue.serverTimestamp(),
+    lastPinResetAtMs: Date.now(),
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   }, { merge: true });
 
@@ -6406,7 +6524,7 @@ export const changeTransactionPin = onCall({ cors: true, secrets: ALL_PIN_SECRET
   return { success: true, message: "Transaction PIN changed successfully." };
 });
 
-export const resetTransactionPin = onCall({ cors: true, secrets: ALL_PIN_SECRETS }, async (request) => {
+export const resetTransactionPin = onCall({ cors: true, secrets: [...ALL_PIN_SECRETS, RESEND_API_KEY] }, async (request) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
@@ -6452,6 +6570,8 @@ export const resetTransactionPin = onCall({ cors: true, secrets: ALL_PIN_SECRETS
 
   batch.set(userRef, {
     hasTransactionPin: true,
+    lastPinResetAt: admin.firestore.FieldValue.serverTimestamp(),
+    lastPinResetAtMs: Date.now(),
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   }, { merge: true });
 
@@ -6576,7 +6696,7 @@ export async function awardTransactionPointsCore({ uid, requestId, category, amo
 }
 
 let _cashbackServiceInstance = null;
-function getCashbackService() {
+export function getCashbackService() {
   if (!_cashbackServiceInstance) {
     _cashbackServiceInstance = createCashbackService({
       db,
@@ -6596,6 +6716,9 @@ function getCashbackService() {
       assertWholeNairaKobo,
       getPricingConfigCore,
       calculatePlanPricing,
+      limitsEngine: getLimitsEngine(),
+      getLagosDateParts,
+      featureFlagsService: getFeatureFlagsService(),
     });
   }
   return _cashbackServiceInstance;
@@ -6611,7 +6734,7 @@ function getCashbackService() {
  * 5. Merchant PSA sweep transfers ONLY W (never P) when W > 0.
  * 6. Confirmed failures refund BOTH +W and +C idempotently.
  */
-async function executeClubKonnectPurchase({
+export async function executeClubKonnectPurchase({
   uid,
   category,
   provider,
@@ -6628,6 +6751,7 @@ async function executeClubKonnectPurchase({
   defaultFailureMsg = "Transaction failed",
   extractSuccessExtra = null,
 }) {
+  await getFeatureFlagsService().assertWalletEnabled(`bill_${String(category || "purchase").toLowerCase()}`);
   const cbService = getCashbackService();
   const billCfg = await cbService.getBillPricingConfigCore();
   const cleanIdempKey =
@@ -6658,6 +6782,7 @@ async function executeClubKonnectPurchase({
     });
   } catch (err) {
     logger.error(`Pre-debit reservation failed for ${category} (${requestId}):`, err);
+    if (err instanceof HttpsError) throw err;
     throw new HttpsError("failed-precondition", err.message || "Balance deduction failed.");
   }
 
@@ -6912,6 +7037,14 @@ async function executeClubKonnectPurchase({
       link: "/wallet",
     });
 
+    if (isProviderBalanceIssue) {
+      await notifyAdminLowClubKonnectFloat({
+        category,
+        requestId,
+        rawStatus: result?.status || "",
+      }).catch(() => {});
+    }
+
     return {
       status: "provider_error",
       message: isProviderBalanceIssue
@@ -6974,7 +7107,7 @@ async function executeClubKonnectPurchase({
 }
 
 // 1. BUY AIRTIME
-export const clubkonnectBuyAirtime = onCall({ cors: true, secrets: ALL_PIN_SECRETS }, async (request) => {
+export const clubkonnectBuyAirtime = onCall({ cors: true, enforceAppCheck: ENFORCE_APP_CHECK, secrets: [...ALL_PIN_SECRETS, RESEND_API_KEY, CLUBKONNECT_API_KEY_SECRET, FLW_MSECRET_KEY_SECRET] }, async (request) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
@@ -6983,7 +7116,9 @@ export const clubkonnectBuyAirtime = onCall({ cors: true, secrets: ALL_PIN_SECRE
       "Authentication required to perform airtime purchase.",
     );
   }
+  await getFeatureFlagsService().assertWalletEnabled("buy_airtime");
   const { network, phone, amount, pin, useCashback = false, idempotencyKey = null } = request.data || {};
+  assertValidClientIdempotencyKey(idempotencyKey, "buy_airtime");
   const numAmount = Number(amount || 0);
   if (!network || !phone || !numAmount || numAmount < 50) {
     throw new HttpsError(
@@ -7026,7 +7161,7 @@ export const clubkonnectBuyAirtime = onCall({ cors: true, secrets: ALL_PIN_SECRE
 });
 
 // 2. BUY DATA
-export const clubkonnectBuyData = onCall({ cors: true, secrets: ALL_PIN_SECRETS }, async (request) => {
+export const clubkonnectBuyData = onCall({ cors: true, enforceAppCheck: ENFORCE_APP_CHECK, secrets: [...ALL_PIN_SECRETS, RESEND_API_KEY, CLUBKONNECT_API_KEY_SECRET, FLW_MSECRET_KEY_SECRET] }, async (request) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
@@ -7035,7 +7170,9 @@ export const clubkonnectBuyData = onCall({ cors: true, secrets: ALL_PIN_SECRETS 
       "Authentication required to purchase data.",
     );
   }
+  await getFeatureFlagsService().assertWalletEnabled("buy_data");
   const { network, plan, phone, pin, useCashback = false, idempotencyKey = null } = request.data || {};
+  assertValidClientIdempotencyKey(idempotencyKey, "buy_data");
   if (!network || !plan || !phone) {
     throw new HttpsError(
       "invalid-argument",
@@ -7139,7 +7276,7 @@ export const clubkonnectBuyData = onCall({ cors: true, secrets: ALL_PIN_SECRETS 
 
 // 3. PAY ELECTRICITY
 export const clubkonnectPayElectricity = onCall(
-  { cors: true, secrets: ALL_PIN_SECRETS },
+  { cors: true, enforceAppCheck: ENFORCE_APP_CHECK, secrets: [...ALL_PIN_SECRETS, RESEND_API_KEY, CLUBKONNECT_API_KEY_SECRET, FLW_MSECRET_KEY_SECRET] },
   async (request) => {
     const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
     const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
@@ -7149,8 +7286,10 @@ export const clubkonnectPayElectricity = onCall(
         "Authentication required to perform electricity payment.",
       );
     }
+    await getFeatureFlagsService().assertWalletEnabled("pay_electricity");
     const { company, meterType, meterNo, amount, phone, pin, useCashback = false, idempotencyKey = null } =
       request.data || {};
+    assertValidClientIdempotencyKey(idempotencyKey, "pay_electricity");
     const numAmount = Number(amount || 0);
     if (!company || !meterNo || !numAmount || numAmount <= 0) {
       throw new HttpsError(
@@ -7250,7 +7389,7 @@ const FALLBACK_CABLE_PACKAGES = {
 };
 
 // 4. PAY CABLE
-export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS }, async (request) => {
+export const clubkonnectPayCable = onCall({ cors: true, enforceAppCheck: ENFORCE_APP_CHECK, secrets: [...ALL_PIN_SECRETS, RESEND_API_KEY, CLUBKONNECT_API_KEY_SECRET, FLW_MSECRET_KEY_SECRET] }, async (request) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
@@ -7259,8 +7398,10 @@ export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS
       "Authentication required to perform cable TV payment.",
     );
   }
+  await getFeatureFlagsService().assertWalletEnabled("pay_cable");
   const { cableTV, packageCode, smartCardNo, phone, pin, useCashback = false, idempotencyKey = null } =
     request.data || {};
+  assertValidClientIdempotencyKey(idempotencyKey, "pay_cable");
   if (!cableTV || !packageCode || !smartCardNo) {
     throw new HttpsError(
       "invalid-argument",
@@ -7377,7 +7518,7 @@ export const clubkonnectPayCable = onCall({ cors: true, secrets: ALL_PIN_SECRETS
 
 // 5. FETCH CABLE PACKAGES (Reads from Admin-Governed Materialized Catalog)
 export const clubkonnectFetchCablePackages = onCall(
-  { cors: true },
+  { cors: true, secrets: [CLUBKONNECT_API_KEY_SECRET] },
   async (request) => {
     const { provider, forceSync = false } = request.data || {};
     const provUpper = String(provider || "DSTV")
@@ -8096,7 +8237,7 @@ function getAdminService() {
 
 // 6. FETCH DATA PLANS (Admin-Governed Materialized Catalog Reader in <30ms)
 export const clubkonnectFetchDataPlans = onCall(
-  { cors: true },
+  { cors: true, secrets: [CLUBKONNECT_API_KEY_SECRET] },
   async (request) => {
     const { network, forceSync = false, checkFreshnessOnly = false } = request.data || {};
     const netKey = normalizeDataNetKey(network || "MTN");
@@ -8120,7 +8261,9 @@ export const clubkonnectFetchDataPlans = onCall(
 );
 
 // ADMIN CALLABLES & EXPORTS
-export const adminSyncClubKonnect = onCall({ cors: true }, async (request) => {
+export const adminSyncClubKonnect = onCall(
+  { cors: true, secrets: [CLUBKONNECT_API_KEY_SECRET] },
+  async (request) => {
   await verifyAdmin(request, "pricing:write");
   const summary = await syncAllClubKonnectCatalogsCore();
   return {
@@ -8449,13 +8592,14 @@ export const getBillPricingConfig = onCall({ cors: true }, async () => {
 });
 
 export const transferCashbackToWallet = onCall(
-  { cors: true, secrets: ALL_PIN_SECRETS },
+  { cors: true, enforceAppCheck: ENFORCE_APP_CHECK, secrets: ALL_PIN_SECRETS },
   async (request) => {
     const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
     const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
     if (!uid) {
       throw new HttpsError("unauthenticated", "Authentication required to transfer cashback.");
     }
+    await getFeatureFlagsService().assertWalletEnabled("transfer_cashback_to_wallet");
     const { amount, pin } = request.data || {};
     return await getCashbackService().transferCashbackToWalletCore({
       uid,
@@ -8465,7 +8609,9 @@ export const transferCashbackToWallet = onCall(
   },
 );
 
-export const verifyPendingClubKonnectOrder = onCall({ cors: true }, async (request) => {
+export const verifyPendingClubKonnectOrder = onCall(
+  { cors: true, secrets: [CLUBKONNECT_API_KEY_SECRET] },
+  async (request) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = request.auth?.uid || (isEmulator ? "dev_user_123" : null);
   if (!uid) {
@@ -8507,8 +8653,13 @@ export const sweepPendingClubKonnectOrders = onSchedule(
   {
     schedule: "every 10 minutes",
     timeZone: "Africa/Lagos",
+    secrets: [CLUBKONNECT_API_KEY_SECRET],
   },
   async () => {
+    if (!(await getFeatureFlagsService().isWalletEnabled())) {
+      logger.info("[FeatureFlag] Skipping sweepPendingClubKonnectOrders while walletEnabled=false.");
+      return { skipped: true, reason: WALLET_NOT_LIVE_CODE };
+    }
     const pendingStatuses = [
       "PENDING_PROVIDER_CALLBACK",
       "PENDING",
@@ -8591,7 +8742,13 @@ export const sweepPendingClubKonnectOrders = onSchedule(
   },
 );
 
-export const clubkonnectCallback = onRequest({ cors: true }, async (req, res) => {
+export const clubkonnectCallback = onRequest(
+  { cors: true, secrets: [CLUBKONNECT_API_KEY_SECRET] },
+  async (req, res) => {
+  if (!(await getFeatureFlagsService().isWalletEnabled())) {
+    logger.warn("[FeatureFlag] Ignoring ClubKonnect callback while walletEnabled=false.");
+    return res.status(200).send("wallet_not_live_ignored");
+  }
   const params = { ...(req.query || {}), ...(req.body || {}) };
   const requestId = String(params.requestid || params.RequestID || params.tx_ref || "").trim();
   const orderId = String(params.orderid || params.OrderID || params.order_id || "").trim();
@@ -8636,7 +8793,12 @@ export const adminUpdateBillPricingConfig = onCall({ cors: true }, async (reques
   return result;
 });
 
-export const scheduledClubKonnectSync = onSchedule("every 3 hours", async (event) => {
+export const scheduledClubKonnectSync = onSchedule(
+  {
+    schedule: "every 3 hours",
+    secrets: [CLUBKONNECT_API_KEY_SECRET],
+  },
+  async (event) => {
   logger.info("⏰ Executing scheduled 3-hour ClubKonnect full bill catalog sync...");
   try {
     const summary = await syncAllClubKonnectCatalogsCore();
@@ -8801,8 +8963,7 @@ export async function executeSubaccountSettlementBatch() {
       } else {
         // Live Flutterwave debit_subaccount call (v3) with deterministic reference
         try {
-          const flwSecKey =
-            process.env.FLW_MSECRET_KEY || process.env.FLW_SECRET_KEY;
+          const flwSecKey = FLW_SECRET_KEY.value();
           const res = await fetch("https://api.flutterwave.com/v3/transfers", {
             method: "POST",
             headers: {
@@ -8907,17 +9068,23 @@ export const nightlyConsolidatedSubaccountSweep = onSchedule(
   {
     schedule: "59 23 * * *",
     timeZone: "Africa/Lagos",
+    secrets: [FLW_MSECRET_KEY_SECRET],
   },
   async () => {
+    if (!(await getFeatureFlagsService().isWalletEnabled())) {
+      logger.info("[FeatureFlag] Skipping nightlyConsolidatedSubaccountSweep while walletEnabled=false.");
+      return { skipped: true, reason: WALLET_NOT_LIVE_CODE };
+    }
     return await executeSubaccountSettlementBatch();
   },
 );
 
 // 8. ADMIN ONCALL TRIGGER FOR IMMEDIATE SWEEP RECONCILIATION
 export const adminTriggerDailySettlement = onCall(
-  { cors: true },
+  { cors: true, secrets: [FLW_MSECRET_KEY_SECRET] },
   async (request) => {
     await verifyAdmin(request, "settlement:run");
+    await getFeatureFlagsService().assertWalletEnabled("admin_daily_settlement");
     return await executeSubaccountSettlementBatch();
   },
 );
@@ -9381,7 +9548,7 @@ export async function redeemMealCouponCore({ uid, couponId, pin, idempotencyKey,
   return result;
 }
 
-export const redeemMealCoupon = onCall({ cors: true, secrets: ALL_PIN_SECRETS, timeoutSeconds: 300 }, async (request) => {
+export const redeemMealCoupon = onCall({ cors: true, enforceAppCheck: ENFORCE_APP_CHECK, secrets: ALL_PIN_SECRETS, timeoutSeconds: 300 }, async (request) => {
   const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
   const uid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testUid : null);
   if (!uid) {
@@ -9626,10 +9793,32 @@ export async function setDemoCashierRoleCore({
  * 
  * Administrators (role === 'admin' || isAdmin === true) satisfy all checks.
  */
+export async function assertCoreAdminPermission(
+  callerUid,
+  requiredPermission,
+  deniedMessage = "Insufficient administrator permissions.",
+) {
+  const uid = String(callerUid || "").trim();
+  if (!uid) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const snap = await db.collection("users").doc(uid).get();
+  if (!snap.exists) {
+    throw new HttpsError("permission-denied", "Caller profile not found.");
+  }
+  const userData = snap.data() || {};
+  const adminRole = resolveAdminRoleFromAuthAndDoc({ userData });
+  if (!adminRole || (requiredPermission && !hasAdminPermission(adminRole, requiredPermission))) {
+    throw new HttpsError("permission-denied", deniedMessage);
+  }
+  return { uid, adminRole, userData };
+}
+
 export async function verifyVendorAuthorizationCore({
   callerUid,
   targetVendorId,
   requiredRole = "cashier",
+  requiredAdminPermission = null,
 }) {
   if (!callerUid) {
     throw new HttpsError("unauthenticated", "Authentication required for vendor operation.");
@@ -9644,11 +9833,21 @@ export async function verifyVendorAuthorizationCore({
   }
 
   const userData = userSnap.data() || {};
-  const isAdmin = userData.role === "admin" || userData.isAdmin === true;
-  if (isAdmin) {
+  const effectiveAdminRole = resolveAdminRoleFromAuthAndDoc({ userData });
+  if (effectiveAdminRole) {
+    const adminPerm =
+      requiredAdminPermission ||
+      (requiredRole === "cashier" ? "merchants:read" : "merchants:write");
+    if (!hasAdminPermission(effectiveAdminRole, adminPerm)) {
+      throw new HttpsError(
+        "permission-denied",
+        `Role "${effectiveAdminRole}" lacks required permission "${adminPerm}".`,
+      );
+    }
     return {
       authorized: true,
       role: "admin",
+      adminRole: effectiveAdminRole,
       vendorId: targetVendorId,
       vendorRole: "owner",
       isAdmin: true,
@@ -10081,6 +10280,7 @@ export async function redeemMealVoucherMerchantCore({
     callerUid: cashierUid,
     targetVendorId: vendorId,
     requiredRole: "cashier",
+    requiredAdminPermission: "merchants:write",
   });
 
   // 2. Pre-resolve voucher reference before entering transaction to avoid query locks
@@ -11010,11 +11210,11 @@ export async function updateCampaignStatusCore({
   if (!adminUid) {
     throw new HttpsError("unauthenticated", "Admin authentication required.");
   }
-  const adminSnap = await db.collection("users").doc(adminUid).get();
-  const aData = adminSnap.data() || {};
-  if (aData.role !== "admin" && aData.isAdmin !== true) {
-    throw new HttpsError("permission-denied", "Admin role required to update campaign status.");
-  }
+  await assertCoreAdminPermission(
+    adminUid,
+    "merchants:write",
+    "Merchant write privilege required to update campaign status.",
+  );
 
   const allowedStatuses = ["active", "paused", "ended", "emergency_halt"];
   if (!allowedStatuses.includes(newStatus)) {
@@ -11168,21 +11368,13 @@ export const reconcileExpiredMealVouchersScheduled = onSchedule(
 );
 
 export const migrateCampaignReservations = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const callerUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testUid : null);
-  if (!callerUid) {
-    throw new HttpsError("unauthenticated", "Authentication required to migrate campaign.");
-  }
+  await verifyAdmin(request, "merchants:write");
   const { campaignId, workerId, batchSize } = request.data || {};
   return await migrateCampaignReservationsCore({ campaignId, workerId, batchSize });
 });
 
 export const reconcileExpiredMealVouchers = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const callerUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testUid : null);
-  if (!callerUid) {
-    throw new HttpsError("unauthenticated", "Authentication required to reconcile expired vouchers.");
-  }
+  await verifyAdmin(request, "merchants:write");
   const { campaignId, batchSize } = request.data || {};
   return await reconcileExpiredVouchersCore({ campaignId, batchSize });
 });
@@ -11798,15 +11990,11 @@ export async function adminLookupMerchantCandidateCore({ callerUid, email }) {
   if (!callerUid) {
     throw new HttpsError("unauthenticated", "Authentication required for admin lookup.");
   }
-  const adminSnap = await db.collection("users").doc(callerUid).get();
-  if (!adminSnap.exists) {
-    throw new HttpsError("permission-denied", "Caller profile not found.");
-  }
-  const adminData = adminSnap.data() || {};
-  const isAdmin = adminData.role === "admin" || adminData.isAdmin === true;
-  if (!isAdmin) {
-    throw new HttpsError("permission-denied", "Only platform administrators can look up merchant candidates.");
-  }
+  await assertCoreAdminPermission(
+    callerUid,
+    "merchants:read",
+    "Merchant read privilege required to look up merchant candidates.",
+  );
 
   const rawEmail = String(email || "").trim();
   const emailCheck = validateAndCanonicalizeEmail(rawEmail);
@@ -11910,12 +12098,7 @@ export async function adminLookupMerchantCandidateCore({ callerUid, email }) {
 }
 
 export const adminLookupMerchantCandidate = onCall({ cors: true }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const callerUid =
-    request.auth?.uid || (isEmulator && !request.auth ? request.data?.testCallerUid : null);
-  if (!callerUid) {
-    throw new HttpsError("unauthenticated", "Authentication required.");
-  }
+  const callerUid = await verifyAdmin(request, "merchants:read");
   const { email } = request.data || {};
   return await adminLookupMerchantCandidateCore({ callerUid, email });
 });
@@ -11938,15 +12121,11 @@ export async function adminProvisionVendorUserCore({
   if (!callerUid) {
     throw new HttpsError("unauthenticated", "Authentication required for admin provisioning.");
   }
-  const adminSnap = await db.collection("users").doc(callerUid).get();
-  if (!adminSnap.exists) {
-    throw new HttpsError("permission-denied", "Caller profile not found.");
-  }
-  const adminData = adminSnap.data() || {};
-  const isAdmin = adminData.role === "admin" || adminData.isAdmin === true;
-  if (!isAdmin) {
-    throw new HttpsError("permission-denied", "Only platform administrators can provision vendor users.");
-  }
+  await assertCoreAdminPermission(
+    callerUid,
+    "merchants:write",
+    "Merchant write privilege required to provision vendor users.",
+  );
 
   const emailCheck = validateAndCanonicalizeEmail(String(email || "").trim());
   if (!emailCheck.valid) {
@@ -12041,8 +12220,9 @@ export async function adminProvisionVendorUserCore({
 
   const finalFirstName = existingData.firstName || derivedFirstName;
   const finalLastName = existingData.lastName || derivedLastName;
-  const finalPhone = existingData.userPhone || cleanPhone || authUser.phoneNumber || "08000000000";
+  const finalPhone = existingData.userPhone || cleanPhone || authUser.phoneNumber || "";
   const finalEmail = existingData.userEmail || authUser.email || emailCheck.normalizedEmail;
+  const existingKycTier = normalizeKycTier(existingData.kycTier);
   const preserveAdminRole = existingData.role === "admin" || existingData.isAdmin === true;
   const resolvedRole = preserveAdminRole ? "admin" : "vendor";
   const referralCode = existingData.referralCode || (await getUniqueCode());
@@ -12069,6 +12249,8 @@ export async function adminProvisionVendorUserCore({
     userName: existingData.userName || cleanName,
     cashierName: cleanName,
     userPhone: finalPhone,
+    kycTier: existingKycTier,
+    kycStatus: existingKycTier >= 1 ? "verified" : "unverified",
     role: resolvedRole,
     isVendor: true,
     vendorId: cleanVendorId,
@@ -12124,11 +12306,12 @@ export async function adminProvisionVendorUserCore({
     ),
   ]);
 
-  // Provision Flutterwave Wallet & Virtual Account if user doesn't have one yet
+  // Provision Flutterwave Wallet & Virtual Account ONLY when wallets are live AND user passed Tier 1 KYC
+  const walletEnabled = await getFeatureFlagsService().isWalletEnabled().catch(() => false);
   let walletProvisioned = Boolean(existingData.accountNumber || existingData.accountReference);
   let resolvedAccountNumber = existingData.accountNumber || null;
 
-  if (!walletProvisioned && finalEmail && finalPhone && finalFirstName && finalLastName) {
+  if (walletEnabled && !walletProvisioned && existingKycTier >= 1 && finalEmail && finalPhone && finalFirstName && finalLastName) {
     try {
       const walletRes = await createWallet(
         finalEmail,
@@ -12157,13 +12340,23 @@ export async function adminProvisionVendorUserCore({
     }
   }
 
+  const kycRequiredForWallet = !walletProvisioned && existingKycTier < 1;
+  const kycNotice = !walletEnabled
+    ? "Merchant access active. Wallets are coming soon — merchants must complete KYC verification once wallets go live before a virtual account can be provisioned."
+    : kycRequiredForWallet
+      ? "Merchant access active. Complete KYC verification before a PayWaka virtual account/wallet can be provisioned."
+      : null;
+
   return {
     success: true,
     uid: authUser.uid,
     email: finalEmail.toLowerCase(),
     isExistingUser,
     passwordChanged: !isExistingUser,
+    walletEnabled,
     walletProvisioned,
+    kycRequiredForWallet,
+    kycNotice,
     accountNumber: resolvedAccountNumber,
     vendorId: cleanVendorId,
     vendorRole: cleanRole,
@@ -12172,12 +12365,10 @@ export async function adminProvisionVendorUserCore({
   };
 }
 
-export const adminProvisionVendorUser = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const callerUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testCallerUid : null);
-  if (!callerUid) {
-    throw new HttpsError("unauthenticated", "Authentication required for admin provisioning.");
-  }
+export const adminProvisionVendorUser = onCall(
+  { cors: true, timeoutSeconds: 300, secrets: [FLW_MSECRET_KEY_SECRET] },
+  async (request) => {
+  const callerUid = await verifyAdmin(request, "merchants:write");
   const { email, password, fullName, phone, targetVendorId, vendorRole, vendorBranch } = request.data || {};
   return await adminProvisionVendorUserCore({
     callerUid,
@@ -12193,7 +12384,7 @@ export const adminProvisionVendorUser = onCall({ cors: true, timeoutSeconds: 300
 
 /**
  * Stage 4 Admin Store Entity Registration Core: Creates or updates meal_vendors/{slug}.
- * Restricted strictly to platform administrators (role === 'admin' || isAdmin === true).
+ * Restricted strictly to platform administrators with `merchants:write` permission.
  */
 export async function adminRegisterVendorStoreCore({
   callerUid,
@@ -12206,16 +12397,11 @@ export async function adminRegisterVendorStoreCore({
   if (!callerUid) {
     throw new HttpsError("unauthenticated", "Authentication required for store registration.");
   }
-
-  const adminSnap = await db.collection("users").doc(callerUid).get();
-  if (!adminSnap.exists) {
-    throw new HttpsError("permission-denied", "Caller profile not found.");
-  }
-  const adminData = adminSnap.data() || {};
-  const isAdmin = adminData.role === "admin" || adminData.isAdmin === true;
-  if (!isAdmin) {
-    throw new HttpsError("permission-denied", "Only platform administrators can register vendor stores.");
-  }
+  await assertCoreAdminPermission(
+    callerUid,
+    "merchants:write",
+    "Merchant write privilege required to register vendor stores.",
+  );
 
   const cleanName = typeof name === "string" ? name.trim() : "";
   if (cleanName.length < 2 || cleanName.length > 100) {
@@ -12277,11 +12463,7 @@ export async function adminRegisterVendorStoreCore({
 }
 
 export const adminRegisterVendorStore = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const callerUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testCallerUid : null);
-  if (!callerUid) {
-    throw new HttpsError("unauthenticated", "Authentication required for store registration.");
-  }
+  const callerUid = await verifyAdmin(request, "merchants:write");
   const { name, slug, branches, logoEmoji, contactEmail } = request.data || {};
   return await adminRegisterVendorStoreCore({
     callerUid,
@@ -12514,15 +12696,11 @@ export async function adminSetCampaignFeaturedCore({
     throw new HttpsError("invalid-argument", "Valid campaignId is required.");
   }
 
-  const adminSnap = await db.collection("users").doc(callerUid).get();
-  if (!adminSnap.exists) {
-    throw new HttpsError("permission-denied", "Caller profile not found.");
-  }
-  const adminData = adminSnap.data() || {};
-  const isAdmin = adminData.role === "admin" || adminData.isAdmin === true;
-  if (!isAdmin) {
-    throw new HttpsError("permission-denied", "Only platform administrators can promote featured partner campaigns.");
-  }
+  await assertCoreAdminPermission(
+    callerUid,
+    "merchants:write",
+    "Merchant write privilege required to promote featured partner campaigns.",
+  );
 
   const targetId = campaignId.trim();
   const featuredFlag = Boolean(isFeatured);
@@ -12570,11 +12748,7 @@ export async function adminSetCampaignFeaturedCore({
 }
 
 export const adminSetCampaignFeatured = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const callerUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testCallerUid : null);
-  if (!callerUid) {
-    throw new HttpsError("unauthenticated", "Authentication required to promote featured campaign.");
-  }
+  const callerUid = await verifyAdmin(request, "merchants:write");
   const { campaignId, isFeatured } = request.data || {};
   return await adminSetCampaignFeaturedCore({
     callerUid,
@@ -12606,14 +12780,11 @@ export async function backfillPublicMealOffersCore({
   }
 
   // 1. Authorize Administrator
-  const adminSnap = await db.collection("users").doc(adminUid).get();
-  if (!adminSnap.exists) {
-    throw new HttpsError("permission-denied", "Admin user profile not found.");
-  }
-  const aData = adminSnap.data() || {};
-  if (aData.role !== "admin" && aData.isAdmin !== true) {
-    throw new HttpsError("permission-denied", "Unauthorized: System administrator privilege required for backfill.");
-  }
+  await assertCoreAdminPermission(
+    adminUid,
+    "merchants:write",
+    "Unauthorized: Merchant write privilege required for backfill.",
+  );
 
   const safePageSize = Math.min(Math.max(Number(pageSize) || 50, 1), 100);
 
@@ -12807,11 +12978,7 @@ export async function backfillPublicMealOffersCore({
 }
 
 export const backfillPublicMealOffers = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const adminUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testAdminUid : null);
-  if (!adminUid) {
-    throw new HttpsError("unauthenticated", "Admin authentication required for backfill operation.");
-  }
+  const adminUid = await verifyAdmin(request, "merchants:write");
   const { pageSize, startAfterCampaignId } = request.data || {};
   return await backfillPublicMealOffersCore({ adminUid, pageSize, startAfterCampaignId });
 });
@@ -12832,14 +12999,11 @@ export async function startPublicOffersVerificationRunCore({ adminUid }) {
   if (!adminUid) {
     throw new HttpsError("unauthenticated", "Admin authentication required.");
   }
-  const adminSnap = await db.collection("users").doc(adminUid).get();
-  if (!adminSnap.exists) {
-    throw new HttpsError("permission-denied", "Admin user profile not found.");
-  }
-  const aData = adminSnap.data() || {};
-  if (aData.role !== "admin" && aData.isAdmin !== true) {
-    throw new HttpsError("permission-denied", "System administrator role required.");
-  }
+  await assertCoreAdminPermission(
+    adminUid,
+    "merchants:read",
+    "Merchant read privilege required.",
+  );
 
   const runId = `vrun_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 7)}`;
   const runRef = db.collection("verification_runs").doc(runId);
@@ -13302,30 +13466,18 @@ export async function finalizePublicOffersVerificationRunCore({ adminUid, runId 
 }
 
 export const startPublicOffersVerificationRun = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const adminUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testAdminUid : null);
-  if (!adminUid) {
-    throw new HttpsError("unauthenticated", "Admin authentication required.");
-  }
+  const adminUid = await verifyAdmin(request, "merchants:read");
   return await startPublicOffersVerificationRunCore({ adminUid });
 });
 
 export const stepPublicOffersVerificationRun = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const adminUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testAdminUid : null);
-  if (!adminUid) {
-    throw new HttpsError("unauthenticated", "Admin authentication required.");
-  }
+  const adminUid = await verifyAdmin(request, "merchants:read");
   const { runId, pageSize, expectedPhase, expectedCursor } = request.data || {};
   return await stepPublicOffersVerificationRunCore({ adminUid, runId, pageSize, expectedPhase, expectedCursor });
 });
 
 export const finalizePublicOffersVerificationRun = onCall({ cors: true, timeoutSeconds: 300 }, async (request) => {
-  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-  const adminUid = request.auth?.uid || (isEmulator && !request.auth ? request.data?.testAdminUid : null);
-  if (!adminUid) {
-    throw new HttpsError("unauthenticated", "Admin authentication required.");
-  }
+  const adminUid = await verifyAdmin(request, "merchants:read");
   const { runId } = request.data || {};
   return await finalizePublicOffersVerificationRunCore({ adminUid, runId });
 });
@@ -13335,566 +13487,21 @@ export const finalizePublicOffersVerificationRun = onCall({ cors: true, timeoutS
 // SERVER-SIDE RFC 6238 TOTP 2FA (Works in both Emulator & Production)
 // =========================================================================
 
-const TOTP_MAX_ATTEMPTS = 5;
-const TOTP_LOCKOUT_MS = 15 * 60 * 1000;
-const TOTP_REAUTH_WINDOW_SECONDS = 5 * 60;
-
-async function isEmailVerifiedForRequest(request, uid) {
-  if (request.auth?.token?.email_verified === true) return true;
-  try {
-    const authUser = await admin.auth().getUser(uid);
-    return Boolean(authUser?.emailVerified);
-  } catch {
-    return false;
-  }
-}
-
-export const initTotpSetup = onCall(
-  { cors: true, secrets: ALL_PIN_SECRETS },
-  async (request) => {
-    const uid = request.auth?.uid;
-    if (!uid) {
-      throw new HttpsError("unauthenticated", "Sign in required to configure 2FA.");
-    }
-
-    const emailVerified = await isEmailVerifiedForRequest(request, uid);
-    if (!emailVerified) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Please verify your email address before enabling 2FA.",
-      );
-    }
-
-    const authTime = Number(request.auth?.token?.auth_time || 0);
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (authTime > 0 && nowSec - authTime > TOTP_REAUTH_WINDOW_SECONDS) {
-      throw new HttpsError(
-        "failed-precondition",
-        "REAUTH_REQUIRED: For your security, please confirm your password before configuring 2FA.",
-      );
-    }
-
-    const totpDocRef = db
-      .collection("users")
-      .doc(uid)
-      .collection("private_security")
-      .doc("totp");
-    const existingSnap = await totpDocRef.get();
-    if (existingSnap.exists && existingSnap.data()?.status === "enabled") {
-      throw new HttpsError(
-        "failed-precondition",
-        "Two-factor authentication is already enabled on this account.",
-      );
-    }
-
-    const secretBase32 = generateTotpSecret(20);
-    const encryptedSecret = encryptSecret(secretBase32, getTotpEncryptionKey());
-    const userDocSnap = await db.collection("users").doc(uid).get();
-    const userData = userDocSnap.exists ? userDocSnap.data() || {} : {};
-    const accountLabel =
-      request.auth?.token?.email ||
-      userData.userEmail ||
-      userData.userName ||
-      uid;
-
-    await totpDocRef.set({
-      status: "pending",
-      encryptedSecret,
-      attempts: 0,
-      lockedUntil: null,
-      lastUsedStep: null,
-      recoveryCodes: [],
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
-
-    const otpauthUri = buildOtpAuthUri({
-      secret: secretBase32,
-      accountLabel,
-      issuer: "PayWaka",
-    });
-
-    return {
-      status: "pending",
-      otpauthUri,
-      manualKey: secretBase32,
-      issuer: "PayWaka",
-    };
-  },
-);
-
-export const confirmTotpEnrollment = onCall(
-  { cors: true, secrets: ALL_PIN_SECRETS },
-  async (request) => {
-    const uid = request.auth?.uid;
-    if (!uid) {
-      throw new HttpsError("unauthenticated", "Sign in required to confirm 2FA.");
-    }
-
-    const code = String(request.data?.code || "").replace(/\D/g, "").slice(0, 6);
-    if (code.length !== 6) {
-      throw new HttpsError("invalid-argument", "Please enter a valid 6-digit code.");
-    }
-
-    const totpDocRef = db
-      .collection("users")
-      .doc(uid)
-      .collection("private_security")
-      .doc("totp");
-    const totpSnap = await totpDocRef.get();
-    if (!totpSnap.exists || !totpSnap.data()?.encryptedSecret) {
-      throw new HttpsError(
-        "failed-precondition",
-        "No active 2FA setup session found. Please restart setup.",
-      );
-    }
-
-    const totpData = totpSnap.data() || {};
-    const nowMs = Date.now();
-    if (totpData.lockedUntil && Number(totpData.lockedUntil) > nowMs) {
-      const waitMins = Math.max(1, Math.ceil((Number(totpData.lockedUntil) - nowMs) / 60000));
-      throw new HttpsError(
-        "resource-exhausted",
-        `Too many failed verification attempts. Try again in ${waitMins} minute(s).`,
-      );
-    }
-
-    const secretBase32 = decryptSecret(totpData.encryptedSecret, getTotpEncryptionKey());
-    const check = verifyTotpCode({
-      secretBase32,
-      token: code,
-      window: 1,
-      lastUsedStep: totpData.lastUsedStep ?? null,
-    });
-
-    if (!check.valid) {
-      const nextAttempts = Number(totpData.attempts || 0) + 1;
-      const shouldLock = nextAttempts >= TOTP_MAX_ATTEMPTS;
-      await totpDocRef.update({
-        attempts: nextAttempts,
-        lockedUntil: shouldLock ? nowMs + TOTP_LOCKOUT_MS : null,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-      throw new HttpsError(
-        "invalid-argument",
-        check.replayed
-          ? "This code was already used. Wait for the next 30-second code."
-          : "Incorrect or expired 6-digit code. Check your authenticator app and try again.",
-      );
-    }
-
-    const { plainCodes, hashedCodes } = generateRecoveryCodes(8, getTotpEncryptionKey());
-    const authTime = Number(request.auth?.token?.auth_time || Math.floor(nowMs / 1000));
-
-    await Promise.all([
-      totpDocRef.update({
-        status: "enabled",
-        attempts: 0,
-        lockedUntil: null,
-        lastUsedStep: check.matchedStep,
-        recoveryCodes: hashedCodes,
-        lastVerifiedAuthTime: authTime,
-        enabledAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      }),
-      db.collection("users").doc(uid).set(
-        {
-          twoFactorEnabled: true,
-          twoFactor: true,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      ),
-      db.collection("users").doc(uid).collection("preferences").doc(uid).set(
-        { twoFactor: true },
-        { merge: true },
-      ),
-    ]);
-
-    await notifyUserSafe({
-      uid,
-      title: "Two-Factor Authentication Enabled",
-      message: "Authenticator 2FA is now protecting your PayWaka account.",
-      type: "alert",
-      category: "security",
-      details: "Authenticator app verified",
-      link: "/settings",
-    });
-
-    return {
-      status: "enrolled",
-      recoveryCodes: plainCodes,
-      verifiedAuthTime: authTime,
-    };
-  },
-);
-
-export const verifyTotpLoginCode = onCall(
-  { cors: true, secrets: ALL_PIN_SECRETS },
-  async (request) => {
-    const uid = request.auth?.uid;
-    if (!uid) {
-      throw new HttpsError("unauthenticated", "Authentication required.");
-    }
-
-    const rawCode = String(request.data?.code || "").trim();
-    if (!rawCode) {
-      throw new HttpsError("invalid-argument", "Please enter your 6-digit authenticator code or a recovery code.");
-    }
-
-    const totpDocRef = db
-      .collection("users")
-      .doc(uid)
-      .collection("private_security")
-      .doc("totp");
-    const totpSnap = await totpDocRef.get();
-    if (!totpSnap.exists || totpSnap.data()?.status !== "enabled") {
-      throw new HttpsError("failed-precondition", "2FA is not active on this account.");
-    }
-
-    const totpData = totpSnap.data() || {};
-    const nowMs = Date.now();
-    if (totpData.lockedUntil && Number(totpData.lockedUntil) > nowMs) {
-      const waitMins = Math.max(1, Math.ceil((Number(totpData.lockedUntil) - nowMs) / 60000));
-      throw new HttpsError(
-        "resource-exhausted",
-        `Too many failed attempts. Please wait ${waitMins} minute(s) before trying again.`,
-      );
-    }
-
-    const secretBase32 = decryptSecret(totpData.encryptedSecret, getTotpEncryptionKey());
-    const digitsOnly = rawCode.replace(/\D/g, "");
-    let valid = false;
-    let usedRecoveryCode = false;
-    let nextStep = totpData.lastUsedStep ?? null;
-    let nextRecoveryCodes = totpData.recoveryCodes || [];
-
-    if (/^\d{6}$/.test(rawCode) || (digitsOnly.length === 6 && !/[a-zA-Z]/.test(rawCode))) {
-      const check = verifyTotpCode({
-        secretBase32,
-        token: digitsOnly,
-        window: 1,
-        lastUsedStep: totpData.lastUsedStep ?? null,
-      });
-      if (check.valid) {
-        valid = true;
-        nextStep = check.matchedStep;
-      } else if (check.replayed) {
-        throw new HttpsError(
-          "invalid-argument",
-          "This authenticator code was already used. Wait for the next code.",
-        );
-      }
-    } else {
-      const recCheck = consumeRecoveryCode(
-        rawCode,
-        totpData.recoveryCodes || [],
-        getTotpEncryptionKey(),
-      );
-      if (recCheck.valid) {
-        valid = true;
-        usedRecoveryCode = true;
-        nextRecoveryCodes = recCheck.updatedCodes;
-      }
-    }
-
-    if (!valid) {
-      const nextAttempts = Number(totpData.attempts || 0) + 1;
-      const shouldLock = nextAttempts >= TOTP_MAX_ATTEMPTS;
-      await totpDocRef.update({
-        attempts: nextAttempts,
-        lockedUntil: shouldLock ? nowMs + TOTP_LOCKOUT_MS : null,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-      throw new HttpsError(
-        "invalid-argument",
-        "Incorrect verification code. Check your authenticator app and try again.",
-      );
-    }
-
-    const authTime = Number(request.auth?.token?.auth_time || Math.floor(nowMs / 1000));
-    await totpDocRef.update({
-      attempts: 0,
-      lockedUntil: null,
-      lastUsedStep: nextStep,
-      recoveryCodes: nextRecoveryCodes,
-      lastVerifiedAuthTime: authTime,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
-
-    const remainingRecoveryCodes = Array.isArray(nextRecoveryCodes)
-      ? nextRecoveryCodes.filter((c) => !c?.used).length
-      : 0;
-
-    return {
-      verified: true,
-      usedRecoveryCode,
-      remainingRecoveryCodes,
-      verifiedAuthTime: authTime,
-    };
-  },
-);
-
-export const disableTotp = onCall(
-  { cors: true, secrets: ALL_PIN_SECRETS },
-  async (request) => {
-    const uid = request.auth?.uid;
-    if (!uid) {
-      throw new HttpsError("unauthenticated", "Sign in required to manage 2FA.");
-    }
-
-    const totpDocRef = db
-      .collection("users")
-      .doc(uid)
-      .collection("private_security")
-      .doc("totp");
-    const totpSnap = await totpDocRef.get();
-
-    const code = String(request.data?.code || "").trim();
-    const authTime = Number(request.auth?.token?.auth_time || 0);
-    const nowSec = Math.floor(Date.now() / 1000);
-    const recentlyReauthenticated = authTime > 0 && nowSec - authTime <= TOTP_REAUTH_WINDOW_SECONDS;
-
-    let authorized = recentlyReauthenticated;
-    if (!authorized && code && totpSnap.exists && totpSnap.data()?.encryptedSecret) {
-      const totpData = totpSnap.data() || {};
-      const secretBase32 = decryptSecret(totpData.encryptedSecret, getTotpEncryptionKey());
-      const digitsOnly = code.replace(/\D/g, "");
-      if (digitsOnly.length === 6 && !/[a-zA-Z]/.test(code)) {
-        authorized = verifyTotpCode({ secretBase32, token: digitsOnly, window: 1 }).valid;
-      } else {
-        authorized = consumeRecoveryCode(
-          code,
-          totpData.recoveryCodes || [],
-          getTotpEncryptionKey(),
-        ).valid;
-      }
-      if (!authorized) {
-        throw new HttpsError("invalid-argument", "Incorrect authenticator code.");
-      }
-    }
-
-    if (!authorized) {
-      throw new HttpsError(
-        "failed-precondition",
-        "REAUTH_REQUIRED: Please enter your current 6-digit authenticator code or confirm your password to disable 2FA.",
-      );
-    }
-
-    await Promise.all([
-      totpDocRef.delete().catch(() => { }),
-      db.collection("users").doc(uid).set(
-        {
-          twoFactorEnabled: false,
-          twoFactor: false,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      ),
-      db.collection("users").doc(uid).collection("preferences").doc(uid).set(
-        { twoFactor: false },
-        { merge: true },
-      ),
-    ]);
-
-    await notifyUserSafe({
-      uid,
-      title: "Two-Factor Authentication Disabled",
-      message: "Authenticator 2FA was turned off on your PayWaka account. Re-enable it anytime in Settings.",
-      type: "alert",
-      category: "security",
-      details: "Authenticator removed",
-      link: "/settings",
-    });
-
-    return { status: "disabled" };
-  },
-);
-
-// =========================================================================
-// ADMIN PUSH & IN-APP NOTIFICATION CAMPAIGNS
-// =========================================================================
-
-async function assertAdminCaller(request, requiredPermission = "notifications:send") {
-  return await verifyAdmin(request, requiredPermission);
-}
-
-export const adminSendNotification = onCall({ cors: true }, async (request) => {
-  const adminUid = await assertAdminCaller(request);
-  const {
-    targetMode = "all",
-    targetIdentifier = "",
-    title = "",
-    message = "",
-    type = "info",
-    details = "",
-    link = "/Notifications",
-    sendPush = true,
-    testToSelf = false,
-  } = request.data || {};
-
-  const cleanTitle = String(title || "").trim();
-  const cleanMessage = String(message || "").trim();
-  const cleanDetails = String(details || "").trim();
-  const cleanType = ["info", "success", "alert", "promo"].includes(String(type))
-    ? String(type)
-    : "info";
-  const cleanLink = String(link || "/Notifications").trim();
-  const isSelfTest = Boolean(testToSelf);
-  const resolvedMode = isSelfTest ? "single" : targetMode;
-
-  if (!cleanTitle || cleanTitle.length > 80) {
-    throw new HttpsError("invalid-argument", "Notification title is required (1–80 characters).");
-  }
-  if (!cleanMessage || cleanMessage.length > 500) {
-    throw new HttpsError("invalid-argument", "Notification message is required (1–500 characters).");
-  }
-  if (cleanDetails.length > 300) {
-    throw new HttpsError("invalid-argument", "Optional details must be 300 characters or fewer.");
-  }
-  if (cleanLink && !cleanLink.startsWith("/")) {
-    throw new HttpsError("invalid-argument", "Deep-link path must start with '/'.");
-  }
-  if (!isSelfTest && !["single", "all", "marketing_opted_in"].includes(targetMode)) {
-    throw new HttpsError("invalid-argument", "Invalid targetMode.");
-  }
-
-  let targetUids = [];
-  if (isSelfTest) {
-    targetUids = [adminUid];
-  } else if (targetMode === "single") {
-    const ident = String(targetIdentifier || "").trim();
-    if (!ident) {
-      throw new HttpsError("invalid-argument", "Please provide a recipient email or UID.");
-    }
-    if (ident.includes("@")) {
-      const lowerIdent = ident.toLowerCase();
-      const canonAttempt = validateAndCanonicalizeEmail(lowerIdent, {
-        allowPlusInCanonicalLookup: true,
-      });
-      let userSnap = await db.collection("users").where("userEmail", "==", ident).limit(1).get();
-      if (userSnap.empty && lowerIdent !== ident) {
-        userSnap = await db.collection("users").where("userEmail", "==", lowerIdent).limit(1).get();
-      }
-      if (userSnap.empty && canonAttempt.valid) {
-        userSnap = await db
-          .collection("users")
-          .where("canonicalEmail", "==", canonAttempt.canonicalEmail)
-          .limit(1)
-          .get();
-      }
-      if (userSnap.empty) {
-        userSnap = await db.collection("users").where("email", "==", lowerIdent).limit(1).get();
-      }
-      if (userSnap.empty) {
-        throw new HttpsError("not-found", `No user found matching email "${ident}".`);
-      }
-      targetUids = [userSnap.docs[0].id];
-    } else {
-      const uidSnap = await db.collection("users").doc(ident).get();
-      if (!uidSnap.exists) {
-        throw new HttpsError("not-found", `No user found with UID "${ident}".`);
-      }
-      targetUids = [uidSnap.id];
-    }
-  } else if (targetMode === "marketing_opted_in") {
-    const snap = await db.collection("users").get();
-    targetUids = snap.docs
-      .filter((d) => {
-        const data = d.data() || {};
-        const optedIn = data.marketingOptIn === true || data.marketingEmails === true;
-        return optedIn && data.notificationsEnabled !== false;
-      })
-      .map((d) => d.id);
-  } else {
-    const snap = await db.collection("users").get();
-    targetUids = snap.docs.map((d) => d.id);
-  }
-
-  if (targetUids.length === 0) {
-    throw new HttpsError("failed-precondition", "No matching recipients found for this audience.");
-  }
-
-  const campaignRef = db.collection("admin_notification_campaigns").doc();
-  const dispatchStats = await dispatchBulkNotifications({
-    db,
-    admin,
-    getMessaging,
-    logger,
-    targetUids,
-    sendPush: Boolean(sendPush),
-    payload: {
-      title: cleanTitle,
-      message: cleanMessage,
-      details: cleanDetails,
-      type: cleanType,
-      category: cleanType === "promo" ? "promo" : "announcement",
-      link: cleanLink || "/Notifications",
-      source: "admin",
-      metadata: {
-        campaignId: campaignRef.id,
-        sentBy: adminUid,
-        targetMode: isSelfTest ? "self_test" : resolvedMode,
-      },
-    },
-  });
-
-  await Promise.all([
-    campaignRef.set({
-      title: cleanTitle,
-      message: cleanMessage,
-      details: cleanDetails,
-      type: cleanType,
-      link: cleanLink || "/Notifications",
-      targetMode: isSelfTest ? "self_test" : resolvedMode,
-      targetIdentifier: isSelfTest
-        ? adminUid
-        : targetMode === "single"
-          ? String(targetIdentifier).trim()
-          : null,
-      sendPush: Boolean(sendPush),
-      recipientCount: dispatchStats.recipientCount,
-      pushSuccessCount: dispatchStats.pushSuccessCount,
-      pushFailureCount: dispatchStats.pushFailureCount,
-      sentBy: adminUid,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-    }),
-    db.collection("admin_audit_logs").add({
-      action: isSelfTest ? "ADMIN_TEST_PUSH" : "ADMIN_SEND_NOTIFICATION",
-      adminUid,
-      campaignId: campaignRef.id,
-      targetMode: isSelfTest ? "self_test" : resolvedMode,
-      recipientCount: dispatchStats.recipientCount,
-      title: cleanTitle,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-    }),
-  ]);
-
-  return {
-    status: "success",
-    campaignId: campaignRef.id,
-    ...dispatchStats,
-  };
+const totpEndpoints = createTotpEndpoints({
+  db,
+  admin,
+  ALL_PIN_SECRETS,
+  TOTP_ENCRYPTION_KEY_SECRET,
+  getTotpEncryptionKey,
+  notifyUserSafe,
 });
 
-export const adminGetNotificationHistory = onCall({ cors: true }, async (request) => {
-  await assertAdminCaller(request);
-  const snap = await db
-    .collection("admin_notification_campaigns")
-    .orderBy("createdAt", "desc")
-    .limit(25)
-    .get();
+export const initTotpSetup = totpEndpoints.initTotpSetup;
+export const confirmTotpEnrollment = totpEndpoints.confirmTotpEnrollment;
+export const verifyTotpLoginCode = totpEndpoints.verifyTotpLoginCode;
+export const disableTotp = totpEndpoints.disableTotp;
 
-  const campaigns = snap.docs.map((d) => {
-    const data = d.data() || {};
-    return {
-      id: d.id,
-      ...data,
-      createdAt: data.createdAt?.toDate?.()?.toISOString() || null,
-    };
-  });
-
-  return { status: "success", campaigns };
-});
+// Admin notifications moved to ./admin/adminEndpoints.js
 
 // =========================================================================
 // ACCOUNT RECOVERY & ON-BRAND PASSWORD RESET
@@ -13916,726 +13523,185 @@ function getResendClient() {
   return apiKey ? new Resend(apiKey) : null;
 }
 
-function getResendFromAddress() {
-  return process.env.RESEND_FROM_EMAIL || "PayWaka Security <onboarding@resend.dev>";
+export function reportOperationalError(context, err, meta = {}) {
+  const safeMsg = String(err?.message || err || "Unknown error").slice(0, 500);
+  const stack = typeof err?.stack === "string" ? err.stack : safeMsg;
+  logger.error(`[ErrorReport] ${context}: ${safeMsg}`, {
+    "@type": "type.googleapis.com/google.devtools.clouderrorreporting.v1beta1.ReportedErrorEvent",
+    severity: "ERROR",
+    context,
+    message: safeMsg,
+    stack_trace: stack,
+    ...meta,
+  });
 }
 
-function resolveSafeAppOrigin(requestedOrigin) {
-  const fallbackOrigin = "https://paywaka.com";
-  if (!requestedOrigin || typeof requestedOrigin !== "string") {
-    return fallbackOrigin;
+async function notifyAdminLowClubKonnectFloat({ category, requestId, rawStatus } = {}) {
+  const cooldownMs = 6 * 60 * 60 * 1000;
+  const cacheRef = db.collection("system_cache").doc("clubkonnect_low_balance_alert");
+  const nowMs = Date.now();
+  const snap = await cacheRef.get().catch(() => null);
+  const lastAlertMs = Number(snap?.data()?.lastAlertAtMs || 0);
+  if (lastAlertMs && nowMs - lastAlertMs < cooldownMs) {
+    return { skipped: true, reason: "cooldown" };
   }
+
+  await cacheRef.set(
+    {
+      lastAlertAtMs: nowMs,
+      lastCategory: String(category || ""),
+      lastRequestId: String(requestId || ""),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    },
+    { merge: true },
+  );
+
+  const resend = getResendClient();
+  const from = getResendFromAddress();
+  if (!resend || !from) return { sent: false };
+  const replyTo = getResendReplyTo();
+  const to = String(process.env.PADI_ADMIN_EMAIL || ADMIN_REPORT_EMAIL || "support@paywakaapp.com").trim();
+  const { error } = await resend.emails.send({
+    from,
+    ...(replyTo ? { replyTo } : {}),
+    to,
+    subject: "URGENT: ClubKonnect Reseller Float Low / Insufficient Balance",
+    text: [
+      "ClubKonnect returned an insufficient float / low balance response.",
+      "",
+      `Category: ${category || "Unknown"}`,
+      `Request Ref: ${requestId || "Unknown"}`,
+      `Provider Status: ${rawStatus || "INSUFFICIENT_BALANCE"}`,
+      "",
+      "Please top up your ClubKonnect reseller wallet immediately.",
+    ].join("\n"),
+  });
+  if (error) {
+    logger.warn("[ClubKonnectAlert] Resend error:", error);
+    return { sent: false };
+  }
+  return { sent: true };
+}
+
+export function getResendFromAddress() {
+  const configured = String(process.env.RESEND_FROM_EMAIL || "").trim();
+  const fallback = "PayWaka <noreply@paywakaapp.com>";
+  if (!configured) {
+    return fallback;
+  }
+  if (
+    process.env.FUNCTIONS_EMULATOR !== "true" &&
+    !/@paywakaapp\.com>?$/i.test(configured)
+  ) {
+    logger.warn(
+      `[Resend] Configured RESEND_FROM_EMAIL ("${configured}") does not use @paywakaapp.com; falling back to verified paywakaapp.com sender.`,
+    );
+    return fallback;
+  }
+  return configured;
+}
+
+export function getResendReplyTo() {
+  return String(process.env.RESEND_REPLY_TO || "").trim() || "support@paywakaapp.com";
+}
+
+function getConfiguredAppBaseUrl() {
+  const raw = String(process.env.APP_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (!raw) return null;
   try {
-    const parsed = new URL(requestedOrigin);
-    const hostname = parsed.hostname.toLowerCase();
-    const isProdOrigin =
-      parsed.protocol === "https:" &&
-      (hostname === "paywaka.com" ||
-        hostname === "www.paywaka.com" ||
-        hostname === "vtu-site-43118.web.app" ||
-        hostname === "vtu-site-43118.firebaseapp.com" ||
-        hostname.endsWith(".netlify.app"));
-    const isDevOrigin =
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      (hostname === "localhost" ||
-        hostname === "127.0.0.1" ||
-        hostname.startsWith("192.168.") ||
-        hostname.startsWith("10."));
-    if (isProdOrigin || isDevOrigin) {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
       return parsed.origin;
     }
   } catch {
-    // Fallback to production origin
+    logger.error(`[AppConfig] Invalid APP_BASE_URL value: "${raw}"`);
   }
-  return fallbackOrigin;
+  return null;
 }
 
-export const requestPasswordResetEmail = onCall(
-  { cors: true, secrets: [RESEND_API_KEY] },
-  async (request) => {
-    const rawEmail = String(request.data?.email || "").trim().toLowerCase();
-    const portal =
-      String(request.data?.portal || "customer").toLowerCase() === "merchant"
-        ? "merchant"
-        : "customer";
+export function resolveSafeAppOrigin(requestedOrigin) {
+  const configuredBaseUrl = getConfiguredAppBaseUrl();
+  const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
 
-    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Please enter a valid email address.",
-      );
-    }
-
-    const nowMs = Date.now();
-    const emailHash = crypto.createHash("sha256").update(rawEmail).digest("hex");
-    const rateRef = db.collection("password_reset_rate_limits").doc(emailHash);
-    const rateSnap = await rateRef.get();
-    const rateData = rateSnap.exists ? rateSnap.data() || {} : {};
-
-    const lastRequestedAt = Number(rateData.lastRequestedAt || 0);
-    if (lastRequestedAt && nowMs - lastRequestedAt < PASSWORD_RESET_COOLDOWN_MS) {
-      const waitSec = Math.max(
-        1,
-        Math.ceil((PASSWORD_RESET_COOLDOWN_MS - (nowMs - lastRequestedAt)) / 1000),
-      );
-      throw new HttpsError(
-        "resource-exhausted",
-        `Please wait ${waitSec}s before requesting another recovery email.`,
-      );
-    }
-
-    const recentTimestamps = (
-      Array.isArray(rateData.recentTimestamps) ? rateData.recentTimestamps : []
-    ).filter((ts) => Number.isFinite(Number(ts)) && nowMs - Number(ts) < PASSWORD_RESET_WINDOW_MS);
-
-    if (recentTimestamps.length >= PASSWORD_RESET_MAX_PER_HOUR) {
-      throw new HttpsError(
-        "resource-exhausted",
-        "Too many recovery attempts for this email. Please try again in an hour.",
-      );
-    }
-
-    recentTimestamps.push(nowMs);
-    await rateRef.set(
-      {
-        lastRequestedAt: nowMs,
-        recentTimestamps,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      },
-      { merge: true },
-    );
-
-    let userRecord = null;
-    try {
-      userRecord = await admin.auth().getUserByEmail(rawEmail);
-    } catch (lookupErr) {
-      if (lookupErr?.code === "auth/user-not-found") {
-        // Anti-enumeration: uniform delay and identical success shape
-        await new Promise((resolve) => setTimeout(resolve, 120));
-        logger.info(`[PasswordReset] Recovery requested for unregistered email hash ${emailHash.slice(0, 12)}`);
-        return { status: "sent", cooldownSeconds: 60 };
-      }
-      throw lookupErr;
-    }
-
-    if (userRecord.disabled) {
-      await new Promise((resolve) => setTimeout(resolve, 120));
-      return { status: "sent", cooldownSeconds: 60 };
-    }
-
-    const providerIds = (userRecord.providerData || []).map((p) => p.providerId);
-    const isGoogleOnly =
-      providerIds.includes("google.com") && !providerIds.includes("password");
-
-    const userSnap = await db.collection("users").doc(userRecord.uid).get().catch(() => null);
-    const userData = userSnap?.exists ? userSnap.data() || {} : {};
-    const displayName =
-      userData.firstName ||
-      userData.userName ||
-      userRecord.displayName ||
-      rawEmail.split("@")[0] ||
-      "there";
-
-    const appOrigin = resolveSafeAppOrigin(
-      request.data?.origin || request.rawRequest?.headers?.origin,
-    );
-    const firebaseResetLink = await admin.auth().generatePasswordResetLink(rawEmail);
-    const parsedFirebaseLink = new URL(firebaseResetLink);
-    const oobCode = parsedFirebaseLink.searchParams.get("oobCode");
-    if (!oobCode) {
-      throw new HttpsError("internal", "Unable to generate a secure reset token.");
-    }
-
-    const inAppResetUrl = `${appOrigin}/auth/reset-password?mode=resetPassword&oobCode=${encodeURIComponent(
-      oobCode,
-    )}&portal=${encodeURIComponent(portal)}`;
-
-    await rateRef.set(
-      {
-        uid: userRecord.uid,
-        lastResetRequestedAt: nowMs,
-        portal,
-        appOrigin,
-      },
-      { merge: true },
-    );
-
-    const requestTime = new Date().toLocaleString("en-GB", {
-      timeZone: "Africa/Lagos",
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-
-    const resend = getResendClient();
-    const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-
-    if (resend) {
+  if (isEmulator) {
+    if (requestedOrigin && typeof requestedOrigin === "string") {
       try {
-        const { error } = await resend.emails.send({
-          from: getResendFromAddress(),
-          to: rawEmail,
-          subject: "Reset your PayWaka password",
-          html: getPasswordResetEmailHtml({
-            displayName,
-            email: rawEmail,
-            resetUrl: inAppResetUrl,
-            requestTime,
-            isGoogleOnly,
-            portal,
-          }),
-          attachments: [getPaywakaLogoAttachment()],
-        });
-        if (error) {
-          logger.error("[PasswordReset] Resend returned error:", error);
-          if (!isEmulator) {
-            throw new HttpsError(
-              "unavailable",
-              "Unable to send recovery email right now. Please try again shortly.",
-            );
-          }
+        const parsed = new URL(requestedOrigin);
+        const hostname = parsed.hostname.toLowerCase();
+        const isDevOrigin =
+          (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+          (hostname === "localhost" ||
+            hostname === "127.0.0.1" ||
+            hostname.startsWith("192.168.") ||
+            hostname.startsWith("10."));
+        if (isDevOrigin) {
+          return parsed.origin;
         }
-      } catch (mailErr) {
-        logger.error("[PasswordReset] Email dispatch failed:", mailErr);
-        if (!isEmulator) {
-          throw new HttpsError(
-            "unavailable",
-            "Unable to send recovery email right now. Please try again shortly.",
-          );
-        }
+      } catch {
+        // Fallback below
       }
-    } else if (!isEmulator) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Email delivery service is not configured.",
-      );
     }
+    return configuredBaseUrl || "http://localhost:8080";
+  }
 
-    if (isEmulator) {
-      logger.info(`[PasswordReset Emulator Link] ${rawEmail} -> ${inAppResetUrl}`);
+  if (configuredBaseUrl) {
+    return configuredBaseUrl;
+  }
+
+  logger.error("[AppConfig] APP_BASE_URL is not configured in production.");
+  if (requestedOrigin && typeof requestedOrigin === "string") {
+    try {
+      const parsed = new URL(requestedOrigin);
+      const hostname = parsed.hostname.toLowerCase();
+      const isAllowedProdOrigin =
+        parsed.protocol === "https:" &&
+        (hostname === "paywakaapp.com" ||
+          hostname === "www.paywakaapp.com" ||
+          hostname === "vtu-site-43118.web.app" ||
+          hostname === "vtu-site-43118.firebaseapp.com");
+      if (isAllowedProdOrigin) {
+        return parsed.origin;
+      }
+    } catch {
+      // Throw below
     }
+  }
+  throw new Error("APP_BASE_URL is not configured.");
+}
 
-    return { status: "sent", cooldownSeconds: 60 };
-  },
-);
+const passwordResetEndpoints = createPasswordResetEndpoints({
+  db,
+  admin,
+  RESEND_API_KEY,
+  getResendClient,
+  getResendFromAddress,
+  getResendReplyTo,
+  getPaywakaLogoAttachment,
+  resolveSafeAppOrigin,
+  notifyUserSafe,
+});
 
-export const notifyPasswordResetCompleted = onCall(
-  { cors: true, secrets: [RESEND_API_KEY] },
-  async (request) => {
-    const rawEmail = String(request.data?.email || "").trim().toLowerCase();
-    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-      return { status: "ignored" };
-    }
-
-    const emailHash = crypto.createHash("sha256").update(rawEmail).digest("hex");
-    const rateRef = db.collection("password_reset_rate_limits").doc(emailHash);
-    const rateSnap = await rateRef.get();
-    if (!rateSnap.exists) {
-      return { status: "ignored" };
-    }
-
-    const rateData = rateSnap.data() || {};
-    const uid = rateData.uid;
-    const lastResetRequestedAt = Number(rateData.lastResetRequestedAt || 0);
-    const alreadyNotifiedAt = Number(rateData.completionNotifiedForRequestAt || 0);
-
-    if (
-      !uid ||
-      !lastResetRequestedAt ||
-      Date.now() - lastResetRequestedAt > 90 * 60 * 1000 ||
-      alreadyNotifiedAt === lastResetRequestedAt
-    ) {
-      return { status: "ignored" };
-    }
-
-    await rateRef.set(
-      {
-        completionNotifiedForRequestAt: lastResetRequestedAt,
-        completedAt: admin.firestore.FieldValue.serverTimestamp(),
-      },
-      { merge: true },
-    );
-
-    const userSnap = await db.collection("users").doc(uid).get().catch(() => null);
-    const userData = userSnap?.exists ? userSnap.data() || {} : {};
-    const displayName = userData.firstName || userData.userName || "there";
-    const appOrigin = resolveSafeAppOrigin(rateData.appOrigin);
-    const loginPath = rateData.portal === "merchant" ? "/merchant/login" : "/auth/login";
-    const loginUrl = `${appOrigin}${loginPath}`;
-
-    await Promise.allSettled([
-      notifyUserSafe({
-        uid,
-        title: "Account Password Reset",
-        message:
-          "Your PayWaka account password was recently changed. If this wasn't you, secure your account immediately.",
-        type: "alert",
-        category: "security",
-        details: "Password reset completed via recovery link",
-        link: "/settings",
-        sendPush: true,
-      }),
-      db.collection("admin_audit_logs").doc().set({
-        uid,
-        action: "PASSWORD_RESET_COMPLETED",
-        timestamp: admin.firestore.FieldValue.serverTimestamp(),
-      }),
-    ]);
-
-    const resend = getResendClient();
-    if (resend) {
-      const eventTime = new Date().toLocaleString("en-GB", {
-        timeZone: "Africa/Lagos",
-        dateStyle: "medium",
-        timeStyle: "short",
-      });
-      await resend.emails
-        .send({
-          from: getResendFromAddress(),
-          to: rawEmail,
-          subject: "Your PayWaka password was changed",
-          html: getPasswordChangedEmailHtml({
-            displayName,
-            email: rawEmail,
-            eventTime,
-            loginUrl,
-          }),
-          attachments: [getPaywakaLogoAttachment()],
-        })
-        .catch((err) => {
-          logger.warn("[PasswordReset] Confirmation email warning:", err?.message || err);
-        });
-    }
-
-    return { status: "notified" };
-  },
-);
+export const requestPasswordResetEmail = passwordResetEndpoints.requestPasswordResetEmail;
+export const notifyPasswordResetCompleted = passwordResetEndpoints.notifyPasswordResetCompleted;
 
 // =========================================================================
 // ANTI-DUPLICATE EMAIL AVAILABILITY & ON-BRAND EMAIL VERIFICATION
 // =========================================================================
 
-const EMAIL_VERIFY_COOLDOWN_MS = 45 * 1000;
-const EMAIL_VERIFY_WINDOW_MS = 60 * 60 * 1000;
-const EMAIL_VERIFY_MAX_PER_HOUR = 8;
-
-export const checkCanonicalEmailAvailability = onCall({ cors: true }, async (request) => {
-  const rawEmail = String(request.data?.email || "").trim();
-  const emailCheck = validateAndCanonicalizeEmail(rawEmail);
-
-  if (!emailCheck.valid) {
-    throw new HttpsError("invalid-argument", emailCheck.message, {
-      code: emailCheck.code,
-    });
-  }
-
-  const callerUid = request.auth?.uid || null;
-  const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
-
-  // 1. Atomic canonical lock lookup
-  const lockSnap = await db.collection("unique_emails").doc(canonicalHash).get();
-  if (lockSnap.exists && lockSnap.data()?.uid && lockSnap.data().uid !== callerUid) {
-    throw new HttpsError(
-      "already-exists",
-      "An account associated with this email address already exists. Please sign in to your existing account.",
-      { code: "DUPLICATE_CANONICAL_EMAIL" },
-    );
-  }
-
-  // 2. Fallback scan against legacy user docs before unique_emails backfill
-  const [canonUsers, emailUsers, userEmailUsers] = await Promise.all([
-    db.collection("users").where("canonicalEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
-    db.collection("users").where("email", "==", emailCheck.canonicalEmail).limit(2).get(),
-    db.collection("users").where("userEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
-  ]);
-
-  const conflictDoc = [...canonUsers.docs, ...emailUsers.docs, ...userEmailUsers.docs].find(
-    (d) => d.id !== callerUid,
-  );
-  if (conflictDoc) {
-    throw new HttpsError(
-      "already-exists",
-      "An account associated with this email address already exists. Please sign in to your existing account.",
-      { code: "DUPLICATE_CANONICAL_EMAIL" },
-    );
-  }
-
-  // 3. Check Firebase Auth for the canonical primary address as well
-  try {
-    const existingAuthUser = await admin.auth().getUserByEmail(emailCheck.canonicalEmail);
-    if (existingAuthUser && existingAuthUser.uid !== callerUid) {
-      throw new HttpsError(
-        "already-exists",
-        "An account associated with this email address already exists. Please sign in to your existing account.",
-        { code: "DUPLICATE_CANONICAL_EMAIL" },
-      );
-    }
-  } catch (authErr) {
-    if (authErr instanceof HttpsError) throw authErr;
-    if (authErr?.code !== "auth/user-not-found") {
-      logger.warn("[EmailCheck] Auth lookup warning:", authErr?.message || authErr);
-    }
-  }
-
-  return {
-    available: true,
-    normalizedEmail: emailCheck.normalizedEmail,
-    canonicalEmail: emailCheck.canonicalEmail,
-  };
+const emailAuthEndpoints = createEmailAuthEndpoints({
+  db,
+  admin,
+  RESEND_API_KEY,
+  getResendClient,
+  getResendFromAddress,
+  getResendReplyTo,
+  getPaywakaLogoAttachment,
+  resolveSafeAppOrigin,
 });
 
-/**
- * Seamlessly reconciles a Google OAuth sign-in / sign-up with any existing
- * PayWaka user account sharing the same canonical email (including email/password
- * users or Gmail dot-alias variants). Preserves the existing user's UID, wallet,
- * referrals, and roles instead of creating duplicate accounts.
- */
-export const reconcileGoogleOAuthAccount = onCall({ cors: true }, async (request) => {
-  const callerUid = request.auth?.uid;
-  if (!callerUid) {
-    throw new HttpsError("unauthenticated", "Authentication required to reconcile Google account.");
-  }
-
-  let callerRecord = null;
-  try {
-    callerRecord = await admin.auth().getUser(callerUid);
-  } catch (err) {
-    throw new HttpsError("not-found", "Authenticated account could not be resolved.");
-  }
-
-  const rawEmail = String(callerRecord?.email || request.data?.email || "").trim();
-  const emailCheck = validateAndCanonicalizeEmail(rawEmail);
-  if (!emailCheck.valid) {
-    throw new HttpsError("invalid-argument", emailCheck.message, {
-      code: emailCheck.code,
-    });
-  }
-
-  const canonicalHash = computeCanonicalEmailHash(emailCheck.canonicalEmail);
-  const callerProviders = Array.isArray(callerRecord.providerData)
-    ? callerRecord.providerData.map((p) => p?.providerId).filter(Boolean)
-    : [];
-  const hasGoogleProvider = callerProviders.includes("google.com");
-
-  // 1. Check if callerUid already has a Firestore profile
-  const callerDocRef = db.collection("users").doc(callerUid);
-  const callerDocSnap = await callerDocRef.get();
-  if (callerDocSnap.exists) {
-    const existingData = callerDocSnap.data() || {};
-    await Promise.allSettled([
-      db.collection("unique_emails").doc(canonicalHash).set(
-        {
-          uid: callerUid,
-          canonicalEmail: emailCheck.canonicalEmail,
-          rawEmail: emailCheck.normalizedEmail,
-          domain: emailCheck.canonicalDomain,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      ),
-      callerDocRef.set(
-        {
-          canonicalEmail: existingData.canonicalEmail || emailCheck.canonicalEmail,
-          canonicalEmailHash: existingData.canonicalEmailHash || canonicalHash,
-          ...(hasGoogleProvider
-            ? { authProviders: admin.firestore.FieldValue.arrayUnion("google.com") }
-            : {}),
-          ...(!existingData.userPhoto && callerRecord.photoURL
-            ? { userPhoto: callerRecord.photoURL }
-            : {}),
-        },
-        { merge: true },
-      ),
-    ]);
-    return {
-      status: "existing_same_uid",
-      uid: callerUid,
-      normalizedEmail: emailCheck.normalizedEmail,
-      canonicalEmail: emailCheck.canonicalEmail,
-    };
-  }
-
-  // 2. Locate any existing owner of this canonical email (unique_emails lock, users docs, or Auth primary email)
-  let existingUid = null;
-  const lockSnap = await db.collection("unique_emails").doc(canonicalHash).get();
-  if (lockSnap.exists && lockSnap.data()?.uid && lockSnap.data().uid !== callerUid) {
-    existingUid = lockSnap.data().uid;
-  }
-
-  if (!existingUid) {
-    const [canonUsers, emailUsers, userEmailUsers] = await Promise.all([
-      db.collection("users").where("canonicalEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
-      db.collection("users").where("email", "==", emailCheck.canonicalEmail).limit(2).get(),
-      db.collection("users").where("userEmail", "==", emailCheck.canonicalEmail).limit(2).get(),
-    ]);
-    const matchDoc = [...canonUsers.docs, ...emailUsers.docs, ...userEmailUsers.docs].find(
-      (d) => d.id !== callerUid,
-    );
-    if (matchDoc) {
-      existingUid = matchDoc.id;
-    }
-  }
-
-  if (!existingUid) {
-    try {
-      const authPrimary = await admin.auth().getUserByEmail(emailCheck.canonicalEmail);
-      if (authPrimary && authPrimary.uid !== callerUid) {
-        existingUid = authPrimary.uid;
-      }
-    } catch (authErr) {
-      if (authErr?.code !== "auth/user-not-found") {
-        logger.warn("[GoogleReconcile] Auth primary lookup warning:", authErr?.message || authErr);
-      }
-    }
-  }
-
-  // 3. Reconcile transient Google Auth UID into the existing PayWaka user account
-  if (existingUid && existingUid !== callerUid) {
-    if (!callerRecord.emailVerified && !hasGoogleProvider) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Your Google email must be verified before linking to an existing PayWaka account.",
-      );
-    }
-
-    let existingAuth = null;
-    try {
-      existingAuth = await admin.auth().getUser(existingUid);
-    } catch (lookupErr) {
-      logger.warn("[GoogleReconcile] Existing Auth UID lookup failed:", lookupErr?.message || lookupErr);
-    }
-
-    // Delete transient Auth user first so no orphaned duplicate UID remains
-    await admin.auth().deleteUser(callerUid).catch((delErr) => {
-      logger.warn("[GoogleReconcile] Transient Auth delete warning:", delErr?.message || delErr);
-    });
-
-    if (existingAuth) {
-      const authUpdates = {};
-      if (!existingAuth.emailVerified) authUpdates.emailVerified = true;
-      if (!existingAuth.displayName && callerRecord.displayName) {
-        authUpdates.displayName = callerRecord.displayName;
-      }
-      if (!existingAuth.photoURL && callerRecord.photoURL) {
-        authUpdates.photoURL = callerRecord.photoURL;
-      }
-      if (Object.keys(authUpdates).length > 0) {
-        await admin.auth().updateUser(existingUid, authUpdates).catch((updErr) => {
-          logger.warn("[GoogleReconcile] Auth update warning:", updErr?.message || updErr);
-        });
-      }
-    }
-
-    const existingUserRef = db.collection("users").doc(existingUid);
-    const existingUserSnap = await existingUserRef.get();
-    const existingUserData = existingUserSnap.exists ? existingUserSnap.data() || {} : {};
-
-    const rawName = String(callerRecord.displayName || "").trim();
-    const nameParts = rawName.split(/\s+/).filter(Boolean);
-
-    await Promise.allSettled([
-      db.collection("unique_emails").doc(canonicalHash).set(
-        {
-          uid: existingUid,
-          canonicalEmail: emailCheck.canonicalEmail,
-          rawEmail: existingUserData.userEmail || emailCheck.normalizedEmail,
-          domain: emailCheck.canonicalDomain,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      ),
-      existingUserRef.set(
-        {
-          canonicalEmail: emailCheck.canonicalEmail,
-          canonicalEmailHash: canonicalHash,
-          authProviders: admin.firestore.FieldValue.arrayUnion("google.com"),
-          ...(!existingUserData.userPhoto && callerRecord.photoURL
-            ? { userPhoto: callerRecord.photoURL }
-            : {}),
-          ...(!existingUserData.firstName && nameParts[0] ? { firstName: nameParts[0] } : {}),
-          ...(!existingUserData.lastName && nameParts.length > 1
-            ? { lastName: nameParts.slice(1).join(" ") }
-            : {}),
-          lastLogin: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true },
-      ),
-      db.collection("admin_audit_logs").add({
-        action: "GOOGLE_OAUTH_RECONCILED_EXISTING_ACCOUNT",
-        targetUid: existingUid,
-        reconciledFromUid: callerUid,
-        canonicalEmailHash: canonicalHash,
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      }),
-    ]);
-
-    const customToken = await admin.auth().createCustomToken(existingUid, {
-      reconciledProvider: "google.com",
-    });
-
-    return {
-      status: "reconciled_existing",
-      uid: existingUid,
-      customToken,
-      normalizedEmail: emailCheck.normalizedEmail,
-      canonicalEmail: emailCheck.canonicalEmail,
-    };
-  }
-
-  // 4. Brand-new Google user: safe to initialize users/{callerUid}
-  return {
-    status: "new_user",
-    uid: callerUid,
-    normalizedEmail: emailCheck.normalizedEmail,
-    canonicalEmail: emailCheck.canonicalEmail,
-    canonicalHash,
-  };
-});
-
-export const requestEmailVerification = onCall(
-  { cors: true, secrets: [RESEND_API_KEY] },
-  async (request) => {
-    const uid = request.auth?.uid;
-    if (!uid) {
-      throw new HttpsError(
-        "unauthenticated",
-        "Please sign in before requesting an email verification link.",
-      );
-    }
-
-    const userRecord = await admin.auth().getUser(uid);
-    if (!userRecord?.email) {
-      throw new HttpsError(
-        "failed-precondition",
-        "This account does not have an email address attached.",
-      );
-    }
-
-    if (userRecord.emailVerified) {
-      return { status: "already_verified" };
-    }
-
-    const emailCheck = validateAndCanonicalizeEmail(userRecord.email, {
-      allowPlusInCanonicalLookup: true,
-    });
-    if (!emailCheck.valid && emailCheck.code === "DISPOSABLE_EMAIL_FORBIDDEN") {
-      throw new HttpsError("invalid-argument", emailCheck.message, {
-        code: emailCheck.code,
-      });
-    }
-
-    const nowMs = Date.now();
-    const rateRef = db.collection("email_verification_rate_limits").doc(uid);
-    const rateSnap = await rateRef.get();
-    const rateData = rateSnap.exists ? rateSnap.data() || {} : {};
-
-    const lastSentAt = Number(rateData.lastSentAt || 0);
-    if (lastSentAt && nowMs - lastSentAt < EMAIL_VERIFY_COOLDOWN_MS) {
-      const waitSec = Math.max(
-        1,
-        Math.ceil((EMAIL_VERIFY_COOLDOWN_MS - (nowMs - lastSentAt)) / 1000),
-      );
-      throw new HttpsError(
-        "resource-exhausted",
-        `Please wait ${waitSec}s before requesting another verification email.`,
-      );
-    }
-
-    const recentTimestamps = (
-      Array.isArray(rateData.recentTimestamps) ? rateData.recentTimestamps : []
-    ).filter((ts) => Number.isFinite(Number(ts)) && nowMs - Number(ts) < EMAIL_VERIFY_WINDOW_MS);
-
-    if (recentTimestamps.length >= EMAIL_VERIFY_MAX_PER_HOUR) {
-      throw new HttpsError(
-        "resource-exhausted",
-        "Too many verification emails requested. Please try again in an hour.",
-      );
-    }
-
-    recentTimestamps.push(nowMs);
-    await rateRef.set(
-      {
-        uid,
-        email: userRecord.email,
-        lastSentAt: nowMs,
-        recentTimestamps,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      },
-      { merge: true },
-    );
-
-    const userSnap = await db.collection("users").doc(uid).get().catch(() => null);
-    const userData = userSnap?.exists ? userSnap.data() || {} : {};
-    const displayName =
-      userData.firstName ||
-      userData.userName ||
-      userRecord.displayName ||
-      userRecord.email.split("@")[0] ||
-      "there";
-
-    const appOrigin = resolveSafeAppOrigin(
-      request.data?.origin || request.rawRequest?.headers?.origin,
-    );
-    const firebaseVerifyLink = await admin
-      .auth()
-      .generateEmailVerificationLink(userRecord.email, {
-        url: `${appOrigin}/auth/login`,
-      });
-    const parsedLink = new URL(firebaseVerifyLink);
-    const oobCode = parsedLink.searchParams.get("oobCode");
-    if (!oobCode) {
-      throw new HttpsError("internal", "Unable to generate verification token.");
-    }
-
-    const inAppVerifyUrl = `${appOrigin}/auth/action?mode=verifyEmail&oobCode=${encodeURIComponent(
-      oobCode,
-    )}`;
-
-    const requestTime = new Date().toLocaleString("en-GB", {
-      timeZone: "Africa/Lagos",
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-
-    const resend = getResendClient();
-    const isEmulator = process.env.FUNCTIONS_EMULATOR === "true";
-
-    if (resend) {
-      const { error } = await resend.emails.send({
-        from: getResendFromAddress(),
-        to: userRecord.email,
-        subject: "Verify your PayWaka email address",
-        html: getEmailVerificationHtml({
-          displayName,
-          email: userRecord.email,
-          verificationUrl: inAppVerifyUrl,
-          requestTime,
-        }),
-        attachments: [getPaywakaLogoAttachment()],
-      });
-
-      if (error) {
-        logger.error("[EmailVerify] Resend error:", error);
-        if (!isEmulator) {
-          throw new HttpsError(
-            "unavailable",
-            "Unable to send verification email right now. Please try again shortly.",
-          );
-        }
-      }
-    } else if (!isEmulator) {
-      throw new HttpsError("failed-precondition", "Email delivery service is not configured.");
-    }
-
-    if (isEmulator) {
-      logger.info(`[EmailVerify Emulator Link] ${userRecord.email} -> ${inAppVerifyUrl}`);
-    }
-
-    return {
-      status: "sent",
-      cooldownSeconds: Math.ceil(EMAIL_VERIFY_COOLDOWN_MS / 1000),
-    };
-  },
-);
+export const checkCanonicalEmailAvailability = emailAuthEndpoints.checkCanonicalEmailAvailability;
+export const reconcileGoogleOAuthAccount = emailAuthEndpoints.reconcileGoogleOAuthAccount;
+export const requestEmailVerification = emailAuthEndpoints.requestEmailVerification;
 
 // =============================================================================
 // PADI — AI DISPUTE TRIAGE & PRODUCT FEEDBACK ENDPOINTS
@@ -14648,191 +13714,78 @@ function getPadiService() {
       FLW_SECRET_KEY,
       verifyClubKonnectOrderStatus,
       refundPurchaseFundsCore: getCashbackService().refundPurchaseFundsCore,
+      reverseFailedWithdrawalOnce,
       notifyUserSafe,
       getResendClient,
       getResendFromAddress,
       getPaywakaLogoAttachment,
       verifyAdmin,
+      featureFlagsService: getFeatureFlagsService(),
       logger,
     });
   }
   return _padiService;
 }
 
-export const padiChat = onCall(
-  {
-    cors: true,
-    enforceAppCheck: ENFORCE_APP_CHECK,
-    secrets: [RESEND_API_KEY],
-  },
-  async (request) => {
-    return await getPadiService().padiChatCore({
-      uid: request.auth?.uid,
-      data: request.data || {},
-    });
-  },
-);
+const adminAndPadiEndpoints = createAdminAndPadiEndpoints({
+  db,
+  admin,
+  logger,
+  ENFORCE_APP_CHECK,
+  RESEND_API_KEY,
+  FLW_MSECRET_KEY_SECRET,
+  CLUBKONNECT_API_KEY_SECRET,
+  verifyAdmin,
+  getAdminService,
+  getPadiService,
+  getMessaging,
+});
 
-export const openDispute = onCall(
-  {
-    cors: true,
-    enforceAppCheck: ENFORCE_APP_CHECK,
-    secrets: [RESEND_API_KEY],
-  },
-  async (request) => {
-    return await getPadiService().openDisputeCore({
-      uid: request.auth?.uid,
-      data: request.data || {},
-    });
-  },
-);
-
-export const recheckPendingDisputes = onSchedule(
-  {
-    schedule: "every 15 minutes",
-    timeZone: "Africa/Lagos",
-    secrets: [RESEND_API_KEY],
-  },
-  async () => {
-    return await getPadiService().recheckPendingDisputesCore();
-  },
-);
-
-export const onDisputeEscalated = onDocumentWritten(
-  "disputes/{disputeId}",
-  async (event) => {
-    return await getPadiService().onDisputeEscalatedCore({
-      disputeId: event.params.disputeId,
-      beforeData: event.data?.before?.data() || null,
-      afterData: event.data?.after?.data() || null,
-    });
-  },
-);
-
-export const adminResolveDispute = onCall(
-  {
-    cors: true,
-    secrets: [RESEND_API_KEY],
-  },
-  async (request) => {
-    const adminUid = await verifyAdmin(request, "disputes:resolve");
-    return await getPadiService().adminResolveDisputeCore({
-      adminUid,
-      data: request.data || {},
-    });
-  },
-);
-
-export const adminListDisputes = onCall(
-  { cors: true },
-  async (request) => {
-    await verifyAdmin(request, "disputes:read");
-    return await getPadiService().adminListDisputesCore(request.data || {});
-  },
-);
-
-export const submitFeedback = onCall(
-  {
-    cors: true,
-    enforceAppCheck: ENFORCE_APP_CHECK,
-  },
-  async (request) => {
-    return await getPadiService().submitFeedbackCore({
-      uid: request.auth?.uid,
-      data: request.data || {},
-    });
-  },
-);
-
-export const adminListFeedback = onCall(
-  { cors: true },
-  async (request) => {
-    await verifyAdmin(request, "disputes:read");
-    return await getPadiService().adminListFeedbackCore(request.data || {});
-  },
-);
-
-export const adminUpdateFeedbackStatus = onCall(
-  { cors: true },
-  async (request) => {
-    const adminUid = await verifyAdmin(request, "disputes:resolve");
-    return await getPadiService().adminUpdateFeedbackStatusCore({
-      adminUid,
-      data: request.data || {},
-    });
-  },
-);
-
-export const weeklyDisputeReport = onSchedule(
-  {
-    schedule: "0 8 * * 1",
-    timeZone: "Africa/Lagos",
-    secrets: [RESEND_API_KEY],
-  },
-  async () => {
-    return await getPadiService().weeklyDisputeReportCore();
-  },
-);
-
+export const adminSendNotification = adminAndPadiEndpoints.adminSendNotification;
+export const adminGetNotificationHistory = adminAndPadiEndpoints.adminGetNotificationHistory;
+export const padiChat = adminAndPadiEndpoints.padiChat;
+export const openDispute = adminAndPadiEndpoints.openDispute;
+export const recheckPendingDisputes = adminAndPadiEndpoints.recheckPendingDisputes;
+export const onDisputeEscalated = adminAndPadiEndpoints.onDisputeEscalated;
+export const adminResolveDispute = adminAndPadiEndpoints.adminResolveDispute;
+export const adminListDisputes = adminAndPadiEndpoints.adminListDisputes;
+export const submitFeedback = adminAndPadiEndpoints.submitFeedback;
+export const adminListFeedback = adminAndPadiEndpoints.adminListFeedback;
+export const adminUpdateFeedbackStatus = adminAndPadiEndpoints.adminUpdateFeedbackStatus;
+export const weeklyDisputeReport = adminAndPadiEndpoints.weeklyDisputeReport;
+export const adminGetUserDetail = adminAndPadiEndpoints.adminGetUserDetail;
+export const adminSetUserRestrictions = adminAndPadiEndpoints.adminSetUserRestrictions;
+export const adminGetReconciliationQueue = adminAndPadiEndpoints.adminGetReconciliationQueue;
+export const adminListAdmins = adminAndPadiEndpoints.adminListAdmins;
+export const adminGrantRole = adminAndPadiEndpoints.adminGrantRole;
+export const adminRevokeRole = adminAndPadiEndpoints.adminRevokeRole;
+export const adminGetPlatformSettings = adminAndPadiEndpoints.adminGetPlatformSettings;
+export const adminUpdatePlatformSettings = adminAndPadiEndpoints.adminUpdatePlatformSettings;
 
 // =============================================================================
-// ADMIN RBAC, USER COMPLIANCE, RECONCILIATION & SETTINGS ENDPOINTS
+// BATCH D & E: TIER 2/3 KYC UPGRADES, ACCOUNT CLOSURE, AML MONITORING & SANCTIONS
 // =============================================================================
-
-export const adminGetUserDetail = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request, "users:read");
-  return await getAdminService().adminGetUserDetailCore({
-    targetUid: request.data?.targetUid,
-  });
+const complianceEndpoints = createComplianceEndpoints({
+  ENFORCE_APP_CHECK,
+  KYC_HASH_PEPPER_SECRET,
+  RESEND_API_KEY,
+  FLW_MSECRET_KEY_SECRET,
+  ALL_PIN_SECRETS,
+  verifyAdmin,
+  getKycUpgradeService,
+  getAccountClosureService,
+  getMonitoringService,
+  getSanctionsService,
 });
 
-export const adminSetUserRestrictions = onCall({ cors: true }, async (request) => {
-  const adminUid = await verifyAdmin(request);
-  return await getAdminService().adminSetUserRestrictionsCore({
-    adminUid,
-    adminRole: request._adminAuth?.adminRole,
-    data: request.data || {},
-  });
-});
-
-export const adminGetReconciliationQueue = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request, "reconciliation:read");
-  return await getAdminService().adminGetReconciliationQueueCore();
-});
-
-export const adminListAdmins = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request, "team:manage");
-  return await getAdminService().adminListAdminsCore();
-});
-
-export const adminGrantRole = onCall(
-  { cors: true, secrets: [RESEND_API_KEY] },
-  async (request) => {
-    const adminUid = await verifyAdmin(request, "team:manage");
-    return await getAdminService().adminGrantRoleCore({
-      adminUid,
-      data: request.data || {},
-    });
-  },
-);
-
-export const adminRevokeRole = onCall({ cors: true }, async (request) => {
-  const adminUid = await verifyAdmin(request, "team:manage");
-  return await getAdminService().adminRevokeRoleCore({
-    adminUid,
-    data: request.data || {},
-  });
-});
-
-export const adminGetPlatformSettings = onCall({ cors: true }, async (request) => {
-  await verifyAdmin(request, "settings:read");
-  return await getAdminService().adminGetPlatformSettingsCore();
-});
-
-export const adminUpdatePlatformSettings = onCall({ cors: true }, async (request) => {
-  const adminUid = await verifyAdmin(request, "settings:write");
-  return await getAdminService().adminUpdatePlatformSettingsCore({
-    adminUid,
-    data: request.data || {},
-  });
-});
+export const submitKycUpgradeRequest = complianceEndpoints.submitKycUpgradeRequest;
+export const getMyKycUpgradeStatus = complianceEndpoints.getMyKycUpgradeStatus;
+export const adminListKycUpgradeRequests = complianceEndpoints.adminListKycUpgradeRequests;
+export const adminReviewKycUpgrade = complianceEndpoints.adminReviewKycUpgrade;
+export const requestAccountClosure = complianceEndpoints.requestAccountClosure;
+export const recordAuthDeviceSession = complianceEndpoints.recordAuthDeviceSession;
+export const adminListComplianceFlags = complianceEndpoints.adminListComplianceFlags;
+export const adminCloseComplianceFlag = complianceEndpoints.adminCloseComplianceFlag;
+export const dailyPassThroughMonitoring = complianceEndpoints.dailyPassThroughMonitoring;
+export const weeklyComplianceReviewDigest = complianceEndpoints.weeklyComplianceReviewDigest;
+export const quarterlySanctionsRescreen = complianceEndpoints.quarterlySanctionsRescreen;

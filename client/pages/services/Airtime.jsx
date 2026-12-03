@@ -36,11 +36,16 @@ import {
   DEFAULT_BILL_PRICING_CONFIG,
 } from "@shared/billPricingEngine";
 import { formatCashback, formatNaira, formatPlanPrice } from "@/lib/format";
+import {
+  useWalletFeatureFlag,
+  WALLET_COMING_SOON_TITLE,
+} from "@/components/hooks/useWalletFeatureFlag";
 import { cn } from "@/lib/utils";
 
 const quickAmounts = [200, 500, 1000, 2000, 5000, 10000];
 
 export default function AirtimePage() {
+  const { walletEnabled } = useWalletFeatureFlag();
   const { airtimeData = [], weeklyData = { amount: 0, noTransactions: 0 } } =
     useBillsStat();
 
@@ -137,6 +142,9 @@ export default function AirtimePage() {
       : null;
 
   const handleBuyNow = (price) => {
+    if (!walletEnabled) {
+      return toast.info("Bill payments open when PayWaka wallets go live.");
+    }
     if (!selectedNetwork || !phoneNumber || !price) {
       return toast.warning("Please select a network, enter a phone number, and enter amount.");
     }
@@ -278,6 +286,18 @@ export default function AirtimePage() {
           </p>
         </div>
 
+        {!walletEnabled && (
+          <div className="pw-panel border-brand-400/30 bg-brand-tint/50 p-3.5 flex items-start gap-2.5 text-xs">
+            <Clock className="h-4 w-4 text-brand-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-foreground">{WALLET_COMING_SOON_TITLE}</p>
+              <p className="text-muted-foreground">
+                Bill payments open when wallets go live. Meal Vouchers, Daily Streaks &amp; Referrals are live now.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* 2-Column Desktop Layout: 560px Form Left, Sticky Summary & Stats Right */}
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,560px)_1fr] gap-5 items-start">
           {/* Purchase Form Card */}
@@ -371,6 +391,7 @@ export default function AirtimePage() {
                 type="button"
                 onClick={() => handleBuyNow(amount)}
                 disabled={
+                  !walletEnabled ||
                   !selectedNetwork ||
                   !phoneNumber ||
                   !amount ||
@@ -379,7 +400,11 @@ export default function AirtimePage() {
                 }
                 className="w-full h-11"
               >
-                {isLoading ? "Processing..." : "Continue"}
+                {!walletEnabled
+                  ? "Bill Payments Opening Soon"
+                  : isLoading
+                    ? "Processing..."
+                    : "Continue"}
               </Button>
             </CardContent>
           </Card>

@@ -1,0 +1,76 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAccountNotSuspendedOrClosed() {
+      return !firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) ||
+        !(firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('status', '') in ['Suspended', 'Closed', 'suspended', 'closed']);
+    }
+
+    function hasComplianceRead() {
+      return isAuthenticated() &&
+        isAccountNotSuspendedOrClosed() &&
+        (
+          request.auth.token.get('role', '') == 'admin' ||
+          request.auth.token.get('admin', false) == true ||
+          request.auth.token.get('adminRole', '') in [
+            'super_admin',
+            'finance_admin',
+            'support_admin',
+            'readonly_auditor'
+          ] ||
+          (
+            firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+            (
+              firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin' ||
+              firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true ||
+              firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.get('adminRole', '') in [
+                'super_admin',
+                'finance_admin',
+                'support_admin',
+                'readonly_auditor'
+              ]
+            )
+          )
+        );
+    }
+
+    function isAllowedKycFile() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 15 * 1024 * 1024 &&
+        request.resource.contentType != null &&
+        (
+          request.resource.contentType == 'image/jpeg' ||
+          request.resource.contentType == 'image/png' ||
+          request.resource.contentType == 'image/webp' ||
+          request.resource.contentType == 'application/pdf' ||
+          request.resource.contentType == 'video/mp4' ||
+          request.resource.contentType == 'video/webm' ||
+          request.resource.contentType == 'video/quicktime'
+        );
+    }
+
+    // Private KYC Tier 2/3 upload folder:
+    // - Only the owning authenticated user can upload (create) files <= 15MB
+    // - Only compliance-authorized platform admins can read uploaded files
+    // - No user (not even the uploader) can read back, overwrite, or delete documents directly
+    match /kyc_documents/{userId}/{requestId}/{fileName} {
+      allow create: if isAuthenticated() &&
+        request.auth.uid == userId &&
+        isAccountNotSuspendedOrClosed() &&
+        isAllowedKycFile();
+      allow read: if hasComplianceRead();
+      allow update, delete: if false;
+    }
+
+    // Default deny for all other Cloud Storage paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

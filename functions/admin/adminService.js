@@ -5,6 +5,7 @@ import {
   hasAdminPermission,
   normalizeAdminRole,
 } from "./rbac.js";
+import { getKycTierLabel, normalizeKycTier } from "../compliance/kycTiers.js";
 
 function toIsoSafe(val) {
   if (!val) return null;
@@ -107,7 +108,8 @@ export function createAdminService({
         role: adminRole ? "Admin" : u.vendorId ? "Merchant" : "Customer",
         isAdmin: Boolean(adminRole),
         adminRole,
-        kycTier: u.kycTier || (u.bvnVerified ? "Tier 2" : "Tier 1"),
+        kycTier: getKycTierLabel(u.kycTier),
+        kycTierNumber: normalizeKycTier(u.kycTier),
         walletBalance: Number(u.walletBalance || 0),
         cashbackBalance: Number(u.cashbackBalance || 0),
         points: Number(u.points || 0),
@@ -234,7 +236,7 @@ export function createAdminService({
         }
       });
       if (disabled && typeof auth.revokeRefreshTokens === "function") {
-        await auth.revokeRefreshTokens(targetUid).catch(() => {});
+        await auth.revokeRefreshTokens(targetUid).catch(() => { });
       }
     }
 
@@ -423,7 +425,7 @@ export function createAdminService({
           if (err?.code !== "auth/user-not-found") throw err;
         });
       if (typeof auth.revokeRefreshTokens === "function") {
-        await auth.revokeRefreshTokens(targetUid).catch(() => {});
+        await auth.revokeRefreshTokens(targetUid).catch(() => { });
       }
     }
 
@@ -464,7 +466,7 @@ export function createAdminService({
           html: `<p>Your PayWaka account has been granted <strong>${adminRole}</strong> administrator access.</p><p>Please sign out and sign back in, and ensure Two-Factor Authentication (2FA) is enabled in Settings.</p>`,
           attachments: typeof getPaywakaLogoAttachment === "function" ? [getPaywakaLogoAttachment()] : [],
         })
-        .catch(() => {});
+        .catch(() => { });
     }
 
     return {
@@ -511,7 +513,7 @@ export function createAdminService({
           if (err?.code !== "auth/user-not-found") throw err;
         });
       if (typeof auth.revokeRefreshTokens === "function") {
-        await auth.revokeRefreshTokens(targetUid).catch(() => {});
+        await auth.revokeRefreshTokens(targetUid).catch(() => { });
       }
     }
 

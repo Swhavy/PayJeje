@@ -1,6 +1,7 @@
 import admin from "firebase-admin";
 import * as logger from "firebase-functions/logger";
 import { HttpsError } from "firebase-functions/v2/https";
+import { getKycTierLabel, normalizeKycTier } from "./compliance/kycTiers.js";
 import {
   DEFAULT_BILL_PRICING_CONFIG,
   computeBillPricingAndEarnings,
@@ -72,6 +73,9 @@ export function createCashbackService({
   assertWholeNairaKobo,
   getPricingConfigCore,
   calculatePlanPricing,
+  limitsEngine = null,
+  getLagosDateParts = null,
+  featureFlagsService = null,
 }) {
   let cachedBillConfig = null;
   let cachedBillConfigAt = 0;
@@ -204,6 +208,9 @@ export function createCashbackService({
     config,
     txBaseFields = {},
   }) {
+    if (featureFlagsService) {
+      await featureFlagsService.assertWalletEnabled("bill_purchase");
+    }
     const userRef = db.collection("users").doc(uid);
     const userTxRef = userRef.collection("Transactions").doc(requestId);
     const cashbackLedgerRef = userRef.collection("cashback_ledger").doc(`spend_${requestId}`);
@@ -211,9 +218,15 @@ export function createCashbackService({
     const isoNow = new Date().toISOString();
 
     return await db.runTransaction(async (t) => {
-      const [userDoc, existingTxDoc] = await Promise.all([
+      const [userDoc, existingTxDoc, limitCtx] = await Promise.all([
         t.get(userRef),
         t.get(userTxRef),
+        limitsEngine
+          ? limitsEngine.readLimitContextTx(t, {
+            uid,
+            dateKey: typeof getLagosDateParts === "function" ? getLagosDateParts().dateKey : null,
+          })
+          : Promise.resolve(null),
       ]);
 
       if (existingTxDoc.exists) {
@@ -264,15 +277,27 @@ export function createCashbackService({
       if (!pricing.funding.canAfford) {
         throw new Error(
           `Insufficient PayWaka wallet balance. Total payable is ₦${pricing.totalPayable.toLocaleString()}` +
-            (pricing.funding.cashbackApplied > 0
-              ? ` (₦${pricing.funding.cashbackApplied.toLocaleString()} cashback + ₦${pricing.funding.walletContribution.toLocaleString()} wallet)`
-              : "") +
-            `. Available wallet: ₦${toNairaNumber(walletBalanceKobo).toLocaleString()}.`,
+          (pricing.funding.cashbackApplied > 0
+            ? ` (₦${pricing.funding.cashbackApplied.toLocaleString()} cashback + ₦${pricing.funding.walletContribution.toLocaleString()} wallet)`
+            : "") +
+          `. Available wallet: ₦${toNairaNumber(walletBalanceKobo).toLocaleString()}.`,
         );
       }
 
       const W = pricing.funding.walletContributionKobo;
       const C = pricing.funding.cashbackAppliedKobo;
+
+      const limitResult =
+        limitsEngine && limitCtx
+          ? limitsEngine.assertAndRecordOutgoingLimitTx(t, {
+            uid,
+            userData,
+            amountKobo: pricing.totalPayableKobo,
+            txType: `BILL_${String(category || "PURCHASE").toUpperCase()}`,
+            limitCtx,
+            now,
+          })
+          : null;
 
       const balanceUpdates = {
         updatedAt: now,
@@ -328,6 +353,8 @@ export function createCashbackService({
         cashback_awarded: false,
         refunded: false,
         isP2P: false,
+        limitDateKey: limitResult?.dateKey || null,
+        limitRecordedKobo: limitResult?.recordedKobo || 0,
         createdAt: now,
         created_at: isoNow,
         updatedAt: now,
@@ -703,6 +730,18 @@ export function createCashbackService({
         return;
       }
 
+      const rollbackKobo = Number(txData.limitRecordedKobo || 0);
+      const rollbackDateKey = txData.limitDateKey || null;
+      const shouldRollbackLimit =
+        Boolean(limitsEngine) &&
+        !txData.dailyLimitRolledBack &&
+        rollbackKobo > 0 &&
+        Boolean(rollbackDateKey);
+      const dailyRef = shouldRollbackLimit
+        ? userRef.collection("daily_totals").doc(rollbackDateKey)
+        : null;
+      const dailySnap = dailyRef ? await t.get(dailyRef) : null;
+
       const userData = userSnap.exists ? userSnap.data() || {} : {};
       const currentCbKobo =
         userData.cashbackBalanceKobo !== undefined
@@ -737,6 +776,18 @@ export function createCashbackService({
         userUpdates.cashbackBalanceKobo = admin.firestore.FieldValue.increment(netCashbackDeltaKobo);
       }
       t.set(userRef, userUpdates, { merge: true });
+
+      let dailyLimitRolledBack = Boolean(txData.dailyLimitRolledBack);
+      if (shouldRollbackLimit && dailyRef && dailySnap?.exists) {
+        limitsEngine.applyDailyLimitRollbackTx(t, {
+          uid,
+          dailyRef,
+          dailySnap,
+          rollbackKobo,
+          now,
+        });
+        dailyLimitRolledBack = true;
+      }
 
       if (cashbackRestoreKobo > 0 && !refundSnap.exists) {
         t.set(refundLedgerRef, {
@@ -791,6 +842,7 @@ export function createCashbackService({
         status: isReversal ? "reversed" : "failed",
         refunded: true,
         refundedAt: now,
+        dailyLimitRolledBack,
         failureReason: failureReasonStr,
         cashbackEarned: 0,
         cashback_amount: 0,
@@ -833,7 +885,7 @@ export function createCashbackService({
       .collection("admin_pending_clubkonnect_orders")
       .doc(requestId)
       .set({ status: "FAILED_REFUNDED", updatedAt: now }, { merge: true })
-      .catch(() => {});
+      .catch(() => { });
 
     await db.collection("system_failed_payouts").doc(requestId).set({
       tx_ref: requestId,
@@ -933,10 +985,10 @@ export function createCashbackService({
         rawToken && rawToken !== "000123" ? rawToken : txData.tokenPin || txData.token || "";
       const extraSuccessFields = String(category).toLowerCase().includes("elect")
         ? {
-            token: validElecToken,
-            tokenPin: validElecToken,
-            units: ckData?.units || ckData?.Units || txData.units || "",
-          }
+          token: validElecToken,
+          tokenPin: validElecToken,
+          units: ckData?.units || ckData?.Units || txData.units || "",
+        }
         : {};
 
       const fin = await finalizePurchaseSuccessCore({
@@ -957,7 +1009,7 @@ export function createCashbackService({
         .collection("admin_pending_clubkonnect_orders")
         .doc(resolvedReqId)
         .set({ status: "COMPLETED", updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true })
-        .catch(() => {});
+        .catch(() => { });
 
       return {
         status: "completed",
@@ -1008,7 +1060,7 @@ export function createCashbackService({
         },
         { merge: true },
       )
-      .catch(() => {});
+      .catch(() => { });
 
     return {
       status: wasCompleted ? "reversed" : "failed",
@@ -1026,6 +1078,9 @@ export function createCashbackService({
   async function transferCashbackToWalletCore({ uid, requestedAmountNaira = null, pin }) {
     if (!uid) {
       throw new HttpsError("unauthenticated", "Authentication required.");
+    }
+    if (featureFlagsService) {
+      await featureFlagsService.assertWalletEnabled("cashback_transfer");
     }
 
     await verifyUserPinCore(uid, pin);
@@ -1046,12 +1101,26 @@ export function createCashbackService({
     let transferNaira = 0;
 
     await db.runTransaction(async (t) => {
-      const userSnap = await t.get(userRef);
+      const [userSnap, settingsSnap] = await Promise.all([
+        t.get(userRef),
+        limitsEngine
+          ? t.get(db.collection("system_settings").doc("kyc_tiers"))
+          : Promise.resolve(null),
+      ]);
       if (!userSnap.exists) {
         throw new HttpsError("not-found", "User account not found.");
       }
       userData = userSnap.data() || {};
-      if (userData.withdrawalsLocked === true) {
+      if (limitsEngine) {
+        limitsEngine.assertUserActiveAndUnlocked(userData, { checkWithdrawalsLocked: true });
+        if (normalizeKycTier(userData.kycTier) < 1) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Complete Tier 1 BVN verification before moving cashback into your main wallet.",
+            { code: "KYC_REQUIRED", tier: 0 },
+          );
+        }
+      } else if (userData.withdrawalsLocked === true) {
         throw new HttpsError(
           "permission-denied",
           "Outgoing transactions are temporarily locked for your account's security. Please contact PayWaka Support.",
@@ -1093,6 +1162,20 @@ export function createCashbackService({
       }
 
       transferNaira = toNairaNumber(transferKobo);
+
+      if (limitsEngine) {
+        const currentWalletKobo =
+          userData.walletBalanceKobo !== undefined
+            ? Number(userData.walletBalanceKobo || 0)
+            : toKobo(userData.walletBalance || 0);
+        limitsEngine.assertInboundWalletCreditAllowed({
+          userData,
+          currentWalletKobo,
+          creditKobo: transferKobo,
+          settingsData: settingsSnap?.exists ? settingsSnap.data() || {} : {},
+          isRecipient: false,
+        });
+      }
 
       t.update(userRef, {
         cashbackBalance: admin.firestore.FieldValue.increment(-transferNaira),
@@ -1307,7 +1390,8 @@ export function createCashbackService({
         role: isUserAdmin ? "Admin" : u.vendorId ? "Merchant" : "Customer",
         isAdmin: isUserAdmin,
         adminRole: effectiveAdminRole,
-        kycTier: u.kycTier || (u.bvnVerified ? "Tier 2" : "Tier 1"),
+        kycTier: getKycTierLabel(u.kycTier),
+        kycTierNumber: normalizeKycTier(u.kycTier),
         walletBalance: walletBal,
         cashbackBalance: cbBal,
         points: pts,
@@ -1393,8 +1477,8 @@ export function createCashbackService({
 
       const commission = Number(
         tx.commission ??
-          eb.commission ??
-          (catLower.includes("data") && tx.costPrice ? faceValue - Number(tx.costPrice) : 0),
+        eb.commission ??
+        (catLower.includes("data") && tx.costPrice ? faceValue - Number(tx.costPrice) : 0),
       );
       const commissionKobo = tx.commissionKobo ?? eb.commissionKobo ?? toKobo(commission);
       const commissionSource = tx.commissionSource || eb.commissionSource || (isBillOrVtu ? "fallback" : "n/a");

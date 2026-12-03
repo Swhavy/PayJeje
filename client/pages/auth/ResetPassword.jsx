@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   applyActionCode,
   confirmPasswordReset,
+  sendEmailVerification,
   verifyPasswordResetCode,
 } from "firebase/auth";
 import {
@@ -47,7 +48,7 @@ import { cn } from "@/lib/utils";
 export default function ResetPassword() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { notifyPasswordResetCompleted } = useCloudfunc();
+  const { notifyPasswordResetCompleted, requestEmailVerification } = useCloudfunc();
   const { isOnline, checkConnectivity, reportNetworkError } = useNetworkStatus();
 
   const { mode, oobCode, portal, email: queryEmail } = useMemo(
@@ -55,7 +56,7 @@ export default function ResetPassword() {
     [location.search],
   );
 
-  // Phases: "verifying" | "offline" | "invalid_code" | "ready" | "completed" | "email_verified"
+  // Phases: "verifying" | "confirm_email" | "offline" | "invalid_code" | "ready" | "completed" | "email_verified"
   const [phase, setPhase] = useState("verifying");
   const [verifiedEmail, setVerifiedEmail] = useState(queryEmail || "");
   const [newPassword, setNewPassword] = useState("");
@@ -63,13 +64,23 @@ export default function ResetPassword() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [confirmingEmail, setConfirmingEmail] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [errorInfo, setErrorInfo] = useState(null);
   const [formError, setFormError] = useState("");
 
+  useEffect(() => {
+    if (resendCooldown <= 0) return undefined;
+    const timer = setInterval(() => {
+      setResendCooldown((c) => (c <= 1 ? 0 : c - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
+
   const loginPath = portal === "merchant" ? "/merchant/login" : "/auth/login";
-  const forgotPath = `/auth/forgot-password?portal=${encodeURIComponent(portal)}${
-    verifiedEmail ? `&email=${encodeURIComponent(verifiedEmail)}` : ""
-  }`;
+  const forgotPath = `/auth/forgot-password?portal=${encodeURIComponent(portal)}${verifiedEmail ? `&email=${encodeURIComponent(verifiedEmail)}` : ""
+    }`;
 
   const strength = useMemo(
     () => evaluatePasswordStrength(newPassword),
@@ -80,12 +91,21 @@ export default function ResetPassword() {
 
   const verifyCode = useCallback(async () => {
     if (!oobCode) {
-      setErrorInfo({
-        title: "Missing Recovery Code",
-        message:
-          "This password reset link is incomplete. Please request a fresh recovery link from PayWaka.",
-        canRequestNewLink: true,
-      });
+      setErrorInfo(
+        mode === "verifyEmail"
+          ? {
+            title: "Missing Verification Code",
+            message:
+              "This email verification link is incomplete. Please request a fresh verification email.",
+            canRequestNewLink: true,
+          }
+          : {
+            title: "Missing Recovery Code",
+            message:
+              "This password reset link is incomplete. Please request a fresh recovery link from PayWaka.",
+            canRequestNewLink: true,
+          },
+      );
       setPhase("invalid_code");
       return;
     }
@@ -95,16 +115,17 @@ export default function ResetPassword() {
       return;
     }
 
+    if (mode === "verifyEmail") {
+      // Do NOT consume one-time oobCode on raw page load (protects against email link scanners).
+      setErrorInfo(null);
+      setPhase("confirm_email");
+      return;
+    }
+
     setPhase("verifying");
     setErrorInfo(null);
 
     try {
-      if (mode === "verifyEmail") {
-        await applyActionCode(auth, oobCode);
-        setPhase("email_verified");
-        return;
-      }
-
       const emailFromCode = await verifyPasswordResetCode(auth, oobCode);
       setVerifiedEmail(emailFromCode || queryEmail || "");
       setPhase("ready");
@@ -119,6 +140,116 @@ export default function ResetPassword() {
       setPhase("invalid_code");
     }
   }, [isOnline, mode, oobCode, queryEmail, reportNetworkError]);
+
+  const handleConfirmEmailVerification = async () => {
+    if (confirmingEmail) return;
+    if (!oobCode) {
+      setErrorInfo({
+        title: "Missing Verification Code",
+        message: "This email verification link is incomplete. Please request a fresh verification email.",
+        canRequestNewLink: true,
+      });
+      setPhase("invalid_code");
+      return;
+    }
+    if (!isOnline) {
+      setPhase("offline");
+      return;
+    }
+
+    setConfirmingEmail(true);
+    setErrorInfo(null);
+
+    try {
+      await applyActionCode(auth, oobCode);
+      if (auth.currentUser) {
+        await auth.currentUser.reload().catch(() => { });
+        await auth.currentUser.getIdToken(true).catch(() => { });
+      }
+      setPhase("email_verified");
+      toast.success("Email verified successfully!");
+    } catch (err) {
+      if (isNetworkError(err)) {
+        await reportNetworkError();
+        setPhase("offline");
+        return;
+      }
+
+      // If the link was already used or expired but the signed-in user is already verified,
+      // reload the user first and treat verification as succeeded.
+      if (auth.currentUser) {
+        await auth.currentUser.reload().catch(() => { });
+        if (auth.currentUser.emailVerified) {
+          await auth.currentUser.getIdToken(true).catch(() => { });
+          setPhase("email_verified");
+          toast.success("Your email is already verified!");
+          return;
+        }
+      }
+
+      const rawCode = String(err?.code || "").replace(/^auth\//, "");
+      if (rawCode === "expired-action-code") {
+        setErrorInfo({
+          title: "Verification Link Expired",
+          message:
+            "This email verification link has expired. Request a fresh verification email below to continue.",
+          canRequestNewLink: true,
+        });
+      } else if (rawCode === "invalid-action-code") {
+        setErrorInfo({
+          title: "Verification Link Already Used or Invalid",
+          message:
+            "This verification link has already been used or is incomplete. Request a fresh verification email below.",
+          canRequestNewLink: true,
+        });
+      } else {
+        const mapped = mapAuthActionError(err);
+        setErrorInfo({
+          ...mapped,
+          title: "Unable to Verify Email",
+        });
+      }
+      setPhase("invalid_code");
+    } finally {
+      setConfirmingEmail(false);
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    if (resendingVerify || resendCooldown > 0) return;
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      toast.info("Please sign in first to resend your verification email.");
+      navigate(loginPath);
+      return;
+    }
+    setResendingVerify(true);
+    try {
+      await currentUser.reload();
+      if (currentUser.emailVerified) {
+        await currentUser.getIdToken(true).catch(() => { });
+        setPhase("email_verified");
+        toast.success("Your email is already verified!");
+        return;
+      }
+      await requestEmailVerification({
+        origin: typeof window !== "undefined" ? window.location.origin : "",
+      }).catch(async () => {
+        await sendEmailVerification(currentUser);
+      });
+      setResendCooldown(60);
+      toast.success(
+        `A fresh verification email has been sent to ${currentUser.email || "your inbox"}.`,
+      );
+    } catch (err) {
+      toast.error(
+        err?.message?.replace(/^FirebaseError:\s*/i, "") ||
+          "Could not resend verification email right now. Please try again shortly.",
+      );
+    } finally {
+      setResendingVerify(false);
+    }
+  };
 
   useEffect(() => {
     verifyCode();
@@ -152,10 +283,10 @@ export default function ResetPassword() {
       // Clear stale local TOTP/auth sessions so the user authenticates cleanly
       // with their new password (and completes 2FA if enabled).
       clearTotpSession();
-      await auth.signOut().catch(() => {});
+      await auth.signOut().catch(() => { });
 
       if (verifiedEmail) {
-        notifyPasswordResetCompleted({ email: verifiedEmail }).catch(() => {});
+        notifyPasswordResetCompleted({ email: verifiedEmail }).catch(() => { });
       }
 
       setNewPassword("");
@@ -232,9 +363,13 @@ export default function ResetPassword() {
                       ? "UPDATED"
                       : phase === "email_verified"
                         ? "VERIFIED"
-                        : phase === "invalid_code"
-                          ? "INVALID LINK"
-                          : "SECURE RESET"
+                        : phase === "confirm_email"
+                          ? "CONFIRM EMAIL"
+                          : phase === "invalid_code"
+                            ? "INVALID LINK"
+                            : mode === "verifyEmail"
+                              ? "VERIFYING"
+                              : "SECURE RESET"
                   }
                 />
               </div>
@@ -247,6 +382,54 @@ export default function ResetPassword() {
                     label="Verifying PayWaka security link..."
                     sublabel="Checking token validity and session protection"
                   />
+                </div>
+              )}
+
+              {phase === "confirm_email" && (
+                <div className="space-y-5 text-center">
+                  <div className="pw-tile mx-auto h-14 w-14 rounded-pill">
+                    <MailCheck className="h-7 w-7" />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <h1 className="pw-page-title text-foreground">
+                      Confirm Email Verification
+                    </h1>
+                    <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                      Click the button below to finish verifying your email address for PayWaka.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2.5 pt-1">
+                    <Button
+                      type="button"
+                      disabled={confirmingEmail}
+                      onClick={handleConfirmEmailVerification}
+                      className="w-full h-11 rounded-pill font-bold"
+                    >
+                      {confirmingEmail ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <span>Confirming...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>Confirm Email Verification</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      asChild
+                      variant="outline"
+                      className="w-full h-11 rounded-pill font-semibold"
+                    >
+                      <Link to={loginPath}>
+                        <ArrowLeft className="h-4 w-4" />
+                        <span>Back to Sign In</span>
+                      </Link>
+                    </Button>
+                  </div>
                 </div>
               )}
 
@@ -267,12 +450,44 @@ export default function ResetPassword() {
                   </div>
 
                   <div className="space-y-2.5 pt-1">
-                    <Button asChild className="w-full h-11 rounded-pill font-bold">
-                      <Link to={forgotPath}>
-                        <span>Request a Fresh Recovery Link</span>
-                        <ArrowRight className="h-4 w-4" />
-                      </Link>
-                    </Button>
+                    {mode === "verifyEmail" ? (
+                      auth.currentUser ? (
+                        <Button
+                          type="button"
+                          disabled={resendingVerify || resendCooldown > 0}
+                          onClick={handleResendVerificationEmail}
+                          className="w-full h-11 rounded-pill font-bold"
+                        >
+                          {resendingVerify ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              <span>Sending Verification Email...</span>
+                            </>
+                          ) : resendCooldown > 0 ? (
+                            <span>Resend verification email ({resendCooldown}s)</span>
+                          ) : (
+                            <>
+                              <span>Resend verification email</span>
+                              <ArrowRight className="h-4 w-4" />
+                            </>
+                          )}
+                        </Button>
+                      ) : (
+                        <Button asChild className="w-full h-11 rounded-pill font-bold">
+                          <Link to={loginPath}>
+                            <span>Sign in to resend verification email</span>
+                            <ArrowRight className="h-4 w-4" />
+                          </Link>
+                        </Button>
+                      )
+                    ) : (
+                      <Button asChild className="w-full h-11 rounded-pill font-bold">
+                        <Link to={forgotPath}>
+                          <span>Request a Fresh Recovery Link</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </Link>
+                      </Button>
+                    )}
                     <Button
                       asChild
                       variant="outline"
@@ -544,13 +759,13 @@ export default function ResetPassword() {
                       Email Verified!
                     </h1>
                     <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-                      Your email address has been verified. You now have full access to PayWaka security features and 2FA.
+                      Your email address has been verified. Complete your quick 11-digit BVN check next to activate your PayWaka virtual account number (required under CBN rules).
                     </p>
                   </div>
 
                   <Button asChild className="w-full h-11 rounded-pill font-bold">
-                    <Link to="/auth/login">
-                      <span>Continue to Sign In</span>
+                    <Link to={auth.currentUser ? "/auth/verify-kyc" : "/auth/login"}>
+                      <span>{auth.currentUser ? "Complete BVN Verification" : "Continue to Sign In"}</span>
                       <ArrowRight className="h-4 w-4" />
                     </Link>
                   </Button>

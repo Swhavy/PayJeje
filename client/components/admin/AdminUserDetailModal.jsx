@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import useCloudfunc from "@/components/useCloudfunc";
 import { useAdminAuth } from "@/components/AdminRoute";
 import { getAdminRoleLabel } from "@shared/adminRoles";
+import { getKycTierLabel } from "@shared/kycTiers";
 
 export default function AdminUserDetailModal({ user, onClose, onMutated }) {
   const { hasPermission } = useAdminAuth();
@@ -179,11 +180,10 @@ export default function AdminUserDetailModal({ user, onClose, onMutated }) {
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors ${
-                tab === t.id
+              className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors ${tab === t.id
                   ? "border-brand-400 text-brand-400"
                   : "border-transparent text-muted-foreground hover:text-foreground"
-              }`}
+                }`}
             >
               {t.label}
             </button>
@@ -197,7 +197,7 @@ export default function AdminUserDetailModal({ user, onClose, onMutated }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
                   ["Phone Number", u.phone || "—"],
-                  ["KYC Tier", u.kycTier || "Tier 1"],
+                  ["KYC Tier", getKycTierLabel(u.kycTier)],
                   ["Referrals Count", String(u.referralsCount ?? 0)],
                   ["2FA Security", u.twoFactorEnabled ? "Enabled (TOTP)" : "Not Enabled"],
                   [
@@ -282,11 +282,10 @@ export default function AdminUserDetailModal({ user, onClose, onMutated }) {
                             u.status === "Suspended" ? "reactivate" : "suspend",
                           )
                         }
-                        className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg font-bold disabled:opacity-50 ${
-                          u.status === "Suspended"
+                        className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg font-bold disabled:opacity-50 ${u.status === "Suspended"
                             ? "border border-emerald-500/35 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
                             : "border border-destructive/35 bg-destructive/10 text-destructive hover:bg-destructive/20"
-                        }`}
+                          }`}
                       >
                         {u.status === "Suspended" ? <UserCheck size={13} /> : <UserX size={13} />}
                         {u.status === "Suspended" ? "Reactivate Account" : "Suspend Account"}

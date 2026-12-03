@@ -34,6 +34,26 @@ export function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+/**
+ * Formats a fallback URL for display in HTML email bodies without triggering
+ * automatic linkification by Gmail/Apple Mail/Outlook (so tracking wrappers or
+ * client link-rewrite cannot hijack the copyable text).
+ */
+export function formatNonAutoLinkedUrl(rawUrl) {
+  const clean = String(rawUrl ?? "");
+  const protoIdx = clean.indexOf("://");
+  if (protoIdx === -1) {
+    return escapeHtml(clean);
+  }
+  const scheme = clean.slice(0, protoIdx);
+  const afterScheme = clean.slice(protoIdx + 3);
+  const slashIdx = afterScheme.indexOf("/");
+  const host = slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
+  const rest = slashIdx === -1 ? "" : afterScheme.slice(slashIdx);
+  const brokenHost = escapeHtml(host).replace(/\./g, "<span>.</span>");
+  return `${escapeHtml(scheme)}<span>:</span><span>//</span>${brokenHost}${escapeHtml(rest)}`;
+}
+
 function buildEmailHeader(subtitle, logoSrc = `cid:${PAYWAKA_LOGO_CID}`) {
   return `
     <tr>
@@ -149,9 +169,8 @@ export function getPasswordResetEmailHtml({
                     </td>
                   </tr>
 
-                  ${
-                    isGoogleOnly
-                      ? `
+                  ${isGoogleOnly
+      ? `
                   <tr>
                     <td style="padding-bottom:22px;">
                       <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:rgba(16,185,129,0.08);border-left:3px solid #10B981;border-radius:0 10px 10px 0;">
@@ -166,8 +185,8 @@ export function getPasswordResetEmailHtml({
                     </td>
                   </tr>
                   `
-                      : ""
-                  }
+      : ""
+    }
 
                   <tr>
                     <td align="center" style="padding-bottom:24px;">
@@ -187,7 +206,7 @@ export function getPasswordResetEmailHtml({
                           Or copy this secure link into your browser
                         </div>
                         <div style="font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.5;color:#6EE7B7;word-break:break-all;">
-                          ${safeUrl}
+                          ${formatNonAutoLinkedUrl(resetUrl)}
                         </div>
                       </div>
                     </td>
@@ -235,7 +254,7 @@ export function getPasswordChangedEmailHtml({
   const safeName = escapeHtml(displayName || "there");
   const safeEmail = escapeHtml(email || "");
   const safeTime = escapeHtml(eventTime || "");
-  const safeLoginUrl = escapeHtml(loginUrl || "https://paywaka.com/auth/login");
+  const safeLoginUrl = escapeHtml(loginUrl || "https://paywakaapp.com/auth/login");
   const year = new Date().getFullYear();
 
   return `<!DOCTYPE html>
@@ -399,7 +418,10 @@ export function getEmailVerificationHtml({
                   <tr>
                     <td style="padding-bottom:22px;">
                       <p style="margin:0;font-size:15px;line-height:1.6;color:#CBD5E1;">
-                        Welcome <strong style="color:#F8FAFC;">${safeName}</strong>! Confirm your email address below to activate full wallet funding, bills, transfers, and two-factor protection on PayWaka.
+                        Welcome <strong style="color:#F8FAFC;">${safeName}</strong>! Please confirm your email address below first so we know this account belongs to you.
+                      </p>
+                      <p style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#94A3B8;">
+                        <strong style="color:#34D399;">Next step to unlock your account number:</strong> After verifying your email, you will complete a quick identity check using your BVN inside PayWaka. Central Bank of Nigeria (CBN) rules do not allow unverified virtual accounts, so your PayWaka virtual bank account is issued as soon as your BVN check passes.
                       </p>
                     </td>
                   </tr>
@@ -413,17 +435,16 @@ export function getEmailVerificationHtml({
                             <div style="margin-top:4px;font-size:14px;font-weight:600;color:#F8FAFC;word-break:break-all;">${safeEmail}</div>
                           </td>
                         </tr>
-                        ${
-                          safeTime
-                            ? `
+                        ${safeTime
+      ? `
                         <tr>
                           <td style="padding:12px 18px;border-bottom:1px solid #162A22;">
                             <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">Requested At</div>
                             <div style="margin-top:4px;font-size:14px;font-weight:600;color:#F8FAFC;">${safeTime} (WAT)</div>
                           </td>
                         </tr>`
-                            : ""
-                        }
+      : ""
+    }
                         <tr>
                           <td style="padding:12px 18px;">
                             <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">Action</div>
@@ -452,7 +473,7 @@ export function getEmailVerificationHtml({
                           Or paste this verification link into your browser
                         </div>
                         <div style="font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.5;color:#6EE7B7;word-break:break-all;">
-                          ${safeUrl}
+                          ${formatNonAutoLinkedUrl(verificationUrl)}
                         </div>
                       </div>
                     </td>
@@ -496,8 +517,8 @@ export function getLoginAlertEmailHtml({
   email,
   loginTime,
   signInMethod,
-  securityUrl = "https://paywaka.com/auth/forgot-password",
-  settingsUrl = "https://paywaka.com/settings",
+  securityUrl = "https://paywakaapp.com/auth/forgot-password",
+  settingsUrl = "https://paywakaapp.com/settings",
 }) {
   const safeName = escapeHtml(displayName || "there");
   const safeEmail = escapeHtml(email || "");
@@ -638,7 +659,7 @@ export function getPinSecurityEmailHtml({
   actionLabel,
   bodyText,
   eventTime,
-  securityUrl = "https://paywaka.com/settings",
+  securityUrl = "https://paywakaapp.com/settings",
 }) {
   const safeName = escapeHtml(displayName || "Valued Customer");
   const safeAction = escapeHtml(actionLabel || "PIN Updated");
@@ -883,6 +904,524 @@ export function getPadiWeeklyDigestEmailHtml({
                   <strong>Merchant Feedback:</strong> ${merchantFeedbackCount}
                 </p>
                 <p style="margin:20px 0 0;font-size:12px;color:#64748B;">&copy; ${year} PayWaka. Automated weekly report from Padi.</p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+export function getWalletActivatedEmailHtml({
+  displayName = "PayWaka Member",
+  email = "",
+  bankName = "Wema Bank PLC",
+  accountNumber = "",
+  tierLabel = "Tier 1",
+  walletUrl = "https://paywakaapp.com/wallet",
+}) {
+  const safeName = escapeHtml(displayName || "PayWaka Member");
+  const safeEmail = escapeHtml(email || "");
+  const safeBank = escapeHtml(bankName || "Wema Bank PLC");
+  const safeAccount = escapeHtml(accountNumber || "");
+  const safeTier = escapeHtml(tierLabel || "Tier 1");
+  const safeWalletUrl = escapeHtml(walletUrl || "https://paywakaapp.com/wallet");
+  const year = new Date().getFullYear();
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Your PayWaka account is ready</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#040806;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#F8FAFC;">
+    <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#040806;padding:36px 14px;">
+      <tr>
+        <td align="center">
+          <table width="560" cellpadding="0" cellspacing="0" role="presentation" style="max-width:560px;width:100%;">
+            ${buildEmailHeader("Wallet Activated")}
+
+            <tr>
+              <td style="background:#0B1411;border-radius:22px;border:1px solid #162A22;overflow:hidden;box-shadow:0 24px 60px -20px rgba(0,0,0,0.85);">
+                <div style="height:4px;background:#10B981;background-image:linear-gradient(90deg,#047857 0%,#00E887 50%,#047857 100%);"></div>
+
+                <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="padding:32px 32px 28px;">
+                  <tr>
+                    <td style="padding-bottom:14px;">
+                      <span style="display:inline-block;padding:4px 12px;border-radius:9999px;background:rgba(16,185,129,0.12);border:1px solid rgba(52,211,153,0.28);font-size:10px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;color:#34D399;">
+                        ${safeTier} Verified &bull; Wallet Ready
+                      </span>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:12px;">
+                      <h1 style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#F8FAFC;">
+                        Your PayWaka account is ready
+                      </h1>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:20px;">
+                      <p style="margin:0;font-size:15px;line-height:1.6;color:#CBD5E1;">
+                        Hi <strong style="color:#F8FAFC;">${safeName}</strong>, your identity verification succeeded and your dedicated virtual bank account is now active. Transfer to the details below anytime to fund your wallet:
+                      </p>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:22px;">
+                      <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#070D0A;border:1px solid #162A22;border-radius:14px;overflow:hidden;">
+                        <tr>
+                          <td style="padding:12px 18px;border-bottom:1px solid #162A22;">
+                            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">Bank Name</div>
+                            <div style="margin-top:4px;font-size:15px;font-weight:700;color:#F8FAFC;">${safeBank}</div>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="padding:12px 18px;border-bottom:1px solid #162A22;">
+                            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">Virtual Account Number</div>
+                            <div style="margin-top:4px;font-family:'JetBrains Mono',monospace;font-size:20px;font-weight:800;letter-spacing:0.08em;color:#1BF292;">${safeAccount}</div>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="padding:12px 18px;border-bottom:1px solid #162A22;">
+                            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">Account Email</div>
+                            <div style="margin-top:4px;font-size:13px;font-weight:600;color:#CBD5E1;word-break:break-all;">${safeEmail}</div>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="padding:12px 18px;">
+                            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">Tier 1 Limits</div>
+                            <div style="margin-top:4px;font-size:13px;font-weight:700;color:#34D399;">&#8358;50,000 single &bull; &#8358;300,000 daily &bull; &#8358;300,000 max balance</div>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td align="center">
+                      <a
+                        href="${safeWalletUrl}"
+                        style="display:inline-block;background:#10B981;color:#02261E;font-size:14px;font-weight:800;padding:13px 32px;border-radius:9999px;text-decoration:none;"
+                      >
+                        Open PayWaka Wallet &rarr;
+                      </a>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td align="center" style="padding-top:24px;">
+                <p style="margin:0;font-size:12px;line-height:1.6;color:#64748B;">
+                  Sent securely by PayWaka.<br />
+                  &copy; ${year} PayWaka. All rights reserved.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+export function getKycUpgradeDecisionEmailHtml({
+  displayName = "PayWaka Member",
+  approved = false,
+  targetTierLabel = "Tier 2",
+  reviewNote = "",
+  limitsSummary = "",
+  actionUrl = "https://paywakaapp.com/wallet",
+}) {
+  const safeName = escapeHtml(displayName || "PayWaka Member");
+  const safeTier = escapeHtml(targetTierLabel || "Tier 2");
+  const safeNote = escapeHtml(reviewNote || "");
+  const safeLimits = escapeHtml(limitsSummary || "");
+  const safeActionUrl = escapeHtml(actionUrl || "https://paywakaapp.com/wallet");
+  const year = new Date().getFullYear();
+
+  const badgeText = approved ? `${safeTier} Approved` : `${safeTier} Upgrade Update`;
+  const headingText = approved
+    ? `Your account has been upgraded to ${safeTier}`
+    : `Your ${safeTier} upgrade needs attention`;
+  const bodyText = approved
+    ? `Hi <strong style="color:#F8FAFC;">${safeName}</strong>, our Compliance team has approved your identity upgrade. Your new transaction limits are now active:`
+    : `Hi <strong style="color:#F8FAFC;">${safeName}</strong>, we could not approve your ${safeTier} upgrade request yet. Please review our Compliance team's note below and resubmit when ready:`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapeHtml(headingText)}</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#040806;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#F8FAFC;">
+    <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#040806;padding:36px 14px;">
+      <tr>
+        <td align="center">
+          <table width="560" cellpadding="0" cellspacing="0" role="presentation" style="max-width:560px;width:100%;">
+            ${buildEmailHeader("KYC Upgrade Review")}
+
+            <tr>
+              <td style="background:#0B1411;border-radius:22px;border:1px solid #162A22;overflow:hidden;box-shadow:0 24px 60px -20px rgba(0,0,0,0.85);">
+                <div style="height:4px;background:${approved ? "#10B981" : "#F59E0B"};"></div>
+
+                <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="padding:32px 32px 28px;">
+                  <tr>
+                    <td style="padding-bottom:14px;">
+                      <span style="display:inline-block;padding:4px 12px;border-radius:9999px;background:${approved ? "rgba(16,185,129,0.12)" : "rgba(245,158,11,0.12)"};border:1px solid ${approved ? "rgba(52,211,153,0.28)" : "rgba(245,158,11,0.35)"};font-size:10px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;color:${approved ? "#34D399" : "#FBBF24"};">
+                        ${badgeText}
+                      </span>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:12px;">
+                      <h1 style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#F8FAFC;">
+                        ${headingText}
+                      </h1>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:18px;">
+                      <p style="margin:0;font-size:15px;line-height:1.6;color:#CBD5E1;">
+                        ${bodyText}
+                      </p>
+                    </td>
+                  </tr>
+
+                  ${safeLimits
+      ? `<tr>
+                    <td style="padding-bottom:16px;">
+                      <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#070D0A;border:1px solid #162A22;border-radius:14px;">
+                        <tr>
+                          <td style="padding:14px 18px;">
+                            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">New Account Limits</div>
+                            <div style="margin-top:4px;font-size:13px;font-weight:700;color:#34D399;">${safeLimits}</div>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>`
+      : ""
+    }
+
+                  ${safeNote
+      ? `<tr>
+                    <td style="padding-bottom:22px;">
+                      <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:rgba(16,185,129,0.06);border-left:3px solid ${approved ? "#10B981" : "#F59E0B"};border-radius:0 10px 10px 0;">
+                        <tr>
+                          <td style="padding:12px 16px;">
+                            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#94A3B8;">Compliance Note</div>
+                            <p style="margin:6px 0 0;font-size:13px;line-height:1.55;color:#E2E8F0;">${safeNote}</p>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>`
+      : ""
+    }
+
+                  <tr>
+                    <td align="center">
+                      <a
+                        href="${safeActionUrl}"
+                        style="display:inline-block;background:#10B981;color:#02261E;font-size:14px;font-weight:800;padding:13px 32px;border-radius:9999px;text-decoration:none;"
+                      >
+                        ${approved ? "Open My Wallet" : "Review & Resubmit"} &rarr;
+                      </a>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td align="center" style="padding-top:24px;">
+                <p style="margin:0;font-size:12px;line-height:1.6;color:#64748B;">
+                  Sent securely by PayWaka Compliance.<br />
+                  &copy; ${year} PayWaka. All rights reserved.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+export function getAccountClosedEmailHtml({
+  displayName = "PayWaka Member",
+  email = "",
+  closedDateLabel = "",
+  retentionUntilLabel = "",
+}) {
+  const safeName = escapeHtml(displayName || "PayWaka Member");
+  const safeEmail = escapeHtml(email || "");
+  const safeClosed = escapeHtml(closedDateLabel || "");
+  const safeRetention = escapeHtml(retentionUntilLabel || "");
+  const year = new Date().getFullYear();
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Your PayWaka Account Has Been Closed</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#040806;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#F8FAFC;">
+    <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#040806;padding:36px 14px;">
+      <tr>
+        <td align="center">
+          <table width="560" cellpadding="0" cellspacing="0" role="presentation" style="max-width:560px;width:100%;">
+            ${buildEmailHeader("Account Closure Confirmation")}
+
+            <tr>
+              <td style="background:#0B1411;border-radius:22px;border:1px solid #162A22;overflow:hidden;box-shadow:0 24px 60px -20px rgba(0,0,0,0.85);">
+                <div style="height:4px;background:#64748B;"></div>
+
+                <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="padding:32px 32px 28px;">
+                  <tr>
+                    <td style="padding-bottom:12px;">
+                      <h1 style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#F8FAFC;">
+                        Your PayWaka account is closed
+                      </h1>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:18px;">
+                      <p style="margin:0;font-size:15px;line-height:1.6;color:#CBD5E1;">
+                        Hi <strong style="color:#F8FAFC;">${safeName}</strong>, your PayWaka account (${safeEmail}) has been closed as requested. Sign-in access and all transactions have been permanently disabled.
+                      </p>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:20px;">
+                      <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#070D0A;border:1px solid #162A22;border-radius:14px;">
+                        <tr>
+                          <td style="padding:12px 18px;border-bottom:1px solid #162A22;">
+                            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">Closed Date</div>
+                            <div style="margin-top:4px;font-size:13px;font-weight:700;color:#F8FAFC;">${safeClosed}</div>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="padding:12px 18px;">
+                            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;color:#64748B;">Statutory Record Retention</div>
+                            <div style="margin-top:4px;font-size:13px;font-weight:600;color:#CBD5E1;">Retained until ${safeRetention} (5 years under Nigeria AML/CFT &amp; NDPA 2023 rules)</div>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td>
+                      <p style="margin:0;font-size:12px;line-height:1.6;color:#94A3B8;">
+                        If you did not request this closure or need copies of your past statements, contact <a href="mailto:support@paywakaapp.com" style="color:#34D399;text-decoration:underline;">support@paywakaapp.com</a>.
+                      </p>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td align="center" style="padding-top:24px;">
+                <p style="margin:0;font-size:12px;line-height:1.6;color:#64748B;">
+                  Sent securely by PayWaka.<br />
+                  &copy; ${year} PayWaka. All rights reserved.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+export function getWeeklyComplianceDigestEmailHtml({
+  weekKey = "",
+  totalOpenFlags = 0,
+  groupedByType = [],
+  pendingUpgradesCount = 0,
+  dashboardUrl = "https://paywakaapp.com/admin?tab=Compliance",
+}) {
+  const safeWeek = escapeHtml(weekKey || "Current Week");
+  const safeUrl = escapeHtml(dashboardUrl || "https://paywakaapp.com/admin?tab=Compliance");
+  const year = new Date().getFullYear();
+
+  const rowsHtml =
+    Array.isArray(groupedByType) && groupedByType.length > 0
+      ? groupedByType
+        .map(
+          (g) => `<tr>
+              <td style="padding:10px 14px;border-bottom:1px solid #162A22;font-size:13px;font-weight:700;color:#F8FAFC;">${escapeHtml(g.type)}</td>
+              <td style="padding:10px 14px;border-bottom:1px solid #162A22;font-size:13px;font-weight:800;color:#34D399;text-align:right;">${Number(g.count || 0)}</td>
+            </tr>`,
+        )
+        .join("")
+      : `<tr>
+          <td colspan="2" style="padding:14px;font-size:13px;color:#94A3B8;text-align:center;">No open compliance flags this week.</td>
+        </tr>`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Weekly AML/CFT Compliance Digest</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#040806;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#F8FAFC;">
+    <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#040806;padding:36px 14px;">
+      <tr>
+        <td align="center">
+          <table width="560" cellpadding="0" cellspacing="0" role="presentation" style="max-width:560px;width:100%;">
+            ${buildEmailHeader("AML/CFT Compliance Digest")}
+
+            <tr>
+              <td style="background:#0B1411;border-radius:22px;border:1px solid #162A22;overflow:hidden;box-shadow:0 24px 60px -20px rgba(0,0,0,0.85);">
+                <div style="height:4px;background:#10B981;"></div>
+
+                <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="padding:32px 32px 28px;">
+                  <tr>
+                    <td style="padding-bottom:12px;">
+                      <span style="display:inline-block;padding:4px 12px;border-radius:9999px;background:rgba(16,185,129,0.12);border:1px solid rgba(52,211,153,0.28);font-size:10px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;color:#34D399;">
+                        Weekly Digest &bull; ${safeWeek}
+                      </span>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:14px;">
+                      <h1 style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;color:#F8FAFC;">
+                        ${Number(totalOpenFlags || 0)} Open Compliance ${Number(totalOpenFlags || 0) === 1 ? "Flag" : "Flags"}
+                      </h1>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:18px;">
+                      <p style="margin:0;font-size:14px;line-height:1.6;color:#CBD5E1;">
+                        Weekly summary of open AML/CFT monitoring alerts and pending Tier 2/3 KYC reviews (<strong style="color:#F8FAFC;">${Number(pendingUpgradesCount || 0)} pending upgrades</strong>).
+                      </p>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td style="padding-bottom:22px;">
+                      <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#070D0A;border:1px solid #162A22;border-radius:14px;overflow:hidden;">
+                        ${rowsHtml}
+                      </table>
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td align="center">
+                      <a
+                        href="${safeUrl}"
+                        style="display:inline-block;background:#10B981;color:#02261E;font-size:14px;font-weight:800;padding:13px 32px;border-radius:9999px;text-decoration:none;"
+                      >
+                        Review in Compliance Console &rarr;
+                      </a>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td align="center" style="padding-top:24px;">
+                <p style="margin:0;font-size:12px;line-height:1.6;color:#64748B;">
+                  Internal Compliance Operations Report &bull; PayWaka.<br />
+                  &copy; ${year} PayWaka.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
+export function getSanctionsAlertEmailHtml({
+  uid = "",
+  matchType = "exact_name_and_dob",
+  listSource = "UN/NIGERIA",
+  matchedEntryName = "",
+  flagId = "",
+  dashboardUrl = "https://paywakaapp.com/admin?tab=Compliance",
+}) {
+  const safeUid = escapeHtml(uid || "");
+  const safeType = escapeHtml(matchType || "");
+  const safeSource = escapeHtml(listSource || "");
+  const safeMatched = escapeHtml(matchedEntryName || "");
+  const safeFlagId = escapeHtml(flagId || "");
+  const safeUrl = escapeHtml(dashboardUrl || "https://paywakaapp.com/admin?tab=Compliance");
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>P0 Sanctions Match Auto-Lock Alert</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#040806;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#F8FAFC;">
+    <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color:#040806;padding:36px 14px;">
+      <tr>
+        <td align="center">
+          <table width="560" cellpadding="0" cellspacing="0" role="presentation" style="max-width:560px;width:100%;">
+            ${buildEmailHeader("P0 Sanctions Alert")}
+
+            <tr>
+              <td style="background:#0B1411;border-radius:22px;border:1px solid #EF4444;overflow:hidden;">
+                <div style="height:4px;background:#EF4444;"></div>
+                <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="padding:32px 32px 28px;">
+                  <tr>
+                    <td style="padding-bottom:12px;">
+                      <span style="display:inline-block;padding:4px 12px;border-radius:9999px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.4);font-size:10px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;color:#FCA5A5;">
+                        P0 SANCTIONS MATCH &bull; OUTGOING AUTO-LOCKED
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding-bottom:14px;">
+                      <h1 style="margin:0;font-size:20px;font-weight:800;color:#F8FAFC;">Immediate Compliance Review Required</h1>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding-bottom:18px;">
+                      <p style="margin:0;font-size:14px;line-height:1.6;color:#CBD5E1;">
+                        Account <strong style="color:#F8FAFC;">${safeUid}</strong> triggered a <strong style="color:#FCA5A5;">${safeType}</strong> match against <strong>${safeSource}</strong> (${safeMatched}). Outgoing transfers have been automatically locked (<code style="color:#34D399;">withdrawalsLocked = true</code>) without notifying the user.
+                      </p>
+                      <p style="margin:10px 0 0;font-size:12px;color:#94A3B8;">Flag ID: ${safeFlagId}</p>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td align="center">
+                      <a href="${safeUrl}" style="display:inline-block;background:#EF4444;color:#FFFFFF;font-size:14px;font-weight:800;padding:12px 28px;border-radius:9999px;text-decoration:none;">
+                        Inspect Flag in Admin Console &rarr;
+                      </a>
+                    </td>
+                  </tr>
+                </table>
               </td>
             </tr>
           </table>

@@ -6,10 +6,11 @@ import {
   LEGAL_EFFECTIVE_DATE,
   LEGAL_POLICY_VERSION,
   PRIVACY_POLICY_SECTIONS,
+  REFUND_POLICY_SECTIONS,
   TERMS_OF_SERVICE_SECTIONS,
 } from "@/content/legalDocs";
 import { cn } from "@/lib/utils";
-import { FileText, ShieldCheck, X } from "lucide-react";
+import { FileText, RotateCcw, ShieldCheck, X } from "lucide-react";
 
 export default function LegalDocumentModal({
   isOpen,
@@ -28,7 +29,9 @@ export default function LegalDocumentModal({
   const sections =
     activeTab === "privacy"
       ? PRIVACY_POLICY_SECTIONS
-      : TERMS_OF_SERVICE_SECTIONS;
+      : activeTab === "refund"
+        ? REFUND_POLICY_SECTIONS
+        : TERMS_OF_SERVICE_SECTIONS;
 
   return (
     <ModalPortal
@@ -66,32 +69,45 @@ export default function LegalDocumentModal({
       </div>
 
       <div className="px-4 sm:px-6 pt-3 shrink-0">
-        <div className="pw-segmented grid grid-cols-2">
+        <div className="pw-segmented grid grid-cols-3">
           <button
             type="button"
             onClick={() => setActiveTab("terms")}
             className={cn(
-              "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5",
+              "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5 px-2",
               activeTab === "terms"
                 ? "bg-card text-brand-400 shadow-sm border border-brand-400/30"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <FileText className="h-3.5 w-3.5" />
-            <span>Terms of Service</span>
+            <FileText className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Terms</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("privacy")}
             className={cn(
-              "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5",
+              "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5 px-2",
               activeTab === "privacy"
                 ? "bg-card text-brand-400 shadow-sm border border-brand-400/30"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Privacy Policy</span>
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Privacy</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("refund")}
+            className={cn(
+              "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5 px-2",
+              activeTab === "refund"
+                ? "bg-card text-brand-400 shadow-sm border border-brand-400/30"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Refunds</span>
           </button>
         </div>
       </div>

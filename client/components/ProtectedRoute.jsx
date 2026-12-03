@@ -4,7 +4,7 @@ import { useSelector } from "react-redux";
 import PaywakaLoader from "@/components/ui/PaywakaLoader";
 
 const ProtectedRoute = ({ children }) => {
-  const { user, authReady, twoFactorEnabled, twoFactorVerified } = useAuth();
+  const { user, authReady, profileExists, twoFactorEnabled, twoFactorVerified } = useAuth();
   const uid = useSelector((state) => state.user.user.uid);
   const isDev = import.meta.env.DEV;
 
@@ -12,6 +12,20 @@ const ProtectedRoute = ({ children }) => {
   // before deciding whether to redirect to login.
   if (!authReady && !isDev) {
     return <PaywakaLoader variant="overlay" label="Restoring session..." />;
+  }
+
+  if (user && profileExists === null) {
+    return <PaywakaLoader variant="overlay" label="Loading profile..." />;
+  }
+
+  if (user && profileExists === false) {
+    return (
+      <Navigate
+        to="/auth/register"
+        state={{ googleOnboarding: true }}
+        replace
+      />
+    );
   }
 
   if (user && twoFactorEnabled && !twoFactorVerified) {

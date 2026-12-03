@@ -38,6 +38,9 @@ import {
   Sparkles,
   ArrowRightLeft,
   Receipt,
+  ShieldCheck,
+  AlertTriangle,
+  Lock,
 } from "lucide-react";
 import {
   Command,
@@ -54,6 +57,7 @@ import {
 import { cn } from "@/lib/utils";
 import DashboardLayout from "@/components/DashboardLayout";
 import AccountDetailsCard from "@/components/AccountDetailsCard";
+import AccountLimitsCard from "@/components/AccountLimitsCard";
 import FormattedAmountInput from "@/components/ui/FormattedAmountInput";
 import WithdrawalConfirmationModal from "@/components/withdrawalModal";
 import TransactionPinModal from "@/components/TransactionPinModal";
@@ -74,6 +78,13 @@ import {
 } from "@/lib/receiptUtils";
 import { formatNaira, formatPlanPrice, formatSignedNaira } from "@/lib/format";
 import { useLedgerStats } from "@/components/hooks/useLedgerStats";
+import { useAccountLimits } from "@/components/hooks/useAccountLimits";
+import {
+  useWalletFeatureFlag,
+  WALLET_COMING_SOON_SUBTITLE,
+  WALLET_COMING_SOON_TITLE,
+} from "@/components/hooks/useWalletFeatureFlag";
+import { calculateWithdrawalFeeNaira } from "@shared/kycTiers";
 
 const Wallet = () => {
   const bankz = useSelector((state) => state.user.transactions) || {};
@@ -93,11 +104,25 @@ const Wallet = () => {
     accountReference,
     accountNumber: account,
   } = userDetails;
+  const {
+    summary: limitSummary,
+    kycTier,
+    tierLabel,
+    withdrawalsLocked,
+    accountStatus,
+  } = useAccountLimits();
+  const isOutgoingLocked =
+    withdrawalsLocked ||
+    accountStatus.toLowerCase() === "suspended" ||
+    accountStatus.toLowerCase() === "closed";
   const { user } = useAuth();
+  const { walletEnabled } = useWalletFeatureFlag();
   const [search] = useState("");
   const [open, setOpen] = useState(false);
   const [selectedValue, setSelectedValue] = useState("");
+  const [selectedBankCode, setSelectedBankCode] = useState(() => String(bankCode || ""));
   const [isChecked, setIsChecked] = useState(false);
+  const [resolveError, setResolveError] = useState("");
   const [accountPopup, setAccountPopup] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
   const {
@@ -116,6 +141,7 @@ const Wallet = () => {
     amount: "",
   });
   const [accountName, setAccountName] = useState(null);
+  const resolveSeqRef = useRef(0);
   const withdrawIdempotencyKeyRef = useRef(null);
 
   const [withdrawalMode, setWithdrawalMode] = useState("bank");
@@ -171,6 +197,7 @@ const Wallet = () => {
       setAccountDetails((prev) => ({ ...prev, accountNumber: digits }));
       setIsChecked(false);
       setAccountName(null);
+      setResolveError("");
       return;
     }
     setAccountDetails((prev) => ({ ...prev, [name]: value }));
@@ -197,30 +224,82 @@ const Wallet = () => {
     }
   }, []);
 
-  const handleSelect = async (bank) => {
+  useEffect(() => {
+    if (bankCode && !selectedBankCode) {
+      setSelectedBankCode(String(bankCode));
+    }
+  }, [bankCode, selectedBankCode]);
+
+  const handleSelect = (bank) => {
+    const nextCode = String(bank?.code || "").trim();
+    setIsChecked(false);
+    setAccountName(null);
+    setResolveError("");
+    setSelectedValue(bank.name);
+    setSelectedBankCode(nextCode);
+    setOpen(false);
+    dispatch(selectedPrice({ bankCode: nextCode }));
+  };
+
+  useEffect(() => {
+    const cleanAccountNumber = String(accountDetails.accountNumber || "").trim();
+    const cleanBankCode = String(selectedBankCode || "").trim();
+
+    if (withdrawalMode !== "bank" || !cleanBankCode || !/^\d{10}$/.test(cleanAccountNumber)) {
+      resolveSeqRef.current += 1;
+      setSpin(false);
+      if (cleanAccountNumber.length !== 10 || !cleanBankCode) {
+        setIsChecked(false);
+        setAccountName(null);
+        setResolveError("");
+      }
+      return;
+    }
+
+    const reqSeq = resolveSeqRef.current + 1;
+    resolveSeqRef.current = reqSeq;
     setSpin(true);
     setIsChecked(false);
     setAccountName(null);
-    setSelectedValue(bank.name);
-    setOpen(false);
-    dispatch(selectedPrice({ bankCode: bank.code }));
-    await confirmAccountDetails({
-      account_number: accountDetails.accountNumber,
-      account_bank: bank.code,
-    })
-      .then((result) => {
-        setSpin(false);
+    setResolveError("");
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const result = await confirmAccountDetails({
+          account_number: cleanAccountNumber,
+          account_bank: cleanBankCode,
+        });
+        if (cancelled || resolveSeqRef.current !== reqSeq) return;
+        const resolvedName = String(result?.data?.account_name || "").trim();
+        if (!resolvedName) {
+          setIsChecked(false);
+          setAccountName(null);
+          setResolveError("Could not verify the account name. Please check the bank and account number.");
+          return;
+        }
+        setAccountName(resolvedName);
         setIsChecked(true);
-        setAccountName(result.data.account_name);
-      })
-      .catch((error) => {
-        setSpin(false);
+        setResolveError("");
+      } catch (error) {
+        if (cancelled || resolveSeqRef.current !== reqSeq) return;
         setAccountName(null);
         setIsChecked(false);
-        toast.error("Couldn't verify the account, please check account number.");
-        console.error("Error confirming account details:", error);
-      });
-  };
+        setResolveError(
+          error?.message || "Couldn't verify the account. Please check bank and account number.",
+        );
+      } finally {
+        if (!cancelled && resolveSeqRef.current === reqSeq) {
+          setSpin(false);
+        }
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [withdrawalMode, selectedBankCode, accountDetails.accountNumber]);
 
   const handleResolveRecipient = async () => {
     const identifier = p2pDetails.recipientIdentifier.trim();
@@ -255,21 +334,36 @@ const Wallet = () => {
 
   const numericAmount = Number(accountDetails.amount) || 0;
   const isP2PTransfer = withdrawalMode === "p2p";
-  const transferFee = isP2PTransfer
-    ? 0
-    : numericAmount <= 5000
-      ? 10
-      : numericAmount <= 50000
-        ? 25
-        : 50;
+  const transferFee = isP2PTransfer ? 0 : calculateWithdrawalFeeNaira(numericAmount);
   const totalDeduction = numericAmount + transferFee;
 
+  const exceedsSingleLimit =
+    kycTier >= 1 && limitSummary.singleLimitNaira > 0 && numericAmount > limitSummary.singleLimitNaira;
+  const exceedsDailyLimit =
+    kycTier >= 1 && numericAmount > limitSummary.remainingTodayNaira;
+
   const handleStartTransferFlow = () => {
+    if (isOutgoingLocked) {
+      return toast.error("Outgoing transactions are currently locked on your account.");
+    }
+    if (kycTier < 1) {
+      return toast.error("Complete Tier 1 BVN verification before making transfers or withdrawals.");
+    }
     if (!numericAmount || numericAmount <= 0) {
       return toast.error("Please enter a valid amount greater than ₦0.");
     }
     if (numericAmount < 100) {
       return toast.error("Minimum transfer amount is ₦100.");
+    }
+    if (exceedsSingleLimit) {
+      return toast.error(
+        `Amount exceeds your ${tierLabel} single transfer limit of ${formatNaira(limitSummary.singleLimitNaira)}.`,
+      );
+    }
+    if (exceedsDailyLimit) {
+      return toast.error(
+        `Amount exceeds your remaining daily limit today (${formatNaira(limitSummary.remainingTodayNaira)}).`,
+      );
     }
     if (totalDeduction > (walletBalance || 0)) {
       return toast.error(
@@ -278,7 +372,7 @@ const Wallet = () => {
     }
 
     if (withdrawalMode === "bank") {
-      if (!accountDetails.accountNumber || !selectedValue || !accountName) {
+      if (!accountDetails.accountNumber || !selectedValue || !selectedBankCode || !accountName) {
         return toast.error("Please select a bank and verify account number before continuing.");
       }
     } else {
@@ -311,7 +405,7 @@ const Wallet = () => {
     try {
       if (withdrawalMode === "bank") {
         const res = await withdraw({
-          account_bank: bankCode,
+          account_bank: selectedBankCode || bankCode,
           account_number: accountDetails.accountNumber,
           bankName: selectedValue,
           accountHolder: accountName,
@@ -355,6 +449,7 @@ const Wallet = () => {
           recipientBarterId: resolvedRecipient.barter_id,
           recipientUid: resolvedRecipient.uid,
           amount: numericAmount,
+          idempotencyKey: withdrawIdempotencyKeyRef.current,
           narration: userP2PNarration,
           pin,
         });
@@ -392,6 +487,7 @@ const Wallet = () => {
   };
 
   const handleFetchBanks = async () => {
+    if (!walletEnabled) return;
     if (!bankData || !Array.isArray(bankData) || bankData.length === 0) {
       try {
         const response = await fetchBanks();
@@ -435,11 +531,12 @@ const Wallet = () => {
           </div>
           <Button
             type="button"
+            disabled={!walletEnabled}
             onClick={() => setAccountPopup(true)}
             className="w-full sm:w-auto"
           >
             <Plus className="h-4 w-4" />
-            <span>Add Funds</span>
+            <span>{walletEnabled ? "Add Funds" : "Wallets Coming Soon"}</span>
           </Button>
         </div>
 
@@ -561,38 +658,92 @@ const Wallet = () => {
 
             {/* Virtual Bank Account Card */}
             <div className="pw-glass-hero p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              {!walletEnabled ? (
+                <div className="flex items-start gap-3">
+                  <div className="pw-tile h-10 w-10 shrink-0">
+                    <Clock className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="pw-chip-brand">
+                      <Building2 className="h-3 w-3" />
+                      Dedicated Virtual Account
+                    </span>
+                    <h3 className="text-section-title text-foreground">
+                      {WALLET_COMING_SOON_TITLE}
+                    </h3>
+                    <p className="text-caption text-muted-foreground leading-relaxed">
+                      {WALLET_COMING_SOON_SUBTITLE}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
               <div className="space-y-1.5 min-w-0">
                 <span className="pw-chip-brand">
                   <Building2 className="h-3 w-3" />
                   Dedicated Virtual Account
                 </span>
                 <h3 className="text-section-title text-foreground">
-                  {bankName || "PayWaka Virtual Bank"}
+                  {kycTier < 1 && !account
+                    ? "Virtual Account Locked (Tier 0)"
+                    : bankName || "PayWaka Virtual Bank"}
                 </h3>
                 <p className="text-caption text-muted-foreground">
-                  Transfer from any bank app or USSD to credit your wallet in real time.
+                  {kycTier < 1 && !account
+                    ? "Complete Tier 1 BVN verification to receive your dedicated PayWaka virtual account number."
+                    : kycTier >= 1
+                      ? limitSummary.maxBalanceNaira !== null
+                        ? `Max deposit: ${formatNaira(limitSummary.singleLimitNaira)} (${tierLabel}) · Max wallet balance: ${formatNaira(limitSummary.maxBalanceNaira)}.`
+                        : `Max deposit: ${formatNaira(limitSummary.singleLimitNaira)} (${tierLabel}) · No hard balance cap.`
+                      : "Deposits to this account still credit, while withdrawals and purchases unlock after BVN verification."}
                 </p>
-              </div>
-
-              <div className="pw-panel p-3 flex items-center justify-between gap-3 shrink-0">
-                <div>
-                  <span className="pw-label block">ACCOUNT NUMBER</span>
-                  <span className="pw-code text-base sm:text-lg font-black text-foreground tracking-wider block mt-0.5">
-                    {account || "••••••••••"}
-                  </span>
-                  {accountReference && (
-                    <span className="pw-code text-[11px] text-muted-foreground block mt-0.5">
-                      Ref: {accountReference}
+                {kycTier >= 1 && limitSummary.isNearMaxBalance && (
+                  <p className="text-[11px] font-semibold text-amber-300 flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Near {tierLabel} cap · Remaining deposit headroom:{" "}
+                      {formatNaira(limitSummary.balanceHeadroomNaira || 0)}
                     </span>
-                  )}
-                </div>
-                {account && (
-                  <ReceiptCopyButton value={account} label="Account Number" />
+                  </p>
                 )}
               </div>
+
+              {kycTier < 1 && !account ? (
+                <Button
+                  type="button"
+                  onClick={() => navigate("/auth/verify-kyc")}
+                  className="shrink-0"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>Complete BVN KYC</span>
+                </Button>
+              ) : (
+                <div className="pw-panel p-3 flex items-center justify-between gap-3 shrink-0">
+                  <div>
+                    <span className="pw-label block">ACCOUNT NUMBER</span>
+                    <span className="pw-code text-base sm:text-lg font-black text-foreground tracking-wider block mt-0.5">
+                      {account || "••••••••••"}
+                    </span>
+                    {accountReference && (
+                      <span className="pw-code text-[11px] text-muted-foreground block mt-0.5">
+                        Ref: {accountReference}
+                      </span>
+                    )}
+                  </div>
+                  {account && (
+                    <ReceiptCopyButton value={account} label="Account Number" />
+                  )}
+                </div>
+              )}
+                </>
+              )}
             </div>
 
+            {/* Account Limits & KYC Tier Panel */}
+            <AccountLimitsCard />
+
             {/* Quick Actions (Brand + Neutral only) */}
+            {walletEnabled && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <button
                 type="button"
@@ -649,6 +800,7 @@ const Wallet = () => {
                 </div>
               </button>
             </div>
+            )}
 
             {/* Cashback Vault Transfer Card */}
             <Card>
@@ -663,7 +815,11 @@ const Wallet = () => {
                       {formatNaira(cashbackBalance)}
                     </h3>
                     <span className="text-caption text-muted-foreground">
-                      {Number(cashbackBalance || 0) >= 1000 ? "Transfer ready" : "Min ₦1,000 to transfer"}
+                      {!walletEnabled
+                        ? "Cash-out opens when wallets go live"
+                        : Number(cashbackBalance || 0) >= 1000
+                          ? "Transfer ready"
+                          : "Min ₦1,000 to transfer"}
                     </span>
                   </div>
                   <p className="text-caption text-muted-foreground leading-relaxed max-w-xl">
@@ -695,12 +851,12 @@ const Wallet = () => {
                     placeholder={`Max ${formatPlanPrice(Math.floor(Number(cashbackBalance || 0)))}`}
                     value={cashbackTransferAmount}
                     onChange={(e) => setCashbackTransferAmount(e.target.value.replace(/[^\d]/g, ""))}
-                    disabled={Number(cashbackBalance || 0) < 1000 || isTransferringCashback}
+                    disabled={!walletEnabled || Number(cashbackBalance || 0) < 1000 || isTransferringCashback}
                     className="sm:w-36 pw-num"
                   />
                   <Button
                     type="button"
-                    disabled={Number(cashbackBalance || 0) < 1000 || isTransferringCashback}
+                    disabled={!walletEnabled || Number(cashbackBalance || 0) < 1000 || isTransferringCashback}
                     onClick={() => {
                       const maxWhole = Math.floor(Number(cashbackBalance || 0));
                       const reqAmt = cashbackTransferAmount
@@ -730,6 +886,21 @@ const Wallet = () => {
 
           {/* WITHDRAW TAB (2-col on desktop: 560px form left, sticky fee summary right) */}
           <TabsContent value="withdraw" className="mt-0">
+            {!walletEnabled ? (
+              <div className="pw-glass-hero p-6 max-w-xl space-y-3 border-brand-400/30">
+                <div className="flex items-start gap-3">
+                  <Clock className="h-6 w-6 text-brand-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <h2 className="text-base font-extrabold text-foreground">
+                      {WALLET_COMING_SOON_TITLE}
+                    </h2>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      {WALLET_COMING_SOON_SUBTITLE}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,560px)_1fr] gap-5 items-start">
               <Card>
                 <CardHeader className="pb-3">
@@ -739,6 +910,42 @@ const Wallet = () => {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
+                  {isOutgoingLocked && (
+                    <div className="p-3 rounded-panel bg-rose-500/10 border border-rose-500/30 text-xs flex items-start gap-2">
+                      <Lock className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="font-bold text-rose-300">Outgoing transfers locked</p>
+                        <p className="text-muted-foreground">
+                          Your balance remains visible, but withdrawals and P2P transfers are currently paused. Contact support@paywakaapp.com for assistance.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {!isOutgoingLocked && kycTier < 1 && (
+                    <div className="p-3 rounded-panel bg-amber-500/10 border border-amber-500/30 text-xs space-y-2">
+                      <div className="flex items-start gap-2">
+                        <ShieldCheck className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-amber-300">
+                            Complete BVN Verification to Unlock Withdrawals
+                          </p>
+                          <p className="text-muted-foreground">
+                            Under CBN rules, Tier 0 accounts cannot send funds externally or via P2P until BVN verification is complete.
+                          </p>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => navigate("/auth/verify-kyc")}
+                        className="h-8 text-xs font-bold"
+                      >
+                        Complete BVN KYC
+                      </Button>
+                    </div>
+                  )}
+
                   <div className="pw-segmented grid grid-cols-2">
                     <button
                       type="button"
@@ -787,6 +994,31 @@ const Wallet = () => {
                         {formatNaira(availableBal)}
                       </span>
                     </div>
+                    {kycTier >= 1 && (
+                      <div className="flex justify-between items-center text-[11px] text-muted-foreground">
+                        <span>{tierLabel} Single / Remaining Daily</span>
+                        <span className="pw-num font-semibold text-foreground">
+                          {formatNaira(limitSummary.singleLimitNaira)} / {formatNaira(limitSummary.remainingTodayNaira)}
+                        </span>
+                      </div>
+                    )}
+                    {exceedsSingleLimit && (
+                      <p className="text-xs font-semibold text-rose-400 flex items-center gap-1.5 pt-1">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Exceeds your {tierLabel} single transaction limit of{" "}
+                          {formatNaira(limitSummary.singleLimitNaira)}.
+                        </span>
+                      </p>
+                    )}
+                    {!exceedsSingleLimit && exceedsDailyLimit && (
+                      <p className="text-xs font-semibold text-rose-400 flex items-center gap-1.5 pt-1">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Exceeds remaining daily limit today ({formatNaira(limitSummary.remainingTodayNaira)}).
+                        </span>
+                      </p>
+                    )}
                   </div>
 
                   {withdrawalMode === "bank" ? (
@@ -899,6 +1131,13 @@ const Wallet = () => {
                           <ReceiptStatusPill status="success" label="VALID" />
                         </div>
                       )}
+
+                      {!spin && resolveError && (
+                        <div className="p-3 rounded-panel bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2">
+                          <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                          <span>{resolveError}</span>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-3.5">
@@ -980,25 +1219,65 @@ const Wallet = () => {
                     </div>
                   )}
 
+                  <div className="pw-panel p-3 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">
+                        {isP2PTransfer ? "P2P Transfer Fee" : "Bank Withdrawal Fee"}
+                      </span>
+                      <span className="pw-num font-bold text-foreground">
+                        {isP2PTransfer
+                          ? "₦0.00 (Free)"
+                          : numericAmount > 0
+                            ? formatNaira(transferFee)
+                            : "₦10 – ₦50"}
+                      </span>
+                    </div>
+                    {numericAmount > 0 && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/60">
+                        <span className="text-muted-foreground">Total Wallet Debit</span>
+                        <span className="pw-num font-extrabold text-brand-400">
+                          {formatNaira(totalDeduction)}
+                        </span>
+                      </div>
+                    )}
+                    {!isP2PTransfer && (
+                      <p className="text-[11px] text-muted-foreground pt-0.5">
+                        Fee schedule: ₦10 (≤ ₦5,000) · ₦25 (₦5,001–₦50,000) · ₦50 (&gt; ₦50,000).
+                      </p>
+                    )}
+                  </div>
+
                   <Button
                     type="button"
                     onClick={handleStartTransferFlow}
                     disabled={
+                      isOutgoingLocked ||
+                      kycTier < 1 ||
                       numericAmount < 100 ||
+                      exceedsSingleLimit ||
+                      exceedsDailyLimit ||
                       totalDeduction > (walletBalance || 0) ||
                       (withdrawalMode === "bank" &&
-                        (!accountDetails.accountNumber || !accountName || !selectedValue)) ||
+                        (!accountDetails.accountNumber || !accountName || !selectedValue || !selectedBankCode)) ||
                       (withdrawalMode === "p2p" && !p2pDetails.resolvedRecipient)
                     }
                     className="w-full h-11 text-[13px] sm:text-sm"
                   >
-                    {numericAmount < 100
-                      ? "Minimum Transfer is ₦100"
-                      : totalDeduction > (walletBalance || 0)
-                        ? "Insufficient Wallet Balance"
-                        : withdrawalMode === "p2p"
-                          ? `Send ${formatNaira(numericAmount)} to User`
-                          : `Withdraw ${formatNaira(numericAmount)}`}
+                    {isOutgoingLocked
+                      ? "Outgoing Transfers Locked"
+                      : kycTier < 1
+                        ? "Complete BVN KYC to Transfer"
+                        : numericAmount < 100
+                          ? "Minimum Transfer is ₦100"
+                          : exceedsSingleLimit
+                            ? `Max ${formatNaira(limitSummary.singleLimitNaira)} per tx`
+                            : exceedsDailyLimit
+                              ? "Exceeds Daily Limit Today"
+                              : totalDeduction > (walletBalance || 0)
+                                ? "Insufficient Wallet Balance"
+                                : withdrawalMode === "p2p"
+                                  ? `Send ${formatNaira(numericAmount)} to User`
+                                  : `Withdraw ${formatNaira(numericAmount)}`}
                   </Button>
                 </CardContent>
               </Card>
@@ -1007,9 +1286,9 @@ const Wallet = () => {
               <Card className="lg:sticky lg:top-32">
                 <CardHeader className="pb-3">
                   <CardTitle>Transfer Summary</CardTitle>
-                  <CardDescription>Live fee & deduction preview</CardDescription>
+                  <CardDescription>Live fee &amp; deduction preview</CardDescription>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-3">
                   <ReceiptRows>
                     <ReceiptRow
                       label="Method"
@@ -1031,7 +1310,7 @@ const Wallet = () => {
                       mono
                     />
                     <ReceiptRow
-                      label="Processor Fee"
+                      label={isP2PTransfer ? "P2P Fee" : "Bank Withdrawal Fee"}
                       value={transferFee > 0 ? formatNaira(transferFee) : "₦0.00 (Free)"}
                       mono
                       accent={transferFee === 0}
@@ -1043,9 +1322,15 @@ const Wallet = () => {
                       accent
                     />
                   </ReceiptRows>
+                  {!isP2PTransfer && (
+                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                      Bank withdrawal fees: ₦10 up to ₦5,000 · ₦25 from ₦5,001 to ₦50,000 · ₦50 above ₦50,000.
+                    </p>
+                  )}
                 </CardContent>
               </Card>
             </div>
+            )}
           </TabsContent>
 
           {/* HISTORY TAB */}
@@ -1237,7 +1522,7 @@ const Wallet = () => {
 
         {accountPopup && (
           <AccountDetailsCard
-            accountNumber={account || "0000000000"}
+            accountNumber={account || ""}
             bankName={bankName || "Your Bank"}
             open={accountPopup}
             isClose={() => setAccountPopup(false)}

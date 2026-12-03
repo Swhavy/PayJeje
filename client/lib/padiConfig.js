@@ -64,6 +64,48 @@ export const PADI_FAQ_ITEMS = [
   },
 ];
 
+export const PADI_FAQ_ITEMS_WALLET_COMING_SOON_OVERRIDES = {
+  about_paywaka:
+    "PayWaka is an everyday Nigerian payments and rewards app. Right now you can claim and redeem partner Meal Vouchers, earn points from daily Check-in Streaks & Referrals, and chat with Padi. Naira wallets, bank transfers, withdrawals, and bill payments (Airtime, Data, Electricity, Cable TV) are coming soon while payment partner verification completes.",
+  bills_and_vtu:
+    "Bill payments (Airtime, Data, Electricity tokens, and Cable TV) are coming soon and will unlock once wallet verification is complete.",
+  wallet_funding:
+    "PayWaka Naira wallets and bank transfers are coming soon while compliance verification completes. You can already claim Meal Vouchers and earn Check-in Streak & Referral points.",
+  withdrawals:
+    "Bank withdrawals open automatically once PayWaka Naira wallets go live. In the meantime, your Streak and Referral points can be redeemed toward partner Meal Vouchers.",
+  rewards_streaks_referrals:
+    "You earn 3 points per daily check-in streak (streaks do not reset monthly), plus a one-time 200-point milestone bonus at a 20-day streak! While wallets are coming soon, points are redeemable for Meal Vouchers — cash-out opens when wallets go live.",
+  fees_and_limits:
+    "Wallet transfers, withdrawals, and bill payments are currently paused pending final compliance activation, so no wallet charges apply right now. Meal Vouchers remain active with partner vendors.",
+  support_policy:
+    "Padi answers PayWaka questions right away and helps with Meal Vouchers, Streaks, Referrals, and account safety while wallets and bill payments are coming soon. Email PayWaka Support at support@paywakaapp.com.",
+};
+
+export function getPadiFaqItems(walletEnabled = true) {
+  if (walletEnabled) return PADI_FAQ_ITEMS;
+  return PADI_FAQ_ITEMS.map((item) => ({
+    ...item,
+    answer: PADI_FAQ_ITEMS_WALLET_COMING_SOON_OVERRIDES[item.id] || item.answer,
+  }));
+}
+
+export function getPadiQuickStarters(walletEnabled = true) {
+  if (!walletEnabled) {
+    return [
+      { label: "Tell me about PayWaka", category: null },
+      { label: "How do Meal Vouchers work?", category: null },
+      { label: "My meal voucher was rejected", category: "voucher_rejected" },
+      { label: "Check-in streaks & referrals", category: null },
+    ];
+  }
+  return [
+    { label: "Tell me about PayWaka", category: null },
+    { label: "I no see my MTN data", category: "vtu_not_delivered" },
+    { label: "My electricity token never drop", category: "electricity_token_missing" },
+    { label: "Dem debit me twice", category: "double_charge" },
+  ];
+}
+
 export const PADI_DISPUTE_CHIPS_BY_SERVICE = {
   airtime: [
     { id: "vtu_not_delivered", label: "Airtime not received" },

@@ -22,7 +22,12 @@ import { ReceiptStatusPill } from "@/components/receipts/ReceiptParts";
 import PadiBadge from "@/components/padi/PadiBadge";
 import PadiReportSheet from "@/components/padi/PadiReportSheet";
 import useCloudfunc from "@/components/useCloudfunc";
-import { ASSISTANT_NAME, PADI_FAQ_ITEMS } from "@/lib/padiConfig";
+import { useWalletFeatureFlag } from "@/components/hooks/useWalletFeatureFlag";
+import {
+  ASSISTANT_NAME,
+  PADI_FAQ_ITEMS,
+  getPadiFaqItems,
+} from "@/lib/padiConfig";
 import { formatNaira } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -35,6 +40,8 @@ import { toast } from "sonner";
 export default function PadiHelpDrawer() {
   const navigate = useNavigate();
   const { padiChat, submitFeedback } = useCloudfunc();
+  const { walletEnabled } = useWalletFeatureFlag();
+  const faqItems = getPadiFaqItems(walletEnabled);
 
   const [issueText, setIssueText] = useState("");
   const [submittingIssue, setSubmittingIssue] = useState(false);
@@ -122,11 +129,11 @@ export default function PadiHelpDrawer() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Ask Padi (Dispute Triage) */}
       <Card>
-        <CardHeader className="border-b border-border pb-4 flex flex-row items-center justify-between gap-3">
-          <div>
+        <CardHeader className="border-b border-border pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 space-y-0">
+          <div className="min-w-0 flex-1">
             <PadiBadge
               subtitle={`Describe your issue — ${ASSISTANT_NAME} checks provider records in seconds`}
             />
@@ -135,6 +142,7 @@ export default function PadiHelpDrawer() {
             type="button"
             variant="outline"
             size="sm"
+            className="w-full sm:w-auto shrink-0"
             onClick={() => navigate("/support/disputes")}
           >
             <span>My Tickets</span>
@@ -362,7 +370,7 @@ export default function PadiHelpDrawer() {
           </CardDescription>
         </CardHeader>
         <CardContent className="p-4 sm:p-5 space-y-2">
-          {PADI_FAQ_ITEMS.map((faq) => {
+          {faqItems.map((faq) => {
             const expanded = openFaqId === faq.id;
             return (
               <div
@@ -438,16 +446,16 @@ export default function PadiHelpDrawer() {
                 <span>Feedback received — thank you!</span>
               </div>
               {suggestDispute && (
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-border">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border">
                   <span className="text-muted-foreground flex items-center gap-1.5">
-                    <AlertCircle className="w-3.5 h-3.5 text-warning" />
+                    <AlertCircle className="w-3.5 h-3.5 text-warning shrink-0" />
                     Looks like a problem with a transaction. Report it?
                   </span>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="h-7 text-[11px]"
+                    className="h-7 text-[11px] shrink-0"
                     onClick={() => setIsReportSheetOpen(true)}
                   >
                     Report it

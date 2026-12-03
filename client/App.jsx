@@ -1,7 +1,7 @@
 import "./global.css";
 
 import { Toaster } from "@/components/ui/toaster";
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -10,66 +10,67 @@ import { BrowserRouter, Routes, Route, Navigate, useParams } from "react-router-
 import { Provider } from "react-redux";
 import store, { persistor } from "@/Features/store.js";
 import { PersistGate } from "redux-persist/integration/react";
-import AccountDetailsCard from "@/components/AccountDetailsCard.jsx";
-import BillHistory from "@/pages/BillHistory.jsx";
-import TransactionChart from "@/components/HistoryChart.jsx";
-import NotificationsPage from "@/components/NotificationPage.jsx";
-import ProposalDocument from "@/pages/pitch.jsx";
-import PaymentSuccessAnimation from "@/pages/animate.jsx";
 
-// Components
+// Core Shell & Guards
 import { AuthProvider } from "@/components/AuthProvider";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { NetworkStatusProvider } from "@/components/NetworkStatusProvider";
 import AppErrorBoundary from "@/components/AppErrorBoundary";
 import ProtectedRoute from "@/components/ProtectedRoute";
-import DashboardLayout from "@/components/DashboardLayout";
 import SpinnerProvider from "@/components/SpinnerProvider";
 import PaywakaLoader from "@/components/ui/PaywakaLoader";
 import { FEATURES } from "@/lib/featureFlags";
-import Transactions from "@/components/Transactions";
-import useTransactionFetch from "@/components/useTransactionFetch";
-
-// Pages
-import HomePage from "./pages/Index";
-import NotFound from "./pages/NotFound";
-import Login from "./pages/auth/Login";
-import ForgotPassword from "./pages/auth/ForgotPassword";
-import ResetPassword from "./pages/auth/ResetPassword";
-import SignupFlow from "./pages/auth/pegister";
-import LegalPage from "./pages/LegalPage";
-import Dashboard from "./pages/Dashboard";
-import PaymentConfirmation from "./pages/PaymentConfirmation";
-import Wallet from "./pages/Wallet";
-import BankCombobox from "./pages/wall";
-import WithdrawalStatePage from "./pages/WithdrawalStatePage";
-import Earn from "./pages/Earn";
-import Referrals from "./pages/Referrals";
-import Settings from "./pages/Settings";
-import DataPreference from "@/pages/DataPreference";
-import PaymentSuccesful from "@/pages/PaymentSuccesful";
-import FeedbackAlert from "@/components/Alert";
-import Receipts from "@/pages/Receipts";
-
-// Service Pages
-import Airtime from "./pages/services/Airtime";
-import DataPlans from "./pages/services/DataPlans";
-import GiftCards from "./pages/services/GiftCards";
-import Bills from "./pages/services/Bills";
-import Meals from "./pages/services/Meals";
-import MealCouponDetail from "./pages/services/MealCouponDetail";
-import MealVoucherTicket from "./pages/services/MealVoucherTicket";
-import MyMealVouchers from "./pages/services/MyMealVouchers";
-import MealMerchantTerminal from "./pages/services/MealMerchantTerminal";
-import MealMerchantDashboard from "./pages/services/MealMerchantDashboard";
-import MerchantLogin from "./pages/auth/MerchantLogin";
-import AdminMerchantProvisioning from "./pages/admin/AdminMerchantProvisioning";
 import MerchantRoute from "./components/MerchantRoute";
 import AdminRoute from "./components/AdminRoute";
-import AdminDataPricing from "./pages/admin/AdminDataPricing";
-import AdminDashboard from "./pages/admin/AdminDashboard";
-import PadiDisputes from "./pages/PadiDisputes";
-import AdminDisputes from "./pages/admin/AdminDisputes";
+
+// Eager Public Entry & Fallback
+import HomePage from "./pages/Index";
+import NotFound from "./pages/NotFound";
+
+// Lazy-Loaded Auth, Dashboard & Secondary Routes (reduces initial main bundle size)
+const Login = lazy(() => import("./pages/auth/Login"));
+const SignupFlow = lazy(() => import("./pages/auth/pegister"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const ForgotPassword = lazy(() => import("./pages/auth/ForgotPassword"));
+const ResetPassword = lazy(() => import("./pages/auth/ResetPassword"));
+const VerifyIdentity = lazy(() => import("./pages/auth/VerifyIdentity"));
+const UpgradeKyc = lazy(() => import("./pages/auth/UpgradeKyc"));
+const LegalPage = lazy(() => import("./pages/LegalPage"));
+const ProposalDocument = lazy(() => import("@/pages/pitch.jsx"));
+const AccountDetailsCard = lazy(() => import("@/components/AccountDetailsCard.jsx"));
+const BillHistory = lazy(() => import("@/pages/BillHistory.jsx"));
+const TransactionChart = lazy(() => import("@/components/HistoryChart.jsx"));
+const NotificationsPage = lazy(() => import("@/components/NotificationPage.jsx"));
+const PaymentSuccessAnimation = lazy(() => import("@/pages/animate.jsx"));
+const Transactions = lazy(() => import("@/components/Transactions"));
+const PaymentConfirmation = lazy(() => import("./pages/PaymentConfirmation"));
+const Wallet = lazy(() => import("./pages/Wallet"));
+const BankCombobox = lazy(() => import("./pages/wall"));
+const WithdrawalStatePage = lazy(() => import("./pages/WithdrawalStatePage"));
+const Earn = lazy(() => import("./pages/Earn"));
+const Referrals = lazy(() => import("./pages/Referrals"));
+const Settings = lazy(() => import("./pages/Settings"));
+const DataPreference = lazy(() => import("@/pages/DataPreference"));
+const PaymentSuccesful = lazy(() => import("@/pages/PaymentSuccesful"));
+const Receipts = lazy(() => import("@/pages/Receipts"));
+
+// Lazy Service, Merchant & Admin Pages
+const Airtime = lazy(() => import("./pages/services/Airtime"));
+const DataPlans = lazy(() => import("./pages/services/DataPlans"));
+const GiftCards = lazy(() => import("./pages/services/GiftCards"));
+const Bills = lazy(() => import("./pages/services/Bills"));
+const Meals = lazy(() => import("./pages/services/Meals"));
+const MealCouponDetail = lazy(() => import("./pages/services/MealCouponDetail"));
+const MealVoucherTicket = lazy(() => import("./pages/services/MealVoucherTicket"));
+const MyMealVouchers = lazy(() => import("./pages/services/MyMealVouchers"));
+const MealMerchantTerminal = lazy(() => import("./pages/services/MealMerchantTerminal"));
+const MealMerchantDashboard = lazy(() => import("./pages/services/MealMerchantDashboard"));
+const MerchantLogin = lazy(() => import("./pages/auth/MerchantLogin"));
+const AdminMerchantProvisioning = lazy(() => import("./pages/admin/AdminMerchantProvisioning"));
+const AdminDataPricing = lazy(() => import("./pages/admin/AdminDataPricing"));
+const AdminDashboard = lazy(() => import("./pages/admin/AdminDashboard"));
+const PadiDisputes = lazy(() => import("./pages/PadiDisputes"));
+const AdminDisputes = lazy(() => import("./pages/admin/AdminDisputes"));
 
 const queryClient = new QueryClient();
 
@@ -114,7 +115,12 @@ const App = () => (
                     <Toaster />
                     <Sonner />
                     <AuthProvider>
-                      <Routes>
+                      <Suspense
+                        fallback={
+                          <PaywakaLoader variant="overlay" label="Loading PayWaka..." />
+                        }
+                      >
+                        <Routes>
                         {/* Public Routes */}
                         <Route path="/" element={<HomePage />} />
                         <Route path="/auth/login" element={<Login />} />
@@ -131,9 +137,34 @@ const App = () => (
                       path="/auth/register/:referredBy?"
                       element={<SignupFlow />}
                     />
+                    <Route
+                      path="/auth/verify-kyc"
+                      element={
+                        <ProtectedRoute>
+                          <VerifyIdentity />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/auth/upgrade-kyc"
+                      element={
+                        <ProtectedRoute>
+                          <UpgradeKyc />
+                        </ProtectedRoute>
+                      }
+                    />
                     <Route path="/terms" element={<LegalPage initialTab="terms" />} />
                     <Route path="/privacy" element={<LegalPage initialTab="privacy" />} />
-                    <Route path="pitch" element={<ProposalDocument />} />
+                    <Route path="/refund-policy" element={<LegalPage initialTab="refund" />} />
+                    <Route path="/refund" element={<Navigate to="/refund-policy" replace />} />
+                    <Route
+                      path="pitch"
+                      element={
+                        <AdminRoute>
+                          <ProposalDocument />
+                        </AdminRoute>
+                      }
+                    />
                     {/* Protected Routes */}
                     <Route
                       path="/earn"
@@ -416,8 +447,9 @@ const App = () => (
                     {/* Protected Routes with Dashboard Layout */}
                     {/* Catch-all route */}
                     <Route path="*" element={<NotFound />} />
-                  </Routes>
-                </AuthProvider>
+                        </Routes>
+                      </Suspense>
+                    </AuthProvider>
               </TooltipProvider>
             </QueryClientProvider>
           </SpinnerProvider>

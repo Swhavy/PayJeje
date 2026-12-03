@@ -62,6 +62,7 @@ export const ROLE_PERMISSIONS = {
     "reconciliation:read",
     "settlement:run",
     "users:read",
+    "compliance:read",
     "audit:read",
   ],
   [ADMIN_ROLES.SUPPORT_ADMIN]: [
@@ -72,6 +73,7 @@ export const ROLE_PERMISSIONS = {
     "disputes:read",
     "disputes:resolve",
     "notifications:send",
+    "compliance:read",
     "audit:read",
   ],
   [ADMIN_ROLES.MERCHANT_OPS]: [
@@ -91,6 +93,7 @@ export const ROLE_PERMISSIONS = {
     "users:read",
     "disputes:read",
     "merchants:read",
+    "compliance:read",
     "audit:read",
     "settings:read",
   ],

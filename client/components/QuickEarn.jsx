@@ -8,8 +8,9 @@ import { toast } from "sonner";
 import { useSelector } from "react-redux";
 import { useNavigate } from "react-router";
 import { copyToClipboard } from "@/lib/clipboard";
+import { useWalletFeatureFlag } from "@/components/hooks/useWalletFeatureFlag";
 
-const quickActions = [
+const buildQuickActions = (walletEnabled) => [
   {
     icon: Gift,
     title: "Daily Check-In Bonus",
@@ -26,14 +27,23 @@ const quickActions = [
     action: "refer",
     neutral: true,
   },
-  {
-    icon: Zap,
-    title: "Pay & Earn",
-    description: "Get cashback when you pay bills or buy data.",
-    buttonText: "Start Earning",
-    action: "pay",
-    neutral: false,
-  },
+  walletEnabled
+    ? {
+        icon: Zap,
+        title: "Pay & Earn",
+        description: "Get cashback when you pay bills or buy data.",
+        buttonText: "Start Earning",
+        action: "pay",
+        neutral: false,
+      }
+    : {
+        icon: Zap,
+        title: "Meal Vouchers",
+        description: "Redeem points for partner meal discounts while wallets prepare to launch.",
+        buttonText: "Explore Meals",
+        action: "meals",
+        neutral: false,
+      },
   {
     icon: Share2,
     title: "Social Share Bonus",
@@ -46,11 +56,13 @@ const quickActions = [
 
 const QuickEarnModal = ({ isOpen, onClose }) => {
   const navigate = useNavigate();
+  const { walletEnabled } = useWalletFeatureFlag();
+  const quickActions = buildQuickActions(walletEnabled);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const reflink = useSelector((state) => state.user.user);
   const referralCode = reflink?.referralCode || "";
   const origin =
-    typeof window !== "undefined" ? window.location.origin : "https://paywaka.com";
+    typeof window !== "undefined" ? window.location.origin : "https://paywakaapp.com";
   const referralLink = `${origin}/auth/register/${referralCode}`;
 
   const copyReferralLink = async () => {
@@ -133,6 +145,9 @@ const QuickEarnModal = ({ isOpen, onClose }) => {
                     } else if (action.action === "pay") {
                       onClose?.();
                       navigate("/services/data");
+                    } else if (action.action === "meals") {
+                      onClose?.();
+                      navigate("/services/meals");
                     }
                   }}
                   className="w-full"

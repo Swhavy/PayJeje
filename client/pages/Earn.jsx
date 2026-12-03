@@ -22,9 +22,11 @@ import { useNavigate } from "react-router";
 import CheckInCalendar from "../components/CheckinModal";
 import { useBillsStat } from "../components/useTransactionFetch";
 import { formatNaira, formatPoints } from "@/lib/format";
+import { useWalletFeatureFlag } from "@/components/hooks/useWalletFeatureFlag";
 import { cn } from "@/lib/utils";
 
 export default function EarnPage() {
+  const { walletEnabled } = useWalletFeatureFlag();
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const { pointsData } = useBillsStat();
   const userPoints = useSelector((state) => state.user.user.points);
@@ -105,7 +107,9 @@ export default function EarnPage() {
                 {formatPoints(points)}
               </div>
               <p className="pw-num text-caption text-brand-400 font-semibold">
-                ≈ {formatNaira(nairaEquivalent)}
+                {walletEnabled
+                  ? `≈ ${formatNaira(nairaEquivalent)}`
+                  : "Redeemable for Meal Vouchers now · Cash-out opens when wallets go live"}
               </p>
             </div>
 

@@ -26,8 +26,14 @@ export async function writePadiAuditLog({
       details,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     })
-    .catch(() => {});
+    .catch(() => { });
 }
+
+const WALLET_FINANCIAL_ACTIONS = new Set([
+  "refund_bill",
+  "refund_duplicate_bill",
+  "reverse_withdrawal",
+]);
 
 /**
  * Executes idempotent dispute actions strictly through PayWaka's existing
@@ -41,16 +47,27 @@ export async function executeDisputeAction({
   txn = null,
   verification = {},
   refundPurchaseFundsCore,
+  reverseFailedWithdrawalOnce = null,
   notifyUserSafe,
   getResendClient,
   getResendFromAddress,
   getPaywakaLogoAttachment,
+  walletEnabled = true,
   actor = "padi-dispute-engine",
   logger = console,
 }) {
   const action = decision?.action || "none";
   if (action === "none") {
     return { executed: false, action: "none" };
+  }
+
+  if (walletEnabled === false && WALLET_FINANCIAL_ACTIONS.has(action)) {
+    return {
+      executed: false,
+      action,
+      blockedByWalletDisabled: true,
+      reason: "WALLET_NOT_LIVE",
+    };
   }
 
   const now = admin.firestore.FieldValue.serverTimestamp();
@@ -136,7 +153,7 @@ export async function executeDisputeAction({
           },
           { merge: true },
         )
-        .catch(() => {});
+        .catch(() => { });
       return { executed: false, action, error: err?.message || String(err) };
     }
   }
@@ -147,11 +164,53 @@ export async function executeDisputeAction({
       return { executed: false, action, error: "Missing withdrawal reference" };
     }
 
+    const owedRef = db.collection("owed_refunds").doc(targetRef);
+
+    if (typeof reverseFailedWithdrawalOnce === "function") {
+      const revOutcome = await reverseFailedWithdrawalOnce({
+        uid,
+        reference: targetRef,
+        failureReason: `Reversed by ${ASSISTANT_NAME} dispute triage (${disputeId})`,
+        source: "padi_dispute",
+        skipNotify: false,
+      });
+      const refundedNow = Boolean(revOutcome?.refundedNow);
+      if (refundedNow) {
+        await owedRef.set(
+          {
+            txnId: targetRef,
+            uid,
+            disputeId,
+            amountNaira: Number(revOutcome?.refundNaira || txn?.totalDebit || txn?.amount || 0),
+            status: "SETTLED",
+            actor,
+            settledAt: now,
+          },
+          { merge: true },
+        );
+        await writePadiAuditLog({
+          db,
+          actor,
+          action: "PADI_AUTO_REVERSE_WITHDRAWAL",
+          uid,
+          disputeId,
+          txnId: targetRef,
+          details: { delegated: true, refundNaira: Number(revOutcome?.refundNaira || 0) },
+        });
+      }
+      return {
+        executed: refundedNow,
+        action,
+        refundRef: targetRef,
+        delegated: true,
+        alreadyTerminal: Boolean(revOutcome?.alreadyTerminal),
+      };
+    }
+
     const userRef = db.collection("users").doc(uid);
     const userTxRef = userRef.collection("Transactions").doc(targetRef);
     const upperTxRef = db.collection("Transactions").doc(targetRef);
     const lowerTxRef = db.collection("transactions").doc(targetRef);
-    const owedRef = db.collection("owed_refunds").doc(targetRef);
 
     let reversedNow = false;
     await db.runTransaction(async (tx) => {
@@ -228,7 +287,7 @@ export async function executeDisputeAction({
         category: "bill",
         details: `Token: ${token}`,
         link: txn?.tx_ref ? `/Receipts/${txn.tx_ref}/${uid}` : "/billhistory",
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     try {

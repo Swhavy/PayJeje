@@ -11,12 +11,16 @@ rules_version = '2';
 //     and twoFactor must be false if present.
 //   - Update: owner only, strictly allowlisted profile/preference fields via
 //     affectedKeys(); canonicalEmail may only be set once if missing or empty.
+//     Post-KYC lock: once kycTier >= 1 or kycStatus == 'verified', identity
+//     fields (firstName, lastName, dob, dateOfBirth) are immutable from clients.
 //     All wallet, cashback, PSA/bank, email, role/admin, vendor, PIN, 2FA,
-//     points, streak, and referral reward fields are immutable from client SDKs.
+//     points, streak, referral reward, and KYC/status/lock fields are immutable
+//     from client SDKs.
 //   - Delete: forbidden.
 //
 // User Subcollections under users/{userId}:
-//   - private_security/{docId}: server-only (deny read, write).
+//   - private_security/{docId}, KYC/{docId}: server-only (deny read, write).
+//   - daily_totals/{dateId}: owner or platform-admin read-only (write forbidden).
 //   - notifications/{notifId}: owner read/delete; owner update limited to
 //     boolean read/dismissed flags; create forbidden.
 //   - Transactions/{txId}, transactions/{txId}, points/{ledgerId},
@@ -33,15 +37,22 @@ rules_version = '2';
 //   - transactions/{txId}, Transactions/{txId}: owner/participant/admin read-only.
 //   - disputes/{disputeId} & disputes/{disputeId}/events/{eventId}: owner or
 //     platform-admin read-only; all writes strictly server-only (Cloud Functions).
-//   - dispute_stats/{weekId}, feedback/{feedbackId}, feedback_stats/{weekId}:
-//     platform-admin read-only; all writes strictly server-only.
+//   - dispute_stats/{weekId}, feedback/{feedbackId}, feedback_stats/{weekId},
+//     admin_notification_campaigns/{campaignId}, compliance_flags/{flagId},
+//     kyc_upgrade_requests/{reqId}: platform-admin read-only; all writes
+//     strictly server-only.
 //   - Phase 3 Meal Rewards & Admin Collections: preserved as configured.
-//   - Server-only operational, PSA, settlement, idempotency, rate-limit
-//     (including dispute_rate_limits, feedback_rate_limits), and referral
-//     collections: explicit deny read/write for all client SDKs.
+//   - Server-only operational, KYC/compliance, webhook, bank resolution, device,
+//     PSA, settlement, idempotency, rate-limit (including
+//     email_verification_rate_limits, dispute_rate_limits, feedback_rate_limits),
+//     and referral collections (private_kyc, kyc_attempts, kyc_verifications,
+//     psa_accounts, processed_webhooks, webhook_debug, resolved_bank_accounts,
+//     sanctions_entries, device_registry, etc.): explicit deny read/write for
+//     all client SDKs.
 //
-// Note on users/{userId}: withdrawalsLocked and lastFeedbackPromptAt are
-// strictly server-only fields and MUST NOT be added to client create/update allowlists.
+// Note on users/{userId}: kycTier, kycStatus, kycVerifiedAt, withdrawalsLocked,
+// status, and lastFeedbackPromptAt are strictly server-only fields and MUST NOT
+// be added to client create/update allowlists.
 //
 // ============================================================================
 
@@ -106,6 +117,8 @@ service cloud.firestore {
 
     function isValidUserUpdate(newData, oldData) {
       let affected = newData.diff(oldData).affectedKeys();
+      let isPostKyc = (oldData.get('kycTier', 0) is number && oldData.get('kycTier', 0) >= 1) ||
+        oldData.get('kycStatus', '') == 'verified';
       return affected.hasOnly([
         'firstName', 'lastName', 'userName', 'userPhoto', 'DP',
         'userPhone', 'phonenumber', 'phoneNumber', 'userGender',
@@ -115,7 +128,8 @@ service cloud.firestore {
       ])
       && (!('canonicalEmail' in affected) || (
         !('canonicalEmail' in oldData) || oldData.canonicalEmail == ''
-      ));
+      ))
+      && (!isPostKyc || !affected.hasAny(['firstName', 'lastName', 'dob', 'dateOfBirth']));
     }
 
     function isValidNotificationUpdate(newData, oldData) {
@@ -145,8 +159,10 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidUserCreate(request.resource.data);
 
       // Strict allowlist on affectedKeys(); blocks wallet, cashback, PSA/bank,
-      // email, role/admin, vendor, PIN, 2FA, points, streak, and referral tampering.
-      // canonicalEmail is one-time backfill only (when missing or empty).
+      // email, role/admin, vendor, PIN, 2FA, points, streak, referral, and
+      // KYC/status/lock tampering. canonicalEmail is one-time backfill only
+      // (when missing or empty); firstName, lastName, dob, and dateOfBirth are
+      // locked once kycTier >= 1 or kycStatus == 'verified'.
       allow update: if isOwner(userId)
         && resource != null
         && isValidUserUpdate(request.resource.data, resource.data);
@@ -155,6 +171,11 @@ service cloud.firestore {
 
       // Private Security Subcollection (Strictly forbidden for client SDKs: PIN credentials, TOTP secrets, etc.)
       match /private_security/{docId} {
+        allow read, write: if false;
+      }
+
+      // Legacy KYC Subcollection (Strictly forbidden for client SDKs)
+      match /KYC/{docId} {
         allow read, write: if false;
       }
 
@@ -206,6 +227,12 @@ service cloud.firestore {
 
       match /cable/{docId} {
         allow read: if isOwner(userId);
+        allow write: if false;
+      }
+
+      // Daily Transaction Totals Subcollection (Owner or platform-admin read-only; writes strictly server-only)
+      match /daily_totals/{dateId} {
+        allow read: if isOwner(userId) || isPlatformAdmin();
         allow write: if false;
       }
 
@@ -464,6 +491,58 @@ service cloud.firestore {
 
     match /padi_dispute_cooldowns/{docId} {
       allow read, write: if false;
+    }
+
+    // =========================================================================
+    // KYC, COMPLIANCE, WEBHOOK & SECURITY COLLECTIONS
+    // =========================================================================
+
+    // Server-Only KYC, Webhook, Bank Resolution, Sanctions & Device Collections
+    match /private_kyc/{uid} {
+      allow read, write: if false;
+    }
+
+    match /kyc_attempts/{uid} {
+      allow read, write: if false;
+    }
+
+    match /kyc_verifications/{ref} {
+      allow read, write: if false;
+    }
+
+    match /processed_webhooks/{docId} {
+      allow read, write: if false;
+    }
+
+    match /webhook_debug/{docId} {
+      allow read, write: if false;
+    }
+
+    match /resolved_bank_accounts/{docId} {
+      allow read, write: if false;
+    }
+
+    match /sanctions_entries/{docId} {
+      allow read, write: if false;
+    }
+
+    match /device_registry/{docId} {
+      allow read, write: if false;
+    }
+
+    match /wallet_provisioning_locks/{docId} {
+      allow read, write: if false;
+    }
+
+    // Platform-Admin Read-Only Compliance & KYC Upgrade Review Collections
+    match /compliance_flags/{flagId} {
+      allow read: if isPlatformAdmin();
+      allow write: if false;
+    }
+
+    match /kyc_upgrade_requests/{reqId} {
+      allow read: if isPlatformAdmin();
+      allow write: if false;
     }
   }
 }

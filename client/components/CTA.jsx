@@ -52,25 +52,25 @@ export default function CTA() {
                 ))}
               </div>
               <span className="text-xs font-semibold text-slate-200 pr-1">
-                Early Access · Open Now
+                Verified Wallets · Built for Nigeria
               </span>
             </div>
           </div>
 
           {/* Badge */}
           <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-xs font-bold text-emerald-400 uppercase tracking-wider mb-6">
-            <ShieldCheck className="w-4 h-4" /> 100% FREE · NO PAID TIERS
+            <ShieldCheck className="w-4 h-4" /> NO SUBSCRIPTION FEES · TRANSPARENT RATES
           </div>
 
           {/* Heading */}
           <h2 className="font-display font-extrabold text-4xl sm:text-5xl md:text-6xl tracking-tight text-white mb-6 max-w-2xl mx-auto">
-            Join PayWaka early. <br />
-            <span className="text-emerald-400 drop-shadow-[0_0_30px_rgba(16,185,129,0.25)]">Free for every user.</span>
+            Start with PayWaka. <br />
+            <span className="text-emerald-400 drop-shadow-[0_0_30px_rgba(16,185,129,0.25)]">Simple, transparent fees.</span>
           </h2>
 
           {/* Subheading */}
           <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-lg mx-auto mb-10">
-            Create your free prelaunch account in under a minute. Pay everyday Nigerian bills, send ₦0-fee P2P transfers, and earn automatic cashback — with zero monthly subscription fees.
+            Create your PayWaka account in under a minute. Pay everyday Nigerian bills, send ₦0-fee P2P transfers, and earn automatic cashback — with transparent withdrawal fees shown upfront.
           </p>
 
           {/* Direct Action CTAs */}

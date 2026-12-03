@@ -1,7 +1,7 @@
 import { multiFactor, onAuthStateChanged, onIdTokenChanged } from "firebase/auth";
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { auth, db } from "@/firebaseConfig";
-import { doc, getDoc, onSnapshot, setDoc } from "firebase/firestore";
+import { doc, getDoc, onSnapshot } from "firebase/firestore";
 import { useDispatch } from "react-redux";
 import {
   addUserCred,
@@ -27,6 +27,7 @@ export const useAuth = () => {
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
+  const [profileExists, setProfileExists] = useState(null);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [authTime, setAuthTime] = useState(null);
   const [totpCheckTick, setTotpCheckTick] = useState(0);
@@ -82,6 +83,7 @@ export const AuthProvider = ({ children }) => {
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
         setUser(firebaseUser);
+        setProfileExists(null);
         firebaseUser
           .getIdTokenResult()
           .then((res) => {
@@ -127,6 +129,7 @@ export const AuthProvider = ({ children }) => {
           userDocRef,
           (snapshot) => {
             if (snapshot.exists()) {
+              setProfileExists(true);
               const data = snapshot.data();
               setTwoFactorEnabled(Boolean(data?.twoFactorEnabled));
               // Convert Firestore Timestamps to ISO strings so Redux state remains serializable
@@ -180,54 +183,10 @@ export const AuthProvider = ({ children }) => {
                 })
               );
             } else {
-              // User is authenticated in Auth, but profile does not exist in Firestore.
-              // Auto-recover orphaned profile if not currently on a registration route.
-              const isRegisterRoute =
-                typeof window !== "undefined" &&
-                (window.location.pathname.includes("/auth/register") ||
-                  window.location.pathname.includes("/auth/signUp"));
-              if (!isRegisterRoute) {
-                const recovered = {
-                  userName:
-                    firebaseUser.displayName ||
-                    firebaseUser.email?.split("@")[0] ||
-                    "User",
-                  userEmail: firebaseUser.email || "",
-                  userPhoto: firebaseUser.photoURL || null,
-                  firstName: firebaseUser.displayName
-                    ? firebaseUser.displayName.split(" ")[0]
-                    : "",
-                  lastName:
-                    firebaseUser.displayName &&
-                      firebaseUser.displayName.split(" ").length > 1
-                      ? firebaseUser.displayName.split(" ").slice(1).join(" ")
-                      : "",
-                  userPhone: firebaseUser.phoneNumber || "",
-                  userGender: "",
-                  refferalsCount: 0,
-                  streak: 0,
-                  points: 0,
-                };
-                setDoc(userDocRef, recovered).catch((err) => {
-                  console.error(
-                    "[AUTH RECOVERY] AuthProvider recovery setDoc failed:",
-                    err
-                  );
-                });
-                const achRef = doc(
-                  db,
-                  "users",
-                  firebaseUser.uid,
-                  "achievements",
-                  "stats"
-                );
-                setDoc(achRef, {
-                  firstSurvey: 0,
-                  pointsEarned: 0,
-                  billPayer: 0,
-                  referralMaster: 0,
-                }).catch(() => { });
-              }
+              // User is authenticated in Auth, but onboarding profile does not exist yet
+              // (e.g., transient Google user before Steps 2 & 3 are completed). Do NOT
+              // auto-create a bare profile here so onboarding steps cannot be skipped.
+              setProfileExists(false);
             }
           },
           (error) => {
@@ -237,6 +196,7 @@ export const AuthProvider = ({ children }) => {
         setAuthReady(true);
       } else {
         setUser(null);
+        setProfileExists(null);
         setTwoFactorEnabled(false);
         setAuthTime(null);
         setSessionTotpVerifiedUid(null);
@@ -268,6 +228,7 @@ export const AuthProvider = ({ children }) => {
   const value = {
     user,
     authReady,
+    profileExists,
     isAuthenticated: !!user,
     twoFactorEnabled,
     twoFactorVerified,

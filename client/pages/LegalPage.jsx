@@ -7,10 +7,14 @@ import {
   LEGAL_EFFECTIVE_DATE,
   LEGAL_POLICY_VERSION,
   PRIVACY_POLICY_SECTIONS,
+  REFUND_POLICY_SECTIONS,
   TERMS_OF_SERVICE_SECTIONS,
+  REGISTERED_COMPANY_NAME,
+  REGISTERED_RC_NUMBER,
+  REGISTERED_ADDRESS,
 } from "@/content/legalDocs";
 import { cn } from "@/lib/utils";
-import { ArrowLeft, FileText, ShieldCheck } from "lucide-react";
+import { ArrowLeft, FileText, RotateCcw, ShieldCheck } from "lucide-react";
 
 export default function LegalPage({ initialTab = "terms" }) {
   const navigate = useNavigate();
@@ -23,7 +27,9 @@ export default function LegalPage({ initialTab = "terms" }) {
   const sections =
     activeTab === "privacy"
       ? PRIVACY_POLICY_SECTIONS
-      : TERMS_OF_SERVICE_SECTIONS;
+      : activeTab === "refund"
+        ? REFUND_POLICY_SECTIONS
+        : TERMS_OF_SERVICE_SECTIONS;
 
   return (
     <div className="min-h-screen pw-app-canvas text-foreground flex flex-col">
@@ -50,38 +56,53 @@ export default function LegalPage({ initialTab = "terms" }) {
           <ReceiptStrip />
           <div className="p-5 sm:p-7 space-y-5">
             <div className="space-y-1.5">
-              <h1 className="pw-page-title">PayWaka Legal &amp; Privacy</h1>
+              <h1 className="pw-page-title">PayWaka Legal, Privacy &amp; Refunds</h1>
               <p className="text-xs sm:text-sm text-muted-foreground">
-                Effective {LEGAL_EFFECTIVE_DATE} · Clear, transparent terms governing your PayWaka wallet and data.
+                Effective {LEGAL_EFFECTIVE_DATE} · Operated by {REGISTERED_COMPANY_NAME}
+                {REGISTERED_RC_NUMBER ? ` (${REGISTERED_RC_NUMBER})` : ""}
+                {REGISTERED_ADDRESS ? ` · ${REGISTERED_ADDRESS}` : ""}
               </p>
             </div>
 
-            <div className="pw-segmented grid grid-cols-2 max-w-md">
+            <div className="pw-segmented grid grid-cols-3 max-w-xl">
               <Link
                 to="/terms"
                 onClick={() => setActiveTab("terms")}
                 className={cn(
-                  "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5",
+                  "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5 px-2",
                   activeTab === "terms"
                     ? "bg-card text-brand-400 shadow-sm border border-brand-400/30"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <FileText className="h-3.5 w-3.5" />
-                <span>Terms of Service</span>
+                <FileText className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Terms &amp; Conditions</span>
               </Link>
               <Link
                 to="/privacy"
                 onClick={() => setActiveTab("privacy")}
                 className={cn(
-                  "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5",
+                  "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5 px-2",
                   activeTab === "privacy"
                     ? "bg-card text-brand-400 shadow-sm border border-brand-400/30"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                <span>Privacy Policy</span>
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Privacy Policy</span>
+              </Link>
+              <Link
+                to="/refund-policy"
+                onClick={() => setActiveTab("refund")}
+                className={cn(
+                  "min-h-10 text-xs font-bold rounded-pill transition-all inline-flex items-center justify-center gap-1.5 px-2",
+                  activeTab === "refund"
+                    ? "bg-card text-brand-400 shadow-sm border border-brand-400/30"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Refund Policy</span>
               </Link>
             </div>
 

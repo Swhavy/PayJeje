@@ -5,6 +5,7 @@ import Partners from "../components/Partners";
 import Stats from "../components/Stats";
 import Features from "../components/Features";
 import HowItWorks from "../components/HowItWorks";
+import Pricing from "../components/Pricing";
 import AppShowcase from "../components/AppShowcase";
 import Testimonials from "../components/Testimonials";
 import CTA from "../components/CTA";
@@ -32,7 +33,10 @@ export default function HomePage() {
       {/* 6. Process timeline */}
       <HowItWorks />
 
-      {/* 7. Interactive device preview */}
+      {/* 7. Transparent fees & KYC tier limits */}
+      <Pricing />
+
+      {/* 8. Interactive device preview */}
       <AppShowcase />
 
       {/* 8. Prelaunch Early Access Roadmap */}

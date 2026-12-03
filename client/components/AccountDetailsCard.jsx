@@ -5,6 +5,9 @@ import {
   Share2,
   ShieldCheck,
   ArrowDownLeft,
+  AlertTriangle,
+  Clock,
+  Info,
   Copy,
   Check,
   MessageCircle,
@@ -21,7 +24,16 @@ import {
 } from "@/components/receipts/ReceiptParts";
 import { toast } from "sonner";
 import { useSelector } from "react-redux";
+import { useNavigate } from "react-router-dom";
 import { cn } from "@/lib/utils";
+import { normalizeKycTier } from "@shared/kycTiers";
+import { useAccountLimits } from "@/components/hooks/useAccountLimits";
+import {
+  useWalletFeatureFlag,
+  WALLET_COMING_SOON_SUBTITLE,
+  WALLET_COMING_SOON_TITLE,
+} from "@/components/hooks/useWalletFeatureFlag";
+import { formatNaira } from "@/lib/format";
 import { copyToClipboard } from "@/lib/clipboard";
 import {
   attemptNativeShare,
@@ -37,7 +49,11 @@ export default function AccountDetailsDialog({
   open,
   isClose,
 }) {
+  const navigate = useNavigate();
   const user = useSelector((state) => state?.user?.user) || {};
+  const kycTier = normalizeKycTier(user?.kycTier);
+  const { summary: limitSummary, tierLabel } = useAccountLimits();
+  const { walletEnabled } = useWalletFeatureFlag();
   const [activeTab, setActiveTab] = useState("bank"); // "bank" | "p2p"
   const [desktopSharePayload, setDesktopSharePayload] = useState(null);
   const [copiedShareText, setCopiedShareText] = useState(false);
@@ -49,7 +65,13 @@ export default function AccountDetailsDialog({
     }
   }, [open]);
 
-  const resolvedAccount = accountNumber || user.accountNumber || "••••••••••";
+  const rawAccountNumber = String(accountNumber || user.accountNumber || "").trim();
+  const hasRealAccount = Boolean(
+    rawAccountNumber &&
+    !rawAccountNumber.includes("•") &&
+    !/^0+$/.test(rawAccountNumber),
+  );
+  const resolvedAccount = hasRealAccount ? rawAccountNumber : "••••••••••";
   const resolvedBank = bankName || user.bankName || "Virtual Bank";
   const resolvedBarterId = barterId || user.barter_id || user.barterID || "";
   const resolvedName =
@@ -64,7 +86,7 @@ export default function AccountDetailsDialog({
     const text =
       type === "p2p"
         ? `Pay me on PayWaka instantly with ₦0 fee!\nMy Barter ID: ${resolvedBarterId}\nPayWaka Tag: @${user.userName || resolvedName}`
-        : `Pay into my PayWaka Virtual Account (₦0 fee):\nBank: ${resolvedBank}\nAccount Number: ${resolvedAccount}\nAccount Name: PayWaka - ${resolvedName}`;
+        : `Fund my PayWaka Virtual Account (No deposit fee from PayWaka):\nBank: ${resolvedBank}\nAccount Number: ${resolvedAccount}\nAccount Name: PayWaka - ${resolvedName}`;
 
     const res = await attemptNativeShare({ title, text });
     if (res.status === "completed") {
@@ -171,7 +193,7 @@ export default function AccountDetailsDialog({
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <h2 className="text-card-title text-foreground">Receive Funds</h2>
-            <ReceiptStatusPill status="success" label="₦0 FEE" />
+            <ReceiptStatusPill status="success" label="NO DEPOSIT FEE" />
           </div>
           <p className="text-caption text-muted-foreground">
             Fund via Bank Transfer or PayWaka P2P
@@ -188,6 +210,33 @@ export default function AccountDetailsDialog({
       </div>
 
       <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 pb-safe">
+        {!walletEnabled ? (
+          <div
+            data-testid="account-wallet-coming-soon"
+            className="pw-panel p-5 space-y-3 text-center border-brand-400/25"
+          >
+            <div className="pw-tile h-12 w-12 mx-auto">
+              <Clock className="h-6 w-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-extrabold text-foreground">
+                {WALLET_COMING_SOON_TITLE}
+              </p>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                {WALLET_COMING_SOON_SUBTITLE}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => isClose?.(false)}
+              className="w-full"
+            >
+              Got it
+            </Button>
+          </div>
+        ) : (
+          <>
         {/* Segmented Mode Selector */}
         <div className="pw-segmented grid grid-cols-2">
           <button
@@ -225,53 +274,167 @@ export default function AccountDetailsDialog({
         {/* TAB 1: BANK TRANSFER */}
         {activeTab === "bank" && (
           <div className="space-y-4">
-            <div className="pw-panel p-4 space-y-3.5">
-              <div className="flex items-center gap-3">
-                <div className="pw-tile h-10 w-10">
-                  <Building2 className="h-5 w-5" />
+            {kycTier < 1 && !hasRealAccount ? (
+              <div
+                data-testid="account-kyc-lock"
+                className="pw-panel p-5 space-y-3.5 text-center border-brand-400/25"
+              >
+                <div className="pw-tile h-12 w-12 mx-auto">
+                  <ShieldCheck className="h-6 w-6" />
                 </div>
-                <div className="min-w-0">
-                  <span className="pw-label block">BANK NAME</span>
-                  <p className="text-sm font-bold text-foreground truncate">
-                    {resolvedBank}
+                <div className="space-y-1">
+                  <p className="text-sm font-extrabold text-foreground">
+                    Complete BVN KYC to Activate Your Virtual Account
+                  </p>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Under Central Bank of Nigeria (CBN) rules, PayWaka verifies your 11-digit BVN before issuing your virtual bank account number.
                   </p>
                 </div>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    isClose?.(false);
+                    navigate("/auth/verify-kyc");
+                  }}
+                  className="w-full"
+                >
+                  Complete BVN Verification
+                </Button>
               </div>
+            ) : (
+              <>
+                {kycTier < 1 && hasRealAccount && (
+                  <div className="p-3 rounded-panel bg-amber-500/10 border border-amber-500/35 text-xs space-y-2">
+                    <p className="font-bold text-amber-300">
+                      Complete KYC to unlock transfers &amp; bills
+                    </p>
+                    <p className="text-muted-foreground leading-relaxed">
+                      Deposits into this account still credit to your balance, but withdrawals, P2P transfers, and bill purchases remain locked under CBN rules until you complete BVN verification.
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        isClose?.(false);
+                        navigate("/auth/verify-kyc");
+                      }}
+                      className="h-8 text-xs font-bold"
+                    >
+                      Complete BVN Check
+                    </Button>
+                  </div>
+                )}
 
-              <div className="space-y-1.5 pt-2 border-t border-border">
-                <span className="pw-label block">VIRTUAL ACCOUNT NUMBER</span>
-                <div className="flex items-center justify-between gap-3 rounded-panel bg-background/60 p-3 border border-border/80">
-                  <p className="pw-code text-xl font-black tracking-wider text-brand-400">
-                    {resolvedAccount}
-                  </p>
-                  <ReceiptCopyButton value={resolvedAccount} label="Account Number" />
+                <div className="pw-panel p-4 space-y-3.5">
+                  <div className="flex items-center gap-3">
+                    <div className="pw-tile h-10 w-10">
+                      <Building2 className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="pw-label block">BANK NAME</span>
+                      <p className="text-sm font-bold text-foreground truncate">
+                        {resolvedBank}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t border-border">
+                    <span className="pw-label block">VIRTUAL ACCOUNT NUMBER</span>
+                    <div className="flex items-center justify-between gap-3 rounded-panel bg-background/60 p-3 border border-border/80">
+                      <p className="pw-code text-xl font-black tracking-wider text-brand-400">
+                        {resolvedAccount}
+                      </p>
+                      <ReceiptCopyButton value={resolvedAccount} label="Account Number" />
+                    </div>
+                  </div>
+
+                  <div className="pt-1">
+                    <span className="pw-label block">ACCOUNT NAME</span>
+                    <p className="text-xs font-bold text-foreground mt-0.5">
+                      PayWaka - {resolvedName}
+                    </p>
+                  </div>
+
+                  {kycTier >= 1 && (
+                    <div
+                      data-testid="account-deposit-limit-note"
+                      className="pt-2.5 border-t border-border/80 flex items-start gap-2 text-[11px] text-muted-foreground leading-relaxed"
+                    >
+                      <Info className="h-3.5 w-3.5 text-brand-400 shrink-0 mt-0.5" />
+                      <span>
+                        {limitSummary.maxBalanceNaira !== null ? (
+                          <>
+                            Max per deposit:{" "}
+                            <strong className="pw-num text-foreground">
+                              {formatNaira(limitSummary.singleLimitNaira)}
+                            </strong>{" "}
+                            ({tierLabel}). Larger transfers or deposits pushing your balance above{" "}
+                            <strong className="pw-num text-foreground">
+                              {formatNaira(limitSummary.maxBalanceNaira)}
+                            </strong>{" "}
+                            will be automatically returned to the sender&apos;s bank.
+                          </>
+                        ) : (
+                          <>
+                            Single deposit limit up to{" "}
+                            <strong className="pw-num text-foreground">
+                              {formatNaira(limitSummary.singleLimitNaira)}
+                            </strong>{" "}
+                            ({tierLabel}). No hard wallet balance cap.
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  )}
                 </div>
-              </div>
 
-              <div className="pt-1">
-                <span className="pw-label block">ACCOUNT NAME</span>
-                <p className="text-xs font-bold text-foreground mt-0.5">
-                  PayWaka - {resolvedName}
-                </p>
-              </div>
-            </div>
+                {kycTier >= 1 && limitSummary.isNearMaxBalance && (
+                  <div
+                    data-testid="near-cap-warning"
+                    className="p-3 rounded-panel bg-amber-500/10 border border-amber-500/35 text-xs flex items-start gap-2"
+                  >
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-amber-300">
+                        {limitSummary.isAtMaxBalance
+                          ? "Wallet balance is at your tier limit"
+                          : `Near ${tierLabel} balance limit`}
+                      </p>
+                      <p className="text-muted-foreground leading-relaxed">
+                        Remaining deposit headroom:{" "}
+                        <strong className="pw-num text-foreground">
+                          {formatNaira(limitSummary.balanceHeadroomNaira || 0)}
+                        </strong>{" "}
+                        of{" "}
+                        <span className="pw-num font-semibold text-foreground">
+                          {formatNaira(limitSummary.maxBalanceNaira)}
+                        </span>
+                        .
+                      </p>
+                    </div>
+                  </div>
+                )}
 
-            <div className="p-3 rounded-panel bg-brand-tint border border-brand-400/25 text-brand-400 text-caption flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 shrink-0" />
-              <span>Zero deposit fee. Transfers credit in real time.</span>
-            </div>
+                <div className="p-3 rounded-panel bg-brand-tint border border-brand-400/25 text-brand-400 text-caption flex items-start gap-2">
+                  <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>
+                    No deposit fee from PayWaka. Transfers credit in real time. Bank withdrawals carry standard NIP fees (₦10–₦50), shown before confirmation.
+                  </span>
+                </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => shareDetails("bank")}
-              className="w-full"
-            >
-              <Share2 className="h-4 w-4" />
-              <span>Share Bank Details</span>
-            </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => shareDetails("bank")}
+                  className="w-full"
+                >
+                  <Share2 className="h-4 w-4" />
+                  <span>Share Bank Details</span>
+                </Button>
 
-            {renderDesktopShareOptions("bank")}
+                {renderDesktopShareOptions("bank")}
+              </>
+            )}
           </div>
         )}
 
@@ -334,6 +497,8 @@ export default function AccountDetailsDialog({
               </>
             )}
           </div>
+        )}
+          </>
         )}
       </div>
     </ModalPortal>

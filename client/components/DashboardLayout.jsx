@@ -49,10 +49,13 @@ import useCloudfunc from "./useCloudfunc";
 import { formatNaira, formatPoints } from "@/lib/format";
 import { FEATURES } from "@/lib/featureFlags";
 import { cn } from "@/lib/utils";
+import { useWalletFeatureFlag } from "@/components/hooks/useWalletFeatureFlag";
 import { ASSISTANT_NAME, shouldShowPadiLauncher } from "@/lib/padiConfig";
 import PadiFloatingChat from "@/components/padi/PadiFloatingChat";
 import PullToRefresh from "@/components/ui/PullToRefresh";
+import KycOnboardingBanner from "@/components/KycOnboardingBanner";
 import { getAdminRoleLabel, normalizeAdminRole } from "@shared/adminRoles";
+import { normalizeKycTier } from "@shared/kycTiers";
 
 let sessionCatalogRefreshTriggered = false;
 
@@ -99,6 +102,7 @@ export default function DashboardLayout({ children }) {
     : null;
   const isAdminUser = Boolean(effectiveAdminRole);
   const adminRoleLabel = effectiveAdminRole ? getAdminRoleLabel(effectiveAdminRole) : null;
+  const { walletEnabled } = useWalletFeatureFlag();
 
   const hasWallet = Boolean(
     account ||
@@ -149,7 +153,7 @@ export default function DashboardLayout({ children }) {
     if (!uid) return;
     setIsRefreshingBalance(true);
     try {
-      if (accountReference) {
+      if (walletEnabled && accountReference) {
         try {
           await getWalletBalance(accountReference);
         } catch (fetchErr) {
@@ -565,7 +569,7 @@ export default function DashboardLayout({ children }) {
 
           {/* Sidebar footer: Virtual Bank widget matching Wallet page */}
           <div className="p-3.5 border-t border-border/70 bg-transparent shrink-0 space-y-3">
-            {hasWallet && (
+            {walletEnabled && hasWallet && (
               <div className="pw-panel p-3 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
@@ -616,16 +620,36 @@ export default function DashboardLayout({ children }) {
               </div>
             </div>
 
-            {!hasWallet ? (
+            {!walletEnabled ? (
               <Button
-                onClick={handleRetryWallet}
-                disabled={isRetryingWallet}
+                onClick={() => navigate("/wallet")}
+                variant="outline"
                 size="sm"
-                className="w-full"
+                className="w-full text-xs"
               >
-                <RefreshCw className={cn("h-4 w-4", isRetryingWallet && "animate-spin")} />
-                <span>{isRetryingWallet ? "Generating..." : "Generate Account"}</span>
+                <span>Wallet Coming Soon</span>
               </Button>
+            ) : !hasWallet ? (
+              normalizeKycTier(user?.kycTier) < 1 ? (
+                <Button
+                  onClick={() => navigate("/auth/verify-kyc")}
+                  size="sm"
+                  className="w-full"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>Complete KYC</span>
+                </Button>
+              ) : (
+                <Button
+                  onClick={handleRetryWallet}
+                  disabled={isRetryingWallet}
+                  size="sm"
+                  className="w-full"
+                >
+                  <RefreshCw className={cn("h-4 w-4", isRetryingWallet && "animate-spin")} />
+                  <span>{isRetryingWallet ? "Generating..." : "Generate Account"}</span>
+                </Button>
+              )
             ) : (
               <Button
                 onClick={() => setAccountPopup(true)}
@@ -662,6 +686,7 @@ export default function DashboardLayout({ children }) {
         <main className="flex-1 min-w-0">
           <PullToRefresh onRefresh={handlePullRefresh}>
             <div className="max-w-7xl mx-auto w-full px-4 py-4 md:px-6 md:py-6 lg:px-8 lg:py-6 pb-bottom-nav-safe lg:pb-8">
+              <KycOnboardingBanner />
               {sessionTimeout ? (
                 <SessionGuard timeout={sessionTimeout}>{children}</SessionGuard>
               ) : (
@@ -844,7 +869,7 @@ export default function DashboardLayout({ children }) {
       {/* Direct Account Details Modal */}
       {accountPopup && (
         <AccountDetailsCard
-          accountNumber={account || "0000000000"}
+          accountNumber={account || ""}
           bankName={bankName || "Your Bank"}
           open={accountPopup}
           isClose={() => setAccountPopup(false)}

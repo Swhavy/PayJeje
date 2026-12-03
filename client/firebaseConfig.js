@@ -3,9 +3,10 @@ import { initializeApp } from "firebase/app";
 import { getAnalytics } from "firebase/analytics";
 import { connectAuthEmulator, getAuth } from "firebase/auth";
 import { getFirestore, connectFirestoreEmulator } from "firebase/firestore";
-import { getStorage } from "firebase/storage";
+import { getStorage, connectStorageEmulator } from "firebase/storage";
 import { getFunctions, connectFunctionsEmulator } from "firebase/functions";
 import { getMessaging, getToken, onMessage } from "firebase/messaging";
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
 // TODO: Add SDKs for Firebase products that you want to use
 // https://firebase.google.com/docs/web/setup#available-libraries
 
@@ -18,7 +19,9 @@ const firebaseConfig = {
   storageBucket: import.meta.env.VITE_FireBase_Storage_Bucket,
   messagingSenderId: import.meta.env.VITE_FireBase_Messaging_Sender_ID,
   appId: import.meta.env.VITE_FireBase_App_ID,
-  measurementId: import.meta.env.VITE_FireBase_Measurment_ID,
+  measurementId:
+    import.meta.env.VITE_FireBase_Measurement_ID ||
+    import.meta.env.VITE_FireBase_Measurment_ID,
 };
 
 // Initialize Firebase
@@ -98,6 +101,7 @@ if (shouldConnectEmulators) {
   const firestorePort = 8085;
   const authPort = 9099;
   const functionsPort = 5001;
+  const storagePort = 9199;
 
   try {
     // 1. Firestore emulator
@@ -111,8 +115,11 @@ if (shouldConnectEmulators) {
     // 3. Functions emulator
     connectFunctionsEmulator(functions, emulatorHost, functionsPort);
 
+    // 4. Storage emulator
+    connectStorageEmulator(storage, emulatorHost, storagePort);
+
     console.info(
-      `%c[PayWaka Emulator Mode]%c Connected to Firebase Emulators at ${emulatorHost} (Firestore: ${firestorePort}, Auth: ${authPort}, Functions: ${functionsPort})`,
+      `%c[PayWaka Emulator Mode]%c Connected to Firebase Emulators at ${emulatorHost} (Firestore: ${firestorePort}, Auth: ${authPort}, Functions: ${functionsPort}, Storage: ${storagePort})`,
       "background: #10b981; color: white; padding: 2px 6px; border-radius: 4px; font-weight: bold;",
       "color: inherit; font-weight: normal;"
     );
@@ -128,4 +135,23 @@ if (shouldConnectEmulators) {
     "[PayWaka Backend Notice] Running in DEVELOPMENT connected to PRODUCTION Firebase (vtu-site-43118). Set VITE_USE_FIREBASE_EMULATORS=true in .env to use local emulators."
   );
 }
+
+// Opt-in Firebase App Check (reCAPTCHA Enterprise) — activates automatically when
+// VITE_RECAPTCHA_ENTERPRISE_SITE_KEY is configured outside emulator mode.
+let appCheck = null;
+const recaptchaSiteKey = String(
+  import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY || "",
+).trim();
+if (typeof window !== "undefined" && recaptchaSiteKey && !shouldConnectEmulators) {
+  try {
+    appCheck = initializeAppCheck(app, {
+      provider: new ReCaptchaEnterpriseProvider(recaptchaSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (err) {
+    console.warn("[PayWaka App Check] Initialization notice:", err?.message || err);
+  }
+}
+
+export { appCheck };
 export default app;

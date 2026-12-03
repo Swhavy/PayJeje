@@ -40,6 +40,7 @@ import AdminLayout from "@/components/admin/AdminLayout";
 import AdminNotificationsPanel from "@/components/admin/AdminNotificationsPanel";
 import AdminReconciliationTab from "@/components/admin/AdminReconciliationTab";
 import AdminTeamRolesTab from "@/components/admin/AdminTeamRolesTab";
+import AdminComplianceTab from "@/components/admin/AdminComplianceTab";
 import AdminUserDetailModal from "@/components/admin/AdminUserDetailModal";
 import { useAdminAuth } from "@/components/AdminRoute";
 import { toast } from "sonner";
@@ -60,6 +61,7 @@ const ALLOWED_TABS = new Set([
   "Notifications",
   "Team",
   "Audit",
+  "Compliance",
   "Settings",
 ]);
 
@@ -457,6 +459,8 @@ export default function AdminDashboard() {
       {activeTab === "Team" && <AdminTeamRolesTab />}
 
       {activeTab === "Audit" && <AuditLogTab logs={auditLogs} />}
+
+      {activeTab === "Compliance" && <AdminComplianceTab />}
 
       {activeTab === "Settings" && (
         <SettingsTab

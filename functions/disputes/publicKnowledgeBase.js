@@ -328,17 +328,58 @@ export function sanitizeConversationalReply(rawReply, fallbackText) {
   return scrubSensitiveOutput(clean);
 }
 
-export function getStaticFaqReply(faqTopic = "about_paywaka") {
+export const WALLET_DISABLED_FAQ_OVERRIDES = {
+  about_paywaka:
+    "PayWaka is an everyday Nigerian payments and rewards app. Right now you can claim and redeem partner Meal Vouchers, earn points from daily Check-in Streaks & Referrals, and chat with Padi. Naira wallets, bank transfers, withdrawals, and bill payments (Airtime, Data, Electricity, Cable TV) are coming soon while our payment partner verification completes.",
+  bills_and_vtu:
+    "Bill payments (Airtime, Data, Electricity tokens, and Cable TV) are coming soon and will unlock automatically once wallet verification is complete. Right now you can claim Meal Vouchers and earn Check-in Streak & Referral points.",
+  wallet_funding:
+    "PayWaka Naira wallets and bank transfers are coming soon while compliance and payment partner verification finish. You can already explore Meal Vouchers, daily Check-in Streaks, and Referrals.",
+  withdrawals:
+    "Bank withdrawals open automatically once PayWaka Naira wallets go live. In the meantime, points you earn from daily Streaks and Referrals can be redeemed toward partner Meal Vouchers.",
+  rewards_streaks_referrals:
+    "You earn 3 points per daily check-in streak (streaks do not reset monthly), plus a one-time 200-point milestone bonus at a 20-day streak and 20 referral points when friends complete qualifying activity. While wallets are coming soon, your points can be redeemed for partner Meal Vouchers — cash-out opens when wallets go live.",
+  fees_and_limits:
+    "Wallet transfers, withdrawals, and bill payments are currently paused pending final compliance activation, so no wallet charges apply right now. Meal Vouchers remain active with partner vendors.",
+  support_policy:
+    `${ASSISTANT_NAME} answers PayWaka questions right away and helps with Meal Vouchers, Streaks, Referrals, and account safety while wallets and bill payments are coming soon. For manual assistance, email PayWaka Support (support@paywakaapp.com).`,
+  general_capabilities:
+    `I'm ${ASSISTANT_NAME}, your PayWaka support buddy! Right now I can help with Meal Vouchers, daily Streaks, Referrals, and account security. Wallets, transfers, and bill payments are coming soon!`,
+};
+
+export const WALLET_DISABLED_CLARIFICATION_CHIPS = [
+  { id: "voucher_rejected", label: "Meal voucher" },
+  { id: "voucher_not_honoured", label: "Meal not served" },
+  { id: "account_security", label: "Account security" },
+];
+
+export function getClarificationChips(walletEnabled = true) {
+  return walletEnabled === false ? WALLET_DISABLED_CLARIFICATION_CHIPS : CLARIFICATION_CHIPS;
+}
+
+export function getStaticFaqReply(faqTopic = "about_paywaka", { walletEnabled = true } = {}) {
+  if (walletEnabled === false && WALLET_DISABLED_FAQ_OVERRIDES[faqTopic]) {
+    return scrubSensitiveOutput(WALLET_DISABLED_FAQ_OVERRIDES[faqTopic]);
+  }
   const entry = PUBLIC_FAQ_ENTRIES[faqTopic] || PUBLIC_FAQ_ENTRIES.about_paywaka;
   return scrubSensitiveOutput(entry);
 }
 
-export function getPublicFaqDropdownItems(preferredTopicId = null) {
-  const items = PUBLIC_FAQ_LIST.map((item) => ({
-    id: item.id,
-    question: item.question,
-    answer: scrubSensitiveOutput(item.answer),
-  }));
+export function getPublicFaqDropdownItems(
+  preferredTopicId = null,
+  { walletEnabled = true } = {},
+) {
+  const items = PUBLIC_FAQ_LIST.map((item) => {
+    const rawAnswer =
+      walletEnabled === false && WALLET_DISABLED_FAQ_OVERRIDES[item.id]
+        ? WALLET_DISABLED_FAQ_OVERRIDES[item.id]
+        : item.answer;
+    return {
+      id: item.id,
+      question: item.question,
+      answer: scrubSensitiveOutput(rawAnswer),
+    };
+  });
   if (!preferredTopicId) return items;
   const preferred = items.find((i) => i.id === preferredTopicId);
   if (!preferred) return items;

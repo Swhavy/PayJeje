@@ -186,9 +186,24 @@ export function AppErrorBoundary({ children }) {
       event?.preventDefault?.();
       attemptSafeChunkReload();
     };
+    const handleWindowError = (event) => {
+      console.error("[PayWaka Runtime Error]", {
+        message: String(event?.message || "Script error"),
+        filename: String(event?.filename || ""),
+        lineno: Number(event?.lineno || 0),
+      });
+    };
+    const handleUnhandledRejection = (event) => {
+      const msg = String(event?.reason?.message || event?.reason || "Unhandled promise rejection");
+      console.error("[PayWaka Unhandled Rejection]", { message: msg });
+    };
     window.addEventListener("vite:preloadError", handlePreloadError);
+    window.addEventListener("error", handleWindowError);
+    window.addEventListener("unhandledrejection", handleUnhandledRejection);
     return () => {
       window.removeEventListener("vite:preloadError", handlePreloadError);
+      window.removeEventListener("error", handleWindowError);
+      window.removeEventListener("unhandledrejection", handleUnhandledRejection);
     };
   }, []);
 

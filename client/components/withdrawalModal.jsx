@@ -8,6 +8,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { formatNaira } from "@/lib/format";
+import { calculateWithdrawalFeeNaira } from "@shared/kycTiers";
 import {
   ReceiptAmount,
   ReceiptRow,
@@ -37,9 +38,7 @@ export default function WithdrawalConfirmationModal({
     if (transferFee !== undefined && transferFee !== null && transferFee > 0) {
       calculatedFee = transferFee;
     } else {
-      if (numAmount <= 5000) calculatedFee = 10;
-      else if (numAmount <= 50000) calculatedFee = 25;
-      else calculatedFee = 50;
+      calculatedFee = calculateWithdrawalFeeNaira(numAmount);
     }
   }
 
@@ -99,7 +98,7 @@ export default function WithdrawalConfirmationModal({
         <ReceiptRows>
           <ReceiptRow label="Principal Amount" value={formatNaira(numAmount)} mono />
           <ReceiptRow
-            label="Processing Fee"
+            label={isP2P ? "P2P Transfer Fee" : "Bank Withdrawal Fee"}
             value={isP2P ? "₦0.00 (Free)" : formatNaira(calculatedFee)}
             mono
             accent={isP2P}
@@ -111,6 +110,12 @@ export default function WithdrawalConfirmationModal({
             accent
           />
         </ReceiptRows>
+
+        {!isP2P && (
+          <p className="text-[11px] text-muted-foreground px-1">
+            NIP bank transfer fee schedule: ₦10 (≤ ₦5,000) · ₦25 (₦5,001–₦50,000) · ₦50 (&gt; ₦50,000).
+          </p>
+        )}
 
         <div className="pw-panel p-3 text-caption text-muted-foreground leading-relaxed flex items-start gap-2">
           <AlertCircle className="h-4 w-4 text-brand-400 shrink-0 mt-0.5" />

@@ -150,6 +150,13 @@ export default function AdminLayout({
             tab: "Audit",
           },
           {
+            id: "Compliance",
+            label: "Compliance",
+            icon: ShieldCheck,
+            permission: "compliance:read",
+            tab: "Compliance",
+          },
+          {
             id: "Settings",
             label: "Platform Settings",
             icon: Settings2,

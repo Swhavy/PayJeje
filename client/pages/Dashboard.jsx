@@ -65,6 +65,7 @@ import {
 } from "@/lib/format";
 import { FEATURES } from "@/lib/featureFlags";
 import { REFERRAL_REWARD_POINTS } from "@/lib/rewardsConfig";
+import { useWalletFeatureFlag } from "@/components/hooks/useWalletFeatureFlag";
 import { cn } from "@/lib/utils";
 
 const quickActions = [
@@ -112,6 +113,7 @@ const rewardTasks = [
 
 const DashboardPage = React.memo(() => {
   const navigate = useNavigate();
+  const { walletEnabled } = useWalletFeatureFlag();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [accountPopup, setAccountPopup] = useState(false);
   const [hide, setHide] = useState(
@@ -329,11 +331,22 @@ const DashboardPage = React.memo(() => {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setAccountPopup(true)}
+                  onClick={() =>
+                    walletEnabled ? setAccountPopup(true) : navigate("/services/meals")
+                  }
                   className="pw-glass-cta-white min-h-9 h-9 px-3.5 text-xs shrink-0"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Top Up</span>
+                  {walletEnabled ? (
+                    <>
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Top Up</span>
+                    </>
+                  ) : (
+                    <>
+                      <Utensils className="h-3.5 w-3.5" />
+                      <span>Meal Vouchers</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -377,10 +390,17 @@ const DashboardPage = React.memo(() => {
               <Sparkles className="h-4 w-4" />
               <span>Quick Earn</span>
             </Button>
-            <Button variant="outline" onClick={() => setAccountPopup(true)}>
-              <Plus className="h-4 w-4" />
-              <span>Add Funds</span>
-            </Button>
+            {walletEnabled ? (
+              <Button variant="outline" onClick={() => setAccountPopup(true)}>
+                <Plus className="h-4 w-4" />
+                <span>Add Funds</span>
+              </Button>
+            ) : (
+              <Button variant="outline" onClick={() => navigate("/services/meals")}>
+                <Utensils className="h-4 w-4" />
+                <span>Meal Vouchers</span>
+              </Button>
+            )}
           </div>
         </div>
 
@@ -419,23 +439,29 @@ const DashboardPage = React.memo(() => {
                     {hide ? "₦••••" : formatNaira(user?.cashbackBalance || 0)}
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => navigate("/wallet")}
-                    className="pw-pressable min-h-9 h-9 px-3.5 rounded-pill bg-black/20 hover:bg-black/30 border border-white/25 backdrop-blur-md text-white text-xs font-bold transition-all"
-                  >
-                    Withdraw
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAccountPopup(true)}
-                    className="pw-glass-cta-white min-h-9 h-9 px-4 text-xs"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Top Up</span>
-                  </button>
-                </div>
+                {walletEnabled ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigate("/wallet")}
+                      className="pw-pressable min-h-9 h-9 px-3.5 rounded-pill bg-black/20 hover:bg-black/30 border border-white/25 backdrop-blur-md text-white text-xs font-bold transition-all"
+                    >
+                      Withdraw
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAccountPopup(true)}
+                      className="pw-glass-cta-white min-h-9 h-9 px-4 text-xs"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Top Up</span>
+                    </button>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center min-h-8 px-3 rounded-pill bg-black/25 border border-white/20 text-[11px] font-bold text-white/95">
+                    Wallet Coming Soon
+                  </span>
+                )}
               </div>
             </div>
 
@@ -445,16 +471,26 @@ const DashboardPage = React.memo(() => {
                   <Building2 className="h-4 w-4" />
                 </div>
                 <div className="min-w-0 flex items-center gap-2 text-xs">
-                  <span className="font-semibold text-muted-foreground truncate">
-                    {bankName || "PayWaka Virtual Bank"}
-                  </span>
-                  <span className="text-muted-foreground/50">•</span>
-                  <span className="pw-code font-bold text-foreground tracking-wide">
-                    {account || "••••••••••"}
-                  </span>
+                  {walletEnabled ? (
+                    <>
+                      <span className="font-semibold text-muted-foreground truncate">
+                        {bankName || "PayWaka Virtual Bank"}
+                      </span>
+                      <span className="text-muted-foreground/50">•</span>
+                      <span className="pw-code font-bold text-foreground tracking-wide">
+                        {account || "••••••••••"}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-semibold text-muted-foreground truncate">
+                      Your PayWaka wallet is coming soon — virtual accounts open after BVN launch
+                    </span>
+                  )}
                 </div>
               </div>
-              {account && <ReceiptCopyButton value={account} label="Account number" />}
+              {walletEnabled && account && (
+                <ReceiptCopyButton value={account} label="Account number" />
+              )}
             </div>
           </div>
 
@@ -965,7 +1001,7 @@ const DashboardPage = React.memo(() => {
 
       {accountPopup && (
         <AccountDetailsCard
-          accountNumber={account || "0000000000"}
+          accountNumber={account || ""}
           bankName={bankName || "Your Bank"}
           open={accountPopup}
           isClose={() => setAccountPopup(false)}

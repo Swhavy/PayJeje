@@ -12,7 +12,7 @@ export default function PadiBadge({
   className = "",
 }) {
   return (
-    <div className={cn("inline-flex items-center gap-2.5", className)}>
+    <div className={cn("flex items-center gap-2.5 min-w-0 max-w-full", className)}>
       <PadiAvatarIcon
         aria-hidden="true"
         className={cn(
@@ -21,7 +21,7 @@ export default function PadiBadge({
         )}
       />
       <div className="min-w-0 text-left">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span
             className={cn(
               "font-extrabold tracking-tight text-foreground",
@@ -35,7 +35,7 @@ export default function PadiBadge({
           </span>
         </div>
         {subtitle && (
-          <p className="text-[11px] text-muted-foreground leading-tight mt-0.5 truncate">
+          <p className="text-[11px] text-muted-foreground leading-snug mt-0.5 break-words">
             {subtitle}
           </p>
         )}

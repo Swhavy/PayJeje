@@ -4,22 +4,18 @@ import { ArrowRight, ChevronDown, HelpCircle, Loader2, Send, ShieldAlert, X } fr
 import PadiLauncherIcon from "@/assets/padi/padi-launcher.svg?react";
 import PadiAvatarIcon from "@/assets/padi/padi-avatar.svg?react";
 import useCloudfunc from "@/components/useCloudfunc";
+import { useWalletFeatureFlag } from "@/components/hooks/useWalletFeatureFlag";
 import {
   ASSISTANT_NAME,
   PADI_FAQ_ITEMS,
   PADI_WELCOME_GREETING,
+  getPadiFaqItems,
+  getPadiQuickStarters,
   shouldShowAvatarForMessage,
 } from "@/lib/padiConfig";
 import { formatNaira } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-
-const QUICK_STARTERS = [
-  { label: "Tell me about PayWaka", category: null },
-  { label: "I no see my MTN data", category: "vtu_not_delivered" },
-  { label: "My electricity token never drop", category: "electricity_token_missing" },
-  { label: "Dem debit me twice", category: "double_charge" },
-];
 
 /**
  * Floating Padi AI Triage Launcher & Chat Drawer.
@@ -31,6 +27,9 @@ const QUICK_STARTERS = [
 export default function PadiFloatingChat() {
   const navigate = useNavigate();
   const { padiChat } = useCloudfunc();
+  const { walletEnabled } = useWalletFeatureFlag();
+  const faqItems = getPadiFaqItems(walletEnabled);
+  const quickStarters = getPadiQuickStarters(walletEnabled);
 
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("chat");
@@ -246,7 +245,7 @@ export default function PadiFloatingChat() {
               <p className="text-[11px] text-muted-foreground pb-1">
                 Tap any question below to see how PayWaka works:
               </p>
-              {PADI_FAQ_ITEMS.map((faq) => {
+              {faqItems.map((faq) => {
                 const expanded = openFaqId === faq.id;
                 return (
                   <div
@@ -309,7 +308,7 @@ export default function PadiFloatingChat() {
                       </p>
                     </div>
                     <div className="flex flex-wrap justify-center gap-1.5 pt-1">
-                      {QUICK_STARTERS.map((starter) => (
+                      {quickStarters.map((starter) => (
                         <button
                           key={starter.label}
                           type="button"

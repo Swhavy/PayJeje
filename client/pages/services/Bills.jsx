@@ -43,6 +43,10 @@ import {
   DEFAULT_BILL_PRICING_CONFIG,
 } from "@shared/billPricingEngine";
 import { formatCashback, formatNaira } from "@/lib/format";
+import {
+  useWalletFeatureFlag,
+  WALLET_COMING_SOON_TITLE,
+} from "@/components/hooks/useWalletFeatureFlag";
 import { cn } from "@/lib/utils";
 
 const billTypes = [
@@ -51,6 +55,7 @@ const billTypes = [
 ];
 
 export default function BillsPage() {
+  const { walletEnabled } = useWalletFeatureFlag();
   const [selectedBillType, setSelectedBillType] = useState("electricity");
   const [selectedProvider, setSelectedProvider] = useState("");
   const [meterNumber, setMeterNumber] = useState("");
@@ -202,6 +207,9 @@ export default function BillsPage() {
   ]);
 
   const handlePayment = async () => {
+    if (!walletEnabled) {
+      return toast.info("Bill payments open when PayWaka wallets go live.");
+    }
     if (!selectedBillType || !selectedProvider || !meterNumber || !amount) {
       return toast.warning("Please fill out all required bill details before proceeding.");
     }
@@ -742,6 +750,7 @@ export default function BillsPage() {
                   type="button"
                   onClick={handlePayment}
                   disabled={
+                    !walletEnabled ||
                     !selectedBillType ||
                     !selectedProvider ||
                     !meterNumber ||
@@ -750,8 +759,18 @@ export default function BillsPage() {
                   }
                   className="w-full h-11"
                 >
-                  {isLoading ? "Processing Payment..." : "Pay Bill"}
+                  {!walletEnabled
+                    ? "Bill Payments Opening Soon"
+                    : isLoading
+                      ? "Processing Payment..."
+                      : "Pay Bill"}
                 </Button>
+                {!walletEnabled && (
+                  <p className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5 text-brand-400 shrink-0" />
+                    <span>{WALLET_COMING_SOON_TITLE}. Bill payments open when wallets go live.</span>
+                  </p>
+                )}
               </CardContent>
             </Card>
 

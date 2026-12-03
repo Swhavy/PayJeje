@@ -48,6 +48,8 @@ import {
   MapPin,
   Calendar,
   KeyRound,
+  AlertTriangle,
+  Trash2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useSetting } from "@/components/customHook";
@@ -61,6 +63,10 @@ import ChangeTransactionPinModal from "@/components/ChangeTransactionPinModal";
 import TransactionPinSetupModal from "@/components/TransactionPinSetupModal";
 import ResetTransactionPinModal from "@/components/ResetTransactionPinModal";
 import { ReceiptStatusPill } from "@/components/receipts/ReceiptParts";
+import AccountLimitsCard from "@/components/AccountLimitsCard";
+import { getKycTierLabel, normalizeKycTier } from "@shared/kycTiers";
+import useCloudfunc from "@/components/useCloudfunc";
+import { formatNaira } from "@/lib/format";
 
 export default function SettingsPage() {
   const { setTheme } = useTheme();
@@ -88,6 +94,46 @@ export default function SettingsPage() {
   const { userPhoto, uid, twoFactor: twoFactorStatus } = userData;
   const dispatch = useDispatch();
   const userDPUpdate = httpsCallable(functions, "userDPUpdate");
+  const { requestAccountClosure } = useCloudfunc();
+  const [closureConfirmText, setClosureConfirmText] = useState("");
+  const [closureReason, setClosureReason] = useState("");
+  const [closurePin, setClosurePin] = useState("");
+  const [closingAccount, setClosingAccount] = useState(false);
+
+  const walletBalanceNaira = Number(userData?.walletBalance || 0);
+  const cashbackBalanceNaira = Number(userData?.cashbackBalance || 0);
+  const hasNonZeroClosureBalance = walletBalanceNaira > 0 || cashbackBalanceNaira > 0;
+
+  const handleCloseAccount = async (e) => {
+    e.preventDefault();
+    if (hasNonZeroClosureBalance) {
+      return toast.error("Please withdraw or spend your remaining wallet and cashback balance before closing your account.");
+    }
+    if (closureConfirmText.trim().toUpperCase() !== "CLOSE") {
+      return toast.error('Please type "CLOSE" to confirm account closure.');
+    }
+    if (userData?.hasTransactionPin && !/^\d{4}$/.test(closurePin.trim())) {
+      return toast.error("Please enter your 4-digit Transaction PIN to confirm closure.");
+    }
+
+    setClosingAccount(true);
+    try {
+      await requestAccountClosure({
+        confirmText: closureConfirmText.trim(),
+        reason: closureReason.trim(),
+        pin: closurePin.trim(),
+      });
+      toast.success("Your PayWaka account has been closed.");
+      await signOut(auth).catch(() => { });
+      dispatch(clearState({}));
+      navigate("/auth/login");
+    } catch (err) {
+      const msg = String(err?.message || "").replace(/^FirebaseError:\s*/i, "");
+      toast.error(msg || "Unable to close your account right now.");
+    } finally {
+      setClosingAccount(false);
+    }
+  };
 
   const [profile, setProfile] = useState({
     firstName: userData ? userData.firstName || userData.userName || "" : "",
@@ -401,6 +447,19 @@ export default function SettingsPage() {
     }
   };
 
+  const handleTabScrollIntoView = (e) => {
+    if (typeof e.currentTarget?.scrollIntoView === "function") {
+      e.currentTarget.scrollIntoView({
+        behavior: "smooth",
+        inline: "center",
+        block: "nearest",
+      });
+    }
+  };
+
+  const settingsTabTriggerClass =
+    "shrink-0 snap-start min-h-10 px-4 sm:px-3 py-2 rounded-pill text-xs sm:text-[13px] font-semibold text-muted-foreground hover:text-foreground transition-colors data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap";
+
   return (
     <DashboardLayout>
       <div className="space-y-6 max-w-3xl">
@@ -412,42 +471,53 @@ export default function SettingsPage() {
               Manage your profile, notifications, PIN, and security preferences.
             </p>
           </div>
-          <span className="pw-chip-brand w-fit">
+          <span
+            className={
+              normalizeKycTier(userData?.kycTier) >= 1
+                ? "pw-chip-brand w-fit"
+                : "inline-flex items-center gap-1.5 rounded-pill px-3 py-1 text-xs font-bold bg-amber-500/10 border border-amber-500/30 text-amber-300 w-fit"
+            }
+          >
             <Shield className="h-3.5 w-3.5" />
-            <span>Verified Account</span>
+            <span>{getKycTierLabel(userData?.kycTier)}</span>
           </span>
         </div>
 
         {/* Sentence-case Apple Segmented Tabs */}
-        <Tabs defaultValue="profile" className="space-y-5">
-          <TabsList className="pw-segmented grid grid-cols-5 w-full h-auto gap-0.5 sm:gap-1">
+        <Tabs defaultValue="profile" className="space-y-5 min-w-0">
+          <TabsList className="pw-segmented flex w-full max-w-full items-center justify-start sm:grid sm:grid-cols-5 h-auto p-1.5 gap-1.5 sm:gap-1 overflow-x-auto no-scrollbar scroll-smooth scroll-px-1.5 snap-x snap-proximity">
             <TabsTrigger
               value="profile"
-              className="min-h-9 px-1 sm:px-3 rounded-pill text-[11px] sm:text-xs font-semibold text-muted-foreground data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap truncate"
+              onClick={handleTabScrollIntoView}
+              className={settingsTabTriggerClass}
             >
               Profile
             </TabsTrigger>
             <TabsTrigger
               value="notifications"
-              className="min-h-9 px-1 sm:px-3 rounded-pill text-[11px] sm:text-xs font-semibold text-muted-foreground data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap truncate"
+              onClick={handleTabScrollIntoView}
+              className={settingsTabTriggerClass}
             >
               Notifications
             </TabsTrigger>
             <TabsTrigger
               value="security"
-              className="min-h-9 px-1 sm:px-3 rounded-pill text-[11px] sm:text-xs font-semibold text-muted-foreground data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap truncate"
+              onClick={handleTabScrollIntoView}
+              className={settingsTabTriggerClass}
             >
               Security
             </TabsTrigger>
             <TabsTrigger
               value="preferences"
-              className="min-h-9 px-1 sm:px-3 rounded-pill text-[11px] sm:text-xs font-semibold text-muted-foreground data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap truncate"
+              onClick={handleTabScrollIntoView}
+              className={settingsTabTriggerClass}
             >
               Preferences
             </TabsTrigger>
             <TabsTrigger
               value="help"
-              className="min-h-9 px-1 sm:px-3 rounded-pill text-[11px] sm:text-xs font-semibold text-muted-foreground data-[state=active]:bg-brand-tint data-[state=active]:text-brand-400 data-[state=active]:shadow-sm whitespace-nowrap truncate"
+              onClick={handleTabScrollIntoView}
+              className={settingsTabTriggerClass}
             >
               Help
             </TabsTrigger>
@@ -623,6 +693,8 @@ export default function SettingsPage() {
                 </div>
               </CardContent>
             </Card>
+
+            <AccountLimitsCard />
 
             {updatePasswordVisibilty && (
               <Card>
@@ -878,7 +950,7 @@ export default function SettingsPage() {
           </TabsContent>
 
           {/* SECURITY TAB (single card level, flat divide-y rows) */}
-          <TabsContent value="security" className="mt-0">
+          <TabsContent value="security" className="space-y-6 mt-0">
             <Card>
               <CardHeader className="border-b border-border pb-4">
                 <CardTitle>Security Settings</CardTitle>
@@ -1025,6 +1097,111 @@ export default function SettingsPage() {
                     <span>{isSaving ? "Saving..." : "Save Security Settings"}</span>
                   </Button>
                 </div>
+              </CardContent>
+            </Card>
+
+            {/* Close Account (5-Year Statutory Retention) */}
+            <Card className="border-rose-500/25">
+              <CardHeader className="border-b border-border pb-4">
+                <CardTitle className="text-rose-400 flex items-center gap-2">
+                  <Trash2 className="h-4 w-4" />
+                  <span>Close PayWaka Account</span>
+                </CardTitle>
+                <CardDescription>
+                  Disables sign-in access permanently while retaining KYC and ledger records for 5 years under Nigeria AML/CFT &amp; NDPA 2023 regulations.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="p-4 sm:p-5 space-y-4">
+                {hasNonZeroClosureBalance ? (
+                  <div
+                    data-testid="closure-balance-block"
+                    className="p-3.5 rounded-panel bg-amber-500/10 border border-amber-500/35 text-xs space-y-2.5"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-bold text-amber-300">
+                          Withdraw or spend your remaining balance first
+                        </p>
+                        <p className="text-muted-foreground leading-relaxed">
+                          Accounts cannot be closed with a non-zero balance (Main Wallet:{" "}
+                          <strong className="pw-num text-foreground">{formatNaira(walletBalanceNaira)}</strong>
+                          {cashbackBalanceNaira > 0
+                            ? ` · Cashback Vault: ${formatNaira(cashbackBalanceNaira)}`
+                            : ""}
+                          ).
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigate("/wallet")}
+                    >
+                      Go to Wallet
+                    </Button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleCloseAccount} className="space-y-3.5 max-w-md">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="closure-reason" className="pw-label block">
+                        Reason (Optional)
+                      </Label>
+                      <Input
+                        id="closure-reason"
+                        value={closureReason}
+                        onChange={(e) => setClosureReason(e.target.value)}
+                        placeholder="Why are you closing your account?"
+                        maxLength={250}
+                      />
+                    </div>
+
+                    {userData?.hasTransactionPin && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="closure-pin" className="pw-label block">
+                          4-Digit Transaction PIN
+                        </Label>
+                        <Input
+                          id="closure-pin"
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={closurePin}
+                          onChange={(e) => setClosurePin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                          placeholder="••••"
+                          className="pw-num"
+                          required
+                        />
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="closure-confirm" className="pw-label block">
+                        Type CLOSE to Confirm
+                      </Label>
+                      <Input
+                        id="closure-confirm"
+                        value={closureConfirmText}
+                        onChange={(e) => setClosureConfirmText(e.target.value)}
+                        placeholder="CLOSE"
+                        required
+                      />
+                    </div>
+
+                    <Button
+                      type="submit"
+                      variant="destructive"
+                      disabled={
+                        closingAccount ||
+                        closureConfirmText.trim().toUpperCase() !== "CLOSE"
+                      }
+                      className="w-full sm:w-auto"
+                    >
+                      {closingAccount ? "Closing Account..." : "Close My Account"}
+                    </Button>
+                  </form>
+                )}
               </CardContent>
             </Card>
           </TabsContent>

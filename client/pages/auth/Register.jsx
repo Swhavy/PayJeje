@@ -28,6 +28,7 @@ import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
   linkWithCredential,
+  onAuthStateChanged,
   sendEmailVerification,
   setPersistence,
   signInWithCustomToken,
@@ -72,7 +73,11 @@ const GoogleIcon = () => (
 
 export default function RegisterPage() {
   const { appContext, setAppContext } = useSpinner();
-  const { checkCanonicalEmailAvailability, reconcileGoogleOAuthAccount } = useCloudfunc();
+  const {
+    checkCanonicalEmailAvailability,
+    reconcileGoogleOAuthAccount,
+    requestEmailVerification,
+  } = useCloudfunc();
   const controlledInput = (e) => {
     const enter = { ...field, [e.target.id]: e.target.value };
     setField(enter);
@@ -167,7 +172,7 @@ export default function RegisterPage() {
       if (!docSnap.exists()) {
         const emailCheck = validateAndCanonicalizeEmail(activeUser.email || "");
         if (!emailCheck.valid) {
-          await auth.signOut().catch(() => {});
+          await auth.signOut().catch(() => { });
           setOauthLoading(null);
           setAppContext({ ...appContext, spinner: false });
           toast.error(emailCheck.message);
@@ -178,12 +183,12 @@ export default function RegisterPage() {
         try {
           recon = await reconcileGoogleOAuthAccount({ email: emailCheck.normalizedEmail });
         } catch (reconErr) {
-          await auth.signOut().catch(() => {});
+          await auth.signOut().catch(() => { });
           setOauthLoading(null);
           setAppContext({ ...appContext, spinner: false });
           toast.error(
             reconErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
-              "Could not complete Google authentication. Please try again.",
+            "Could not complete Google authentication. Please try again.",
           );
           return;
         }
@@ -261,7 +266,7 @@ export default function RegisterPage() {
         setAppContext({ ...appContext, spinner: false });
 
         if (!activeUser.emailVerified) {
-          await sendEmailVerification(activeUser).catch(() => {});
+          await sendEmailVerification(activeUser).catch(() => { });
           setVerifiedEmail(true);
         } else {
           navigate("/dashboard");
@@ -290,7 +295,7 @@ export default function RegisterPage() {
       ]);
       setOauthLoading(null);
       setAppContext({ ...appContext, spinner: false });
-      await activeUser.reload().catch(() => {});
+      await activeUser.reload().catch(() => { });
       if (activeUser.emailVerified) {
         navigate("/dashboard");
       } else {
@@ -343,7 +348,7 @@ export default function RegisterPage() {
       } catch (availErr) {
         toast.error(
           availErr?.message?.replace(/^FirebaseError:\s*/i, "") ||
-            "This email (or an alias of it) is already registered.",
+          "This email (or an alias of it) is already registered.",
         );
         setIsLoading(false);
         setAppContext({ ...appContext, spinner: false });
@@ -389,7 +394,11 @@ export default function RegisterPage() {
       dispatch(updateAchievement(achievementsData));
 
       console.log("sucessfully signed up");
-      await sendEmailVerification(auth.currentUser);
+      await requestEmailVerification({
+        origin: typeof window !== "undefined" ? window.location.origin : "https://paywakaapp.com",
+      }).catch(async () => {
+        await sendEmailVerification(auth.currentUser);
+      });
       setIsLoading(false);
       setAppContext({ ...appContext, spinner: false });
       setVerifiedEmail((prev) => (prev = true));

@@ -51,12 +51,6 @@ export default function Hero() {
       <div className="max-w-7xl mx-auto px-6 w-full relative z-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center flex-grow">
         {/* Left Column: Core Content */}
         <div className="lg:col-span-7 flex flex-col justify-center text-left">
-          {/* Prelaunch Early Access Badge (Frosted Glass) */}
-          <div className="inline-flex items-center gap-2 self-start px-3.5 py-1.5 rounded-full bg-white/[0.05] backdrop-blur-xl border border-emerald-400/25 text-xs font-semibold tracking-wide text-slate-100 mb-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-emerald-400">✦</span> Prelaunch Early Access · Now Open
-          </div>
-
           {/* Heading */}
           <h1 className="font-display font-extrabold text-4xl sm:text-5xl md:text-6xl xl:text-7xl tracking-tight leading-[1.06] text-white mb-6">
             Pay Everyday Bills. <br />
@@ -67,7 +61,7 @@ export default function Hero() {
 
           {/* Subtext */}
           <p className="text-slate-300 text-base sm:text-lg md:text-xl leading-relaxed max-w-xl mb-8">
-            Pay for airtime, mobile data, electricity, and cable TV from one sleek Nigerian wallet. Earn automatic cashback into your Cashback Vault and collect PayWaka Points for meal vouchers — completely free with no paid tiers.
+            Pay for airtime, mobile data, electricity, and cable TV from one sleek Nigerian wallet. Earn automatic cashback into your Cashback Vault and collect PayWaka Points for meal vouchers — with no monthly subscription fees.
           </p>
 
           {/* Direct Action CTAs */}
@@ -107,10 +101,10 @@ export default function Hero() {
             <div className="text-sm">
               <div className="flex items-center gap-1.5 mb-0.5 text-white font-semibold">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Open Prelaunch · Built for Nigeria</span>
+                <span>No Subscription Tiers · Built for Nigeria</span>
               </div>
               <p className="text-xs text-slate-400">
-                No paid subscriptions · Dedicated virtual account · Verifiable QR receipts
+                No deposit fee from PayWaka · Dedicated virtual account · Verifiable QR receipts
               </p>
             </div>
           </div>

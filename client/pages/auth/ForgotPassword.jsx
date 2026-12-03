@@ -82,7 +82,7 @@ export default function ForgotPassword() {
 
     try {
       const origin =
-        typeof window !== "undefined" ? window.location.origin : "https://paywaka.com";
+        typeof window !== "undefined" ? window.location.origin : "https://paywakaapp.com";
       const res = await requestPasswordResetEmail({
         email: cleanEmail,
         portal,

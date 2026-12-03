@@ -25,6 +25,7 @@ export const ROLE_PERMISSIONS = {
     "reconciliation:read",
     "settlement:run",
     "users:read",
+    "compliance:read",
     "audit:read",
   ],
   [ADMIN_ROLES.SUPPORT_ADMIN]: [
@@ -35,6 +36,7 @@ export const ROLE_PERMISSIONS = {
     "disputes:read",
     "disputes:resolve",
     "notifications:send",
+    "compliance:read",
     "audit:read",
   ],
   [ADMIN_ROLES.MERCHANT_OPS]: [
@@ -54,6 +56,7 @@ export const ROLE_PERMISSIONS = {
     "users:read",
     "disputes:read",
     "merchants:read",
+    "compliance:read",
     "audit:read",
     "settings:read",
   ],
@@ -78,10 +81,11 @@ export function hasAdminPermission(adminRole, permission) {
 
 /**
  * Resolves effective admin role from Auth custom claims + Firestore user profile.
- * Denies suspended accounts even if stale claims exist.
+ * Denies suspended or closed accounts even if stale claims exist.
  */
 export function resolveAdminRoleFromAuthAndDoc({ claims = {}, userData = {} } = {}) {
-  if (String(userData?.status || "").trim().toLowerCase() === "suspended") {
+  const statusLower = String(userData?.status || "").trim().toLowerCase();
+  if (statusLower === "suspended" || statusLower === "closed") {
     return null;
   }
 

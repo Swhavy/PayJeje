@@ -31,6 +31,74 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     outDir: "dist/spa",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, "/");
+          if (!normalized.includes("/node_modules/")) return undefined;
+
+          if (
+            normalized.includes("/node_modules/firebase/") ||
+            normalized.includes("/node_modules/@firebase/")
+          ) {
+            return "vendor-firebase";
+          }
+          if (
+            normalized.includes("/node_modules/recharts/") ||
+            normalized.includes("/node_modules/chart.js/") ||
+            normalized.includes("/node_modules/react-chartjs-2/") ||
+            normalized.includes("/node_modules/d3-") ||
+            normalized.includes("/node_modules/victory-vendor/")
+          ) {
+            return "vendor-charts";
+          }
+          if (
+            normalized.includes("/node_modules/framer-motion/") ||
+            normalized.includes("/node_modules/motion/")
+          ) {
+            return "vendor-motion";
+          }
+          if (
+            normalized.includes("/node_modules/jspdf/") ||
+            normalized.includes("/node_modules/html2canvas/") ||
+            normalized.includes("/node_modules/html-to-image/") ||
+            normalized.includes("/node_modules/canvg/") ||
+            normalized.includes("/node_modules/dompurify/")
+          ) {
+            return "vendor-pdf-canvas";
+          }
+          if (
+            normalized.includes("/node_modules/html5-qrcode/") ||
+            normalized.includes("/node_modules/qrcode.react/")
+          ) {
+            return "vendor-qr";
+          }
+          if (normalized.includes("/node_modules/@radix-ui/")) {
+            return "vendor-radix";
+          }
+          if (
+            normalized.includes("/node_modules/three/") ||
+            normalized.includes("/node_modules/@react-three/")
+          ) {
+            return "vendor-three";
+          }
+          if (
+            normalized.includes("/node_modules/react/") ||
+            normalized.includes("/node_modules/react-dom/") ||
+            normalized.includes("/node_modules/react-router/") ||
+            normalized.includes("/node_modules/react-router-dom/") ||
+            normalized.includes("/node_modules/react-redux/") ||
+            normalized.includes("/node_modules/@reduxjs/toolkit/") ||
+            normalized.includes("/node_modules/redux-persist/") ||
+            normalized.includes("/node_modules/@tanstack/react-query/") ||
+            normalized.includes("/node_modules/scheduler/")
+          ) {
+            return "vendor-react";
+          }
+          return undefined;
+        },
+      },
+    },
   },
   test: {
     include: [

@@ -66,6 +66,16 @@ const useCloudfunc = () => {
   const notifyPasswordResetCompletedCall = httpsCallable(functions, "notifyPasswordResetCompleted");
   const checkCanonicalEmailAvailabilityCall = httpsCallable(functions, "checkCanonicalEmailAvailability");
   const requestEmailVerificationCall = httpsCallable(functions, "requestEmailVerification");
+  const initiateTier1KycCall = httpsCallable(functions, "initiateTier1Kyc");
+  const completeTier1KycCall = httpsCallable(functions, "completeTier1Kyc");
+  const submitKycUpgradeRequestCall = httpsCallable(functions, "submitKycUpgradeRequest");
+  const getMyKycUpgradeStatusCall = httpsCallable(functions, "getMyKycUpgradeStatus");
+  const adminListKycUpgradeRequestsCall = httpsCallable(functions, "adminListKycUpgradeRequests");
+  const adminReviewKycUpgradeCall = httpsCallable(functions, "adminReviewKycUpgrade");
+  const requestAccountClosureCall = httpsCallable(functions, "requestAccountClosure");
+  const recordAuthDeviceSessionCall = httpsCallable(functions, "recordAuthDeviceSession");
+  const adminListComplianceFlagsCall = httpsCallable(functions, "adminListComplianceFlags");
+  const adminCloseComplianceFlagCall = httpsCallable(functions, "adminCloseComplianceFlag");
   const reconcileGoogleOAuthAccountCall = httpsCallable(functions, "reconcileGoogleOAuthAccount");
   const openDisputeCall = httpsCallable(functions, "openDispute");
   const padiChatCall = httpsCallable(functions, "padiChat");
@@ -136,6 +146,56 @@ const useCloudfunc = () => {
 
   const requestEmailVerification = async (payload) => {
     const res = await requestEmailVerificationCall(payload);
+    return res.data;
+  };
+
+  const initiateTier1Kyc = async (payload) => {
+    const res = await initiateTier1KycCall(payload);
+    return res.data;
+  };
+
+  const completeTier1Kyc = async (payload) => {
+    const res = await completeTier1KycCall(payload);
+    return res.data;
+  };
+
+  const submitKycUpgradeRequest = async (payload) => {
+    const res = await submitKycUpgradeRequestCall(payload);
+    return res.data;
+  };
+
+  const getMyKycUpgradeStatus = async () => {
+    const res = await getMyKycUpgradeStatusCall();
+    return res.data;
+  };
+
+  const adminListKycUpgradeRequests = async (payload = {}) => {
+    const res = await adminListKycUpgradeRequestsCall(payload);
+    return res.data;
+  };
+
+  const adminReviewKycUpgrade = async (payload) => {
+    const res = await adminReviewKycUpgradeCall(payload);
+    return res.data;
+  };
+
+  const requestAccountClosure = async (payload) => {
+    const res = await requestAccountClosureCall(payload);
+    return res.data;
+  };
+
+  const recordAuthDeviceSession = async (payload) => {
+    const res = await recordAuthDeviceSessionCall(payload);
+    return res.data;
+  };
+
+  const adminListComplianceFlags = async (payload = {}) => {
+    const res = await adminListComplianceFlagsCall(payload);
+    return res.data;
+  };
+
+  const adminCloseComplianceFlag = async (payload) => {
+    const res = await adminCloseComplianceFlagCall(payload);
     return res.data;
   };
 
@@ -799,6 +859,16 @@ const useCloudfunc = () => {
     notifyPasswordResetCompleted,
     checkCanonicalEmailAvailability,
     requestEmailVerification,
+    initiateTier1Kyc,
+    completeTier1Kyc,
+    submitKycUpgradeRequest,
+    getMyKycUpgradeStatus,
+    adminListKycUpgradeRequests,
+    adminReviewKycUpgrade,
+    requestAccountClosure,
+    recordAuthDeviceSession,
+    adminListComplianceFlags,
+    adminCloseComplianceFlag,
     reconcileGoogleOAuthAccount,
     openDispute,
     padiChat,

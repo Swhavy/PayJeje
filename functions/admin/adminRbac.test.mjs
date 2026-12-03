@@ -224,12 +224,19 @@ test("verifyAdmin enforces RBAC permissions and rejects suspended admins", async
   // Super admin passes everything
   const superReq = { auth: { uid: "super_1", token: { admin: true, adminRole: "super_admin" } } };
   await verifyAdmin(superReq, "admins:manage");
+  await verifyAdmin(superReq, "compliance:manage");
   assert.equal(superReq._adminAuth.adminRole, ADMIN_ROLES.SUPER_ADMIN);
 
-  // Support admin passes disputes:resolve, fails settlement:run
+  // Support admin passes disputes:resolve & compliance:read, fails settlement:run & compliance:manage
   const supportReq = { auth: { uid: "support_1", token: {} } };
   await verifyAdmin(supportReq, "disputes:resolve");
+  await verifyAdmin(supportReq, "compliance:read");
   assert.equal(supportReq._adminAuth.adminRole, ADMIN_ROLES.SUPPORT_ADMIN);
+
+  await assert.rejects(
+    () => verifyAdmin({ auth: { uid: "support_1", token: {} } }, "compliance:manage"),
+    (err) => err.code === "permission-denied",
+  );
 
   await assert.rejects(
     () => verifyAdmin({ auth: { uid: "support_1", token: {} } }, "settlement:run"),
