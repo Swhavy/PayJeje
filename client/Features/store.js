@@ -12,7 +12,7 @@ import {
   REGISTER,
 } from "redux-persist";
 import storageSession from "redux-persist/lib/storage/session"; // defaults to storageSession for web
-import { combineReducers } from "redux";
+import { combineReducers } from "@reduxjs/toolkit";
 import autoMergeLevel2 from "redux-persist/lib/stateReconciler/autoMergeLevel2";
 
 const persistConfig = {
