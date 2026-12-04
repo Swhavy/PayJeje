@@ -21,7 +21,7 @@ describe("wallet feature flag parsing", () => {
 describe("phase 2 legal & Padi coming-soon helpers", () => {
   it("omits unissued RC number and address placeholders from legal line", () => {
     const line = formatCompanyLegalLine();
-    expect(line).toBe("PayWaka Technologies Ltd (registration in progress)");
+    expect(line).toBe("PayWaka Labs Limited (registration in progress)");
     expect(line).not.toContain("[");
     expect(line).not.toContain("RC ");
   });

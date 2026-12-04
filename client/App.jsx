@@ -36,6 +36,7 @@ const ResetPassword = lazy(() => import("./pages/auth/ResetPassword"));
 const VerifyIdentity = lazy(() => import("./pages/auth/VerifyIdentity"));
 const UpgradeKyc = lazy(() => import("./pages/auth/UpgradeKyc"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
+const FeesPage = lazy(() => import("./pages/FeesPage"));
 const ProposalDocument = lazy(() => import("@/pages/pitch.jsx"));
 const AccountDetailsCard = lazy(() => import("@/components/AccountDetailsCard.jsx"));
 const BillHistory = lazy(() => import("@/pages/BillHistory.jsx"));
@@ -53,6 +54,7 @@ const Settings = lazy(() => import("./pages/Settings"));
 const DataPreference = lazy(() => import("@/pages/DataPreference"));
 const PaymentSuccesful = lazy(() => import("@/pages/PaymentSuccesful"));
 const Receipts = lazy(() => import("@/pages/Receipts"));
+const VerifyReceipt = lazy(() => import("@/pages/VerifyReceipt"));
 
 // Lazy Service, Merchant & Admin Pages
 const Airtime = lazy(() => import("./pages/services/Airtime"));
@@ -157,6 +159,9 @@ const App = () => (
                     <Route path="/privacy" element={<LegalPage initialTab="privacy" />} />
                     <Route path="/refund-policy" element={<LegalPage initialTab="refund" />} />
                     <Route path="/refund" element={<Navigate to="/refund-policy" replace />} />
+                    <Route path="/fees" element={<FeesPage />} />
+                    <Route path="/verify" element={<VerifyReceipt />} />
+                    <Route path="/verify/:ref" element={<VerifyReceipt />} />
                     <Route
                       path="pitch"
                       element={
@@ -257,11 +262,7 @@ const App = () => (
                     />
                     <Route
                       path="/Receipts/:id/:uid"
-                      element={
-                        <ProtectedRoute>
-                          <Receipts />
-                        </ProtectedRoute>
-                      }
+                      element={<Receipts />}
                     />
                     <Route
                       path="/services/giftcards"

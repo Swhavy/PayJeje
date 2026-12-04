@@ -37,6 +37,7 @@ import util from "node:util";
 
 import { EXCEL_COMPETITOR_PRICES } from "./excelPricingData.js";
 import { createCashbackService } from "./cashbackService.js";
+import { verifyPublicReceiptCore } from "./receiptVerification.js";
 import {
   computeBillPricingAndEarnings,
   mergeBillPricingConfig,
@@ -4674,11 +4675,11 @@ export async function processNewUserSignupCore({ uid, snapshotData = {} } = {}) 
         }),
         notifyUserSafe({
           uid,
-          title: "Welcome to PayWaka!",
-          message: "Verify your email and complete your BVN check to unlock your PayWaka wallet and earn rewards.",
+          title: welcomeTitle,
+          message: welcomeMessage,
           type: "info",
           category: "system",
-          link: "/auth/verify-kyc",
+          link: welcomeLink,
         }),
       ]);
     }
@@ -13789,3 +13790,17 @@ export const adminCloseComplianceFlag = complianceEndpoints.adminCloseCompliance
 export const dailyPassThroughMonitoring = complianceEndpoints.dailyPassThroughMonitoring;
 export const weeklyComplianceReviewDigest = complianceEndpoints.weeklyComplianceReviewDigest;
 export const quarterlySanctionsRescreen = complianceEndpoints.quarterlySanctionsRescreen;
+
+// =============================================================================
+// PUBLIC ANTI-FRAUD RECEIPT VERIFICATION
+// =============================================================================
+export const verifyPublicReceipt = onCall(
+  { cors: true, enforceAppCheck: false },
+  async (request) => {
+    return await verifyPublicReceiptCore({
+      db,
+      reference: request.data?.reference,
+      uidHint: request.data?.uidHint,
+    });
+  },
+);

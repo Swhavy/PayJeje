@@ -30,7 +30,7 @@ export default function Footer() {
                 className="h-9 w-9 object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
               />
               <span className="font-display font-black text-xl tracking-tight text-white">
-                Pay<span className="text-emerald-400">waka</span>
+                Pay<span className="text-emerald-400">Waka</span>
               </span>
             </button>
             <p className="text-slate-400 text-sm leading-relaxed max-w-sm mb-4">
@@ -66,7 +66,7 @@ export default function Footer() {
               <li><Link to="/terms" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Terms &amp; Conditions</Link></li>
               <li><Link to="/privacy" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Privacy Policy</Link></li>
               <li><Link to="/refund-policy" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Refund Policy</Link></li>
-              <li><a href="/#pricing" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Fee Schedule</a></li>
+              <li><Link to="/fees" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Fee Schedule</Link></li>
             </ul>
           </div>
 
@@ -77,7 +77,7 @@ export default function Footer() {
               <li><Link to="/auth/register" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Create Account</Link></li>
               <li><Link to="/auth/login" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Sign In</Link></li>
               <li><a href="/#how-it-works" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">How It Works</a></li>
-              <li><a href="/#partners" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Supported Rails</a></li>
+              <li><a href="/#partners" className="text-sm text-slate-400 hover:text-emerald-400 transition-colors">Supported billers</a></li>
             </ul>
           </div>
 

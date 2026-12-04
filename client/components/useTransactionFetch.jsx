@@ -379,10 +379,12 @@ const calculateInflowChange = (inflow, pnts, ifRef) => {
   if (previousAverage === 0) {
     return {
       currentAmount: currentMonth,
+      previousAmount: 0,
       percentageChange: currentMonth > 0 ? 100 : 0,
       isIncrease: currentMonth >= 0,
       pntsData: {
         currentAmount: currentMonth,
+        previousAmount: 0,
         percentageChange: currentMonth > 0 ? 100 : 0,
         isIncrease: currentMonth >= 0,
       },
@@ -393,10 +395,12 @@ const calculateInflowChange = (inflow, pnts, ifRef) => {
 
   return {
     currentAmount: currentMonth,
+    previousAmount: previousAverage,
     percentageChange: Math.round(percentageChange * 10) / 10,
     isIncrease: percentageChange >= 0,
     pntsData: {
       currentAmount: currentMonth,
+      previousAmount: previousAverage,
       percentageChange: Math.round(percentageChange * 10) / 10,
       isIncrease: percentageChange >= 0,
     },
@@ -406,9 +410,10 @@ const calculateInflowChange = (inflow, pnts, ifRef) => {
 export const useReferallData = (userId) => {
   const [PointsData, setPointsData] = useState({
     currentAmount: 0,
+    previousAmount: 0,
     percentageChange: 0,
     isIncrease: true,
-    pntsData: { currentAmount: 0, percentageChange: 0, isIncrease: true },
+    pntsData: { currentAmount: 0, previousAmount: 0, percentageChange: 0, isIncrease: true },
   });
   const [isloading, setLoading] = useState(true);
   const [iserror, setError] = useState(null);
@@ -418,6 +423,7 @@ export const useReferallData = (userId) => {
   const [streakDocs, setStreakDocs] = useState([]);
   const [refData, setRefData] = useState({
     currentAmount: 0,
+    previousAmount: 0,
     percentageChange: 0,
     isIncrease: true,
   });

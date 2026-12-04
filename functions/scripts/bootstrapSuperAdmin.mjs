@@ -7,6 +7,9 @@
  *   node functions/scripts/bootstrapSuperAdmin.mjs --email founder@paywakaapp.com
  *   node functions/scripts/bootstrapSuperAdmin.mjs --email founder@paywakaapp.com --emulator
  */
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import admin from "firebase-admin";
 import { ADMIN_ROLES } from "../admin/rbac.js";
 
@@ -32,6 +35,30 @@ if (!email && !uidArg) {
 if (emulator) {
   process.env.FIRESTORE_EMULATOR_HOST ||= "127.0.0.1:8085";
   process.env.FIREBASE_AUTH_EMULATOR_HOST ||= "127.0.0.1:9099";
+} else {
+  const envCredPath = String(process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim();
+  const localKeyPath = resolve(dirname(fileURLToPath(import.meta.url)), "../serviceAccountKey.json");
+
+  if (envCredPath && existsSync(envCredPath)) {
+    // Use existing GOOGLE_APPLICATION_CREDENTIALS path directly
+  } else if (existsSync(localKeyPath)) {
+    if (envCredPath) {
+      console.warn(
+        `[bootstrapSuperAdmin] Configured GOOGLE_APPLICATION_CREDENTIALS file was not found; falling back to ${localKeyPath}.`,
+      );
+    }
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = localKeyPath;
+  } else {
+    console.error("❌ No valid Firebase Admin credentials file found.");
+    if (envCredPath) {
+      console.error(`   Checked GOOGLE_APPLICATION_CREDENTIALS path (missing): ${envCredPath}`);
+    }
+    console.error(`   Checked local fallback path (missing): ${localKeyPath}`);
+    console.error(
+      "   Fix: Download a Firebase Admin SDK JSON key and either set $env:GOOGLE_APPLICATION_CREDENTIALS to its real path or save it at functions/serviceAccountKey.json.",
+    );
+    process.exit(1);
+  }
 }
 
 if (!admin.apps.length) {

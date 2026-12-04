@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, Sparkles } from "lucide-react";
+import { Check } from "lucide-react";
 import { PRELAUNCH_PILLARS } from "./data";
 import ScrollFadeUp from "./ScrollFadeUp";
 
@@ -16,19 +16,15 @@ export default function Testimonials() {
       <div className="max-w-7xl mx-auto px-6 relative z-10">
         {/* Section Header */}
         <div className="text-center max-w-2xl mx-auto mb-16 flex flex-col items-center">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-400/25 text-xs font-bold tracking-wider text-emerald-400 uppercase mb-4">
-            <Sparkles className="w-3.5 h-3.5" /> PRELAUNCH TRANSPARENCY
-          </div>
           <h2 className="font-display font-extrabold text-3xl sm:text-4xl md:text-5xl tracking-tight text-white">
-            What&apos;s live today, <br />
-            <span className="text-emerald-400">and what&apos;s next.</span>
+            Where we are right now
           </h2>
           <p className="text-slate-400 text-sm sm:text-base leading-relaxed mt-4">
-            PayWaka is in active prelaunch — free for every user with no paid subscriptions. Here is an honest look at what works right now and what is rolling out next.
+            A clear look at what works today, what opens at launch, and what follows.
           </p>
         </div>
 
-        {/* 3-Column Glassmorphic Prelaunch Pillars */}
+        {/* 3-Column Honest Pre-Launch Status Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
           {PRELAUNCH_PILLARS.map((pillar, index) => {
             const badgeCls =
@@ -43,7 +39,7 @@ export default function Testimonials() {
                 <div className="w-full p-6 sm:p-7 rounded-[24px] bg-white/[0.035] border border-white/[0.09] backdrop-blur-2xl shadow-[0_24px_56px_-16px_rgba(0,0,0,0.65)] flex flex-col justify-between transition-all duration-300 hover:border-emerald-400/35 hover:bg-white/[0.05] text-left">
                   <div>
                     <span
-                      className={`inline-flex items-center px-2.5 py-1 rounded-full border text-[10px] font-extrabold uppercase tracking-wider mb-5 ${badgeCls}`}
+                      className={`inline-flex items-center px-2.5 py-1 rounded-full border text-xs font-bold mb-5 ${badgeCls}`}
                     >
                       {pillar.badge}
                     </span>

@@ -174,8 +174,8 @@ export function PaywakaReceiptSurface({
 
   const verifyUrl =
     typeof window !== "undefined"
-      ? `${window.location.origin}/Receipts/${txRef}/${transaction.uid || transaction.userId || "verify"}`
-      : `https://paywakaapp.com/Receipts/${txRef}`;
+      ? `${window.location.origin}/verify/${encodeURIComponent(txRef)}`
+      : `https://paywakaapp.com/verify/${encodeURIComponent(txRef)}`;
 
   const rawMeterToken =
     transaction.tokenPin ||
@@ -798,8 +798,15 @@ export function PaywakaReceiptSurface({
                   #{String(txRef).slice(-8)}
                 </span>
               </div>
-              <div className="p-1 bg-white rounded-lg border border-slate-200 shrink-0">
-                <QRCodeSVG value={verifyUrl} size={isExportCanvas ? 34 : 32} level="M" />
+              <div className="p-1.5 bg-white rounded-lg border border-slate-200 shrink-0">
+                <QRCodeSVG
+                  value={verifyUrl}
+                  size={isExportCanvas ? 72 : 68}
+                  level="M"
+                  includeMargin={true}
+                  bgColor="#FFFFFF"
+                  fgColor="#000000"
+                />
               </div>
             </div>
           )}

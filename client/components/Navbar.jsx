@@ -64,7 +64,7 @@ export default function Navbar() {
               className="h-9 w-9 object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
             />
             <span className="font-display font-extrabold text-xl tracking-tight text-foreground">
-              Pay<span className="text-brand-400">waka</span>
+              Pay<span className="text-brand-400">Waka</span>
             </span>
           </Link>
         ) : (
@@ -79,7 +79,7 @@ export default function Navbar() {
               className="h-9 w-9 object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
             />
             <span className="font-display font-extrabold text-xl tracking-tight text-white">
-              Pay<span className="text-emerald-400">waka</span>
+              Pay<span className="text-emerald-400">Waka</span>
             </span>
           </button>
         )}
@@ -97,7 +97,7 @@ export default function Navbar() {
               to={isLoginRoute ? "/auth/register" : "/auth/login"}
               className="inline-flex items-center gap-1.5 min-h-9 px-4 py-2 rounded-full text-xs sm:text-sm font-bold bg-brand-500 hover:bg-brand-400 text-brand-foreground shadow-sm transition-all"
             >
-              <span>{isLoginRoute ? "Create Account" : "Sign In"}</span>
+              <span>{isLoginRoute ? "Join early access" : "Sign in"}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -137,13 +137,13 @@ export default function Navbar() {
                 to="/auth/login"
                 className="px-4 py-2.5 rounded-full text-sm font-semibold text-slate-200 hover:text-white hover:bg-white/[0.07] border border-transparent hover:border-white/10 transition-all duration-200 cursor-pointer"
               >
-                Sign In
+                Sign in
               </Link>
               <Link
                 to="/auth/register"
                 className="group px-5 py-2.5 rounded-full text-sm font-bold bg-[#10B981] hover:bg-[#34D399] text-[#02261E] flex items-center gap-2 shadow-[0_12px_28px_-10px_rgba(16,185,129,0.6),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-300 hover:-translate-y-0.5 cursor-pointer"
               >
-                Get Started
+                Join early access
                 <ArrowRight className="w-4 h-4 transition-transform duration-300 group-hover:translate-x-1" />
               </Link>
             </div>
@@ -202,14 +202,14 @@ export default function Navbar() {
                 onClick={() => setIsOpen(false)}
                 className="w-full py-3 rounded-full text-center font-semibold text-slate-200 hover:text-white bg-white/[0.05] border border-white/10 transition-all cursor-pointer"
               >
-                Sign In
+                Sign in
               </Link>
               <Link
                 to="/auth/register"
                 onClick={() => setIsOpen(false)}
                 className="w-full py-3 rounded-full text-center font-bold bg-[#10B981] hover:bg-[#34D399] text-[#02261E] flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
               >
-                Get Started
+                Join early access
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>

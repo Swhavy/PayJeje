@@ -5,7 +5,7 @@ import { useAuth } from "@/components/AuthProvider";
 
 export const WALLET_COMING_SOON_TITLE = "Your PayWaka wallet is coming soon";
 export const WALLET_COMING_SOON_SUBTITLE =
-  "Meal Vouchers, Daily Check-in Streaks, Points, and Referrals are live now. Wallets, virtual accounts, transfers, and bill payments will open once our CBN-compliant BVN verification goes live.";
+  "Wallets, virtual accounts, transfers and bill payments open once BVN verification goes live.";
 
 /**
  * Fails closed (`false`) unless `system_settings/features.walletEnabled === true`.

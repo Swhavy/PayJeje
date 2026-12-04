@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { ArrowRight, ChevronDown, ShieldCheck } from "lucide-react";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import { Link } from "react-router-dom";
 
 export default function Hero() {
@@ -51,63 +51,45 @@ export default function Hero() {
       <div className="max-w-7xl mx-auto px-6 w-full relative z-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center flex-grow">
         {/* Left Column: Core Content */}
         <div className="lg:col-span-7 flex flex-col justify-center text-left">
+          {/* Pre-launch Badge */}
+          <div className="inline-flex items-center gap-2 self-start px-3.5 py-1.5 rounded-full bg-white/[0.05] backdrop-blur-xl border border-emerald-400/25 text-xs font-semibold text-emerald-300 mb-6">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span>Pre-launch</span>
+          </div>
+
           {/* Heading */}
           <h1 className="font-display font-extrabold text-4xl sm:text-5xl md:text-6xl xl:text-7xl tracking-tight leading-[1.06] text-white mb-6">
-            Pay Everyday Bills. <br />
+            Your bills should{" "}
             <span className="text-emerald-400 relative inline-block drop-shadow-[0_0_40px_rgba(16,185,129,0.35)]">
-              Earn Real Rewards.
+              pay you back.
             </span>
           </h1>
 
           {/* Subtext */}
           <p className="text-slate-300 text-base sm:text-lg md:text-xl leading-relaxed max-w-xl mb-8">
-            Pay for airtime, mobile data, electricity, and cable TV from one sleek Nigerian wallet. Earn automatic cashback into your Cashback Vault and collect PayWaka Points for meal vouchers — with no monthly subscription fees.
+            Buy airtime, data, light and TV on PayWaka and get cashback and points every time. We&apos;re in pre-launch and opening first at FUTO.
           </p>
 
           {/* Direct Action CTAs */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 max-w-lg w-full mb-8">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 max-w-lg w-full mb-4">
             <Link
               to="/auth/register"
               className="min-h-12 px-6 py-3.5 rounded-xl bg-[#10B981] hover:bg-[#34D399] text-[#02261E] font-bold text-sm flex items-center justify-center gap-2 shadow-[0_12px_28px_-10px_rgba(16,185,129,0.55),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-300 hover:-translate-y-0.5 active:scale-95"
             >
-              <span>Create Free Account</span>
+              <span>Join early access</span>
               <ArrowRight className="w-4 h-4" />
             </Link>
             <Link
               to="/auth/login"
               className="min-h-12 px-6 py-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.12] text-white font-semibold text-sm flex items-center justify-center transition-all duration-300 backdrop-blur-xl"
             >
-              Sign In to Wallet
+              Sign in
             </Link>
           </div>
 
-          {/* Honest Prelaunch Community Row */}
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="flex -space-x-2.5">
-              {[
-                { src: "/landing/avatar-1.jpg", alt: "PayWaka early access portrait 1" },
-                { src: "/landing/avatar-2.jpg", alt: "PayWaka early access portrait 2" },
-                { src: "/landing/avatar-3.jpg", alt: "PayWaka early access portrait 3" },
-                { src: "/landing/avatar-4.jpg", alt: "PayWaka early access portrait 4" },
-              ].map((av) => (
-                <img
-                  key={av.src}
-                  src={av.src}
-                  alt={av.alt}
-                  className="w-9 h-9 rounded-full object-cover object-top ring-2 ring-[#040806] border border-emerald-400/30"
-                />
-              ))}
-            </div>
-            <div className="text-sm">
-              <div className="flex items-center gap-1.5 mb-0.5 text-white font-semibold">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>No Subscription Tiers · Built for Nigeria</span>
-              </div>
-              <p className="text-xs text-slate-400">
-                No deposit fee from PayWaka · Dedicated virtual account · Verifiable QR receipts
-              </p>
-            </div>
-          </div>
+          <p className="text-xs sm:text-sm text-slate-400">
+            Free to join. No monthly fees.
+          </p>
         </div>
 
         {/* Right Column: Frosted Editorial Human Card over Interactive Spline 3D Depth Layer */}
@@ -138,21 +120,21 @@ export default function Hero() {
                 {/* Floating Glass Telemetry Badge Top Right */}
                 <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#060E0A]/75 backdrop-blur-xl border border-white/15 text-[11px] font-bold text-white shadow-lg absolute top-3.5 right-3.5">
                   <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>Prelaunch · PWA Ready</span>
+                  <span>Pre-launch</span>
                 </div>
 
                 {/* Floating Frosted Cashback Pill Bottom */}
                 <div className="absolute bottom-3.5 inset-x-3.5 rounded-2xl bg-[#07110C]/80 backdrop-blur-2xl border border-emerald-400/25 px-4 py-3 flex items-center justify-between gap-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
                   <div>
-                    <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-300 block">
+                    <span className="text-[11px] font-semibold text-slate-300 block">
                       Cashback Vault
                     </span>
                     <span className="text-sm font-extrabold text-white tabular-nums">
-                      Up to 3% on Airtime
+                      Up to 3% on airtime
                     </span>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-[10px] font-extrabold text-emerald-300 uppercase tracking-wider shrink-0">
-                    No Paid Tier
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-[11px] font-bold text-emerald-300 shrink-0">
+                    FUTO launch
                   </span>
                 </div>
               </div>

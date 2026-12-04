@@ -1003,21 +1003,45 @@ const Wallet = () => {
                       </div>
                     )}
                     {exceedsSingleLimit && (
-                      <p className="text-xs font-semibold text-rose-400 flex items-center gap-1.5 pt-1">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          Exceeds your {tierLabel} single transaction limit of{" "}
-                          {formatNaira(limitSummary.singleLimitNaira)}.
+                      <div className="text-xs font-semibold text-rose-400 flex items-start justify-between gap-2 pt-1">
+                        <span className="flex items-start gap-1.5">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                          <span>
+                            Blocked by your {tierLabel} single transaction limit of{" "}
+                            {formatNaira(limitSummary.singleLimitNaira)}.
+                            {kycTier < 3 && " Higher tiers are available."}
+                          </span>
                         </span>
-                      </p>
+                        {kycTier < 3 && (
+                          <button
+                            type="button"
+                            onClick={() => navigate("/auth/upgrade-kyc")}
+                            className="shrink-0 underline text-emerald-400 hover:text-emerald-300 font-bold"
+                          >
+                            Upgrade
+                          </button>
+                        )}
+                      </div>
                     )}
                     {!exceedsSingleLimit && exceedsDailyLimit && (
-                      <p className="text-xs font-semibold text-rose-400 flex items-center gap-1.5 pt-1">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          Exceeds remaining daily limit today ({formatNaira(limitSummary.remainingTodayNaira)}).
+                      <div className="text-xs font-semibold text-rose-400 flex items-start justify-between gap-2 pt-1">
+                        <span className="flex items-start gap-1.5">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                          <span>
+                            Blocked by your {tierLabel} daily limit ({formatNaira(limitSummary.remainingTodayNaira)} remaining today).
+                            {kycTier < 3 && " Higher tiers are available."}
+                          </span>
                         </span>
-                      </p>
+                        {kycTier < 3 && (
+                          <button
+                            type="button"
+                            onClick={() => navigate("/auth/upgrade-kyc")}
+                            className="shrink-0 underline text-emerald-400 hover:text-emerald-300 font-bold"
+                          >
+                            Upgrade
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
 

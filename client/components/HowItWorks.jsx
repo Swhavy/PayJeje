@@ -30,14 +30,11 @@ export default function HowItWorks() {
         
         {/* Section Header */}
         <div className="text-center max-w-2xl mx-auto mb-20 flex flex-col items-center">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-400/25 text-xs font-bold tracking-wider text-emerald-400 uppercase mb-4">
-            FLOW PROCESS
-          </div>
           <h2 className="font-display font-extrabold text-3xl sm:text-4xl md:text-5xl tracking-tight text-white">
-            Up and running in <span className="text-emerald-400">3 steps</span>
+            Three steps
           </h2>
           <p className="text-slate-400 text-sm sm:text-base leading-relaxed mt-4 max-w-lg">
-            No paid tiers or complicated onboarding. Create your free account, fund your wallet, and start earning cashback on everyday utilities.
+            Simple setup from account creation to earning on everyday bills.
           </p>
         </div>
 

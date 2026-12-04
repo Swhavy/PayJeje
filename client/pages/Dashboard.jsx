@@ -122,6 +122,7 @@ const DashboardPage = React.memo(() => {
   const [mounted, setMounted] = useState(false);
   const user = useSelector((state) => state.user.user);
   const {
+    firstName,
     userName,
     walletBalance,
     uid,
@@ -131,6 +132,7 @@ const DashboardPage = React.memo(() => {
     accountNumber: account,
     hasTransactionPin,
   } = user;
+  const greetingName = String(firstName || "").trim() || userName || "User";
 
   const [isPinSetupOpen, setIsPinSetupOpen] = useState(false);
   const { inflowData } = useInflowData(uid);
@@ -254,13 +256,34 @@ const DashboardPage = React.memo(() => {
   };
 
   const totalPoints = user?.points ?? PointsData?.pntsData?.currentAmount ?? 0;
+  const pointsPrev = Number(
+    PointsData?.pntsData?.previousAmount ?? PointsData?.previousAmount ?? 0,
+  );
   const pointsChange = PointsData?.pntsData?.percentageChange ?? 0;
   const pointsIncrease = PointsData?.pntsData?.isIncrease ?? true;
+  const showPointsChip = pointsPrev > 0 && Number(pointsChange) !== 0;
+
   const inflowAmount = Number(inflowData?.currentAmount || 0);
+  const inflowPrev = Number(inflowData?.previousAmount ?? 0);
   const inflowChange = inflowData?.percentageChange ?? 0;
   const inflowIncrease = inflowData?.isIncrease ?? true;
+  const showInflowChip = inflowPrev > 0 && Number(inflowChange) !== 0;
+
+  const refPrev = Number(refData?.previousAmount ?? 0);
   const refChange = refData?.percentageChange ?? 0;
   const refIncrease = refData?.isIncrease ?? true;
+  const showRefChip = refPrev > 0 && Number(refChange) !== 0;
+
+  const dashboardTransactions = ledgerTransactions.length > 0 ? ledgerTransactions : trxn || [];
+  const hasCompletedWalletTx = dashboardTransactions.some((tx) => {
+    const statusLower = String(tx?.status || "").trim().toLowerCase();
+    return (
+      !statusLower ||
+      statusLower === "success" ||
+      statusLower === "successful" ||
+      statusLower === "completed"
+    );
+  });
 
   return (
     <DashboardLayout>
@@ -284,7 +307,7 @@ const DashboardPage = React.memo(() => {
               </div>
               <div className="min-w-0">
                 <p className="text-[15px] font-extrabold tracking-tight text-foreground truncate leading-tight">
-                  Welcome, {userName || "User"}!
+                  Welcome back, {greetingName}
                 </p>
                 <p className="text-[11px] text-muted-foreground truncate">
                   PayWaka Member
@@ -372,7 +395,7 @@ const DashboardPage = React.memo(() => {
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
                 <h1 className="pw-page-title truncate">
-                  Welcome back, {userName || "User"}
+                  Welcome back, {greetingName}
                 </h1>
                 <span className="pw-pill-gold pw-num shrink-0">
                   <Sparkles className="h-3 w-3" />
@@ -497,7 +520,9 @@ const DashboardPage = React.memo(() => {
           <div className="lg:col-span-5 pw-glass-hero p-4 flex flex-col justify-between gap-2.5">
             <div className="flex items-center justify-between px-1">
               <span className="pw-label">ACCOUNT PULSE</span>
-              <span className="pw-chip-brand text-[10px]">Live</span>
+              {walletEnabled && (
+                <span className="pw-chip-brand text-[10px]">Live</span>
+              )}
             </div>
 
             <div className="space-y-2 flex-1 flex flex-col justify-center">
@@ -513,16 +538,18 @@ const DashboardPage = React.memo(() => {
                     </p>
                   </div>
                 </div>
-                <span
-                  className={cn(
-                    "pw-chip pw-num font-bold",
-                    pointsIncrease
-                      ? "text-brand-400 border-brand-400/25 bg-brand-tint"
-                      : "text-destructive border-destructive/25 bg-destructive/10",
-                  )}
-                >
-                  {formatSignedPercent(pointsChange, pointsIncrease)}
-                </span>
+                {showPointsChip && (
+                  <span
+                    className={cn(
+                      "pw-chip pw-num font-bold",
+                      pointsIncrease
+                        ? "text-brand-400 border-brand-400/25 bg-brand-tint"
+                        : "text-destructive border-destructive/25 bg-destructive/10",
+                    )}
+                  >
+                    {formatSignedPercent(pointsChange, pointsIncrease)}
+                  </span>
+                )}
               </div>
 
               <div className="pw-panel p-3 flex items-center justify-between gap-3">
@@ -541,16 +568,18 @@ const DashboardPage = React.memo(() => {
                     </p>
                   </div>
                 </div>
-                <span
-                  className={cn(
-                    "pw-chip pw-num font-bold",
-                    inflowIncrease
-                      ? "text-brand-400 border-brand-400/25 bg-brand-tint"
-                      : "text-destructive border-destructive/25 bg-destructive/10",
-                  )}
-                >
-                  {formatSignedPercent(inflowChange, inflowIncrease)}
-                </span>
+                {showInflowChip && (
+                  <span
+                    className={cn(
+                      "pw-chip pw-num font-bold",
+                      inflowIncrease
+                        ? "text-brand-400 border-brand-400/25 bg-brand-tint"
+                        : "text-destructive border-destructive/25 bg-destructive/10",
+                    )}
+                  >
+                    {formatSignedPercent(inflowChange, inflowIncrease)}
+                  </span>
+                )}
               </div>
 
               <div className="pw-panel p-3 flex items-center justify-between gap-3">
@@ -565,16 +594,18 @@ const DashboardPage = React.memo(() => {
                     </p>
                   </div>
                 </div>
-                <span
-                  className={cn(
-                    "pw-chip pw-num font-bold",
-                    refIncrease
-                      ? "text-brand-400 border-brand-400/25 bg-brand-tint"
-                      : "text-destructive border-destructive/25 bg-destructive/10",
-                  )}
-                >
-                  {formatSignedPercent(refChange, refIncrease)}
-                </span>
+                {showRefChip && (
+                  <span
+                    className={cn(
+                      "pw-chip pw-num font-bold",
+                      refIncrease
+                        ? "text-brand-400 border-brand-400/25 bg-brand-tint"
+                        : "text-destructive border-destructive/25 bg-destructive/10",
+                    )}
+                  >
+                    {formatSignedPercent(refChange, refIncrease)}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -590,21 +621,23 @@ const DashboardPage = React.memo(() => {
                 <p className="pw-num text-lg font-extrabold text-foreground">
                   {Number(totalPoints).toLocaleString("en-NG")}
                 </p>
-                <p
-                  className={cn(
-                    "text-caption font-semibold inline-flex items-center gap-1",
-                    pointsIncrease ? "text-brand-400" : "text-destructive",
-                  )}
-                >
-                  {pointsIncrease ? (
-                    <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <TrendingDown className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="pw-num">
-                    {formatSignedPercent(pointsChange, pointsIncrease)}
-                  </span>
-                </p>
+                {showPointsChip && (
+                  <p
+                    className={cn(
+                      "text-caption font-semibold inline-flex items-center gap-1",
+                      pointsIncrease ? "text-brand-400" : "text-destructive",
+                    )}
+                  >
+                    {pointsIncrease ? (
+                      <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="pw-num">
+                      {formatSignedPercent(pointsChange, pointsIncrease)}
+                    </span>
+                  </p>
+                )}
               </div>
               <div className="pw-tile-gold h-9 w-9">
                 <Star className="h-4 w-4" />
@@ -620,21 +653,23 @@ const DashboardPage = React.memo(() => {
                 <p className="pw-num text-lg font-extrabold text-foreground">
                   {hide ? "₦••••••" : formatPlanPrice(inflowAmount)}
                 </p>
-                <p
-                  className={cn(
-                    "text-caption font-semibold inline-flex items-center gap-1",
-                    inflowIncrease ? "text-brand-400" : "text-destructive",
-                  )}
-                >
-                  {inflowIncrease ? (
-                    <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <TrendingDown className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="pw-num">
-                    {formatSignedPercent(inflowChange, inflowIncrease)}
-                  </span>
-                </p>
+                {showInflowChip && (
+                  <p
+                    className={cn(
+                      "text-caption font-semibold inline-flex items-center gap-1",
+                      inflowIncrease ? "text-brand-400" : "text-destructive",
+                    )}
+                  >
+                    {inflowIncrease ? (
+                      <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="pw-num">
+                      {formatSignedPercent(inflowChange, inflowIncrease)}
+                    </span>
+                  </p>
+                )}
               </div>
               <div className={cn("h-9 w-9", inflowIncrease ? "pw-tile" : "pw-tile-ruby")}>
                 {inflowIncrease ? (
@@ -654,21 +689,23 @@ const DashboardPage = React.memo(() => {
                 <p className="pw-num text-lg font-extrabold text-foreground">
                   {Number(referralCount || 0).toLocaleString("en-NG")}
                 </p>
-                <p
-                  className={cn(
-                    "text-caption font-semibold inline-flex items-center gap-1",
-                    refIncrease ? "text-brand-400" : "text-destructive",
-                  )}
-                >
-                  {refIncrease ? (
-                    <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <TrendingDown className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="pw-num">
-                    {formatSignedPercent(refChange, refIncrease)}
-                  </span>
-                </p>
+                {showRefChip && (
+                  <p
+                    className={cn(
+                      "text-caption font-semibold inline-flex items-center gap-1",
+                      refIncrease ? "text-brand-400" : "text-destructive",
+                    )}
+                  >
+                    {refIncrease ? (
+                      <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="pw-num">
+                      {formatSignedPercent(refChange, refIncrease)}
+                    </span>
+                  </p>
+                )}
               </div>
               <div className="pw-tile-neutral h-9 w-9">
                 <Users className="h-4 w-4" />
@@ -681,7 +718,9 @@ const DashboardPage = React.memo(() => {
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="pw-section-title">Services</h2>
-            <span className="pw-caption">Instant delivery</span>
+            <span className="pw-caption">
+              {walletEnabled ? "Instant delivery" : "Opens at launch"}
+            </span>
           </div>
           <div className="grid grid-cols-4 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 sm:gap-3">
             {quickActions.map((action) => {
@@ -710,17 +749,19 @@ const DashboardPage = React.memo(() => {
         </section>
 
         {/* 3-Month Payment Flow & Performance Insights */}
-        <PaymentFlowInsightsCard
-          transactions={ledgerTransactions.length > 0 ? ledgerTransactions : trxn || []}
-          totalPoints={totalPoints}
-          pointsChange={pointsChange}
-          pointsIncrease={pointsIncrease}
-          refChange={refChange}
-          refIncrease={refIncrease}
-          inflowChange={inflowChange}
-          inflowIncrease={inflowIncrease}
-          hide={hide}
-        />
+        {hasCompletedWalletTx && (
+          <PaymentFlowInsightsCard
+            transactions={dashboardTransactions}
+            totalPoints={totalPoints}
+            pointsChange={pointsChange}
+            pointsIncrease={pointsIncrease}
+            refChange={refChange}
+            refIncrease={refIncrease}
+            inflowChange={inflowChange}
+            inflowIncrease={inflowIncrease}
+            hide={hide}
+          />
+        )}
 
         {/* Chart & Achievements Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

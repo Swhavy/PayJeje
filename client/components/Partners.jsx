@@ -1,8 +1,8 @@
 import React from "react";
 import { PARTNERS } from "./data";
 
-// Beautiful SVG logo representations for the payment partners to look incredibly professional
-const getPartnerLogo = (name) => {
+// Marquee logo badges for supported networks and billers
+const getBillerLogo = (name) => {
   switch (name) {
     case "MTN":
       return (
@@ -15,7 +15,9 @@ const getPartnerLogo = (name) => {
       return (
         <div className="flex items-center gap-1.5 font-display font-extrabold tracking-tight text-base">
           <span className="w-2 h-2 rounded-full bg-rose-500" />
-          <span className="text-white">air<span className="text-rose-400">tel</span></span>
+          <span className="text-white">
+            air<span className="text-rose-400">tel</span>
+          </span>
         </div>
       );
     case "Glo":
@@ -43,8 +45,15 @@ const getPartnerLogo = (name) => {
           GO<span className="text-emerald-400">tv</span>
         </div>
       );
+    case "StarTimes":
+      return (
+        <div className="font-display font-extrabold tracking-tight text-sm px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-sky-300">
+          StarTimes
+        </div>
+      );
     case "IKEDC":
     case "EKEDC":
+    case "AEDC":
       return (
         <div className="font-mono font-bold tracking-wider text-xs px-2.5 py-1 rounded-md bg-white/[0.05] border border-white/10 text-slate-200">
           {name} POWER
@@ -68,8 +77,8 @@ const getPartnerLogo = (name) => {
 };
 
 export default function Partners() {
-  // Duplicate partners array to ensure continuous marquee loop without blank space
-  const doubledPartners = [...PARTNERS, ...PARTNERS, ...PARTNERS];
+  // Duplicate array to ensure continuous marquee loop without blank space
+  const loopedBillers = [...PARTNERS, ...PARTNERS, ...PARTNERS];
 
   return (
     <section
@@ -77,26 +86,24 @@ export default function Partners() {
       className="bg-[#060C09]/90 backdrop-blur-xl border-y border-white/[0.07] py-8 relative overflow-hidden"
     >
       <div className="max-w-7xl mx-auto px-6 mb-4">
-        <h3 className="text-center text-xs font-bold tracking-widest text-slate-400 uppercase">
-          SUPPORTED NETWORKS, BILLERS &amp; SETTLEMENT RAILS
+        <h3 className="text-center text-sm font-semibold tracking-wide text-slate-300">
+          Pay for
         </h3>
       </div>
 
       {/* Marquee Outer Container with horizontal edge-fade overlay masks */}
       <div className="relative w-full overflow-hidden py-4">
-        {/* Edge gradient mask overlay */}
         <div className="absolute inset-y-0 left-0 w-24 bg-gradient-to-r from-[#060C09] to-transparent z-10 pointer-events-none" />
         <div className="absolute inset-y-0 right-0 w-24 bg-gradient-to-l from-[#060C09] to-transparent z-10 pointer-events-none" />
 
-        {/* Marquee Inner Track */}
         <div className="flex w-max items-center gap-16 animate-marquee hover:[animation-play-state:paused] cursor-pointer">
-          {doubledPartners.map((partner, index) => (
+          {loopedBillers.map((name, index) => (
             <div
-              key={`${partner}-${index}`}
+              key={`${name}-${index}`}
               className="text-white/50 hover:text-white transition-all duration-300 transform hover:scale-105 select-none flex items-center justify-center shrink-0"
-              title={partner}
+              title={name}
             >
-              {getPartnerLogo(partner)}
+              {getBillerLogo(name)}
             </div>
           ))}
         </div>

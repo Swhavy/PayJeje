@@ -4,7 +4,7 @@
  * callers omit empty values cleanly so no placeholder brackets render in production UI.
  */
 export const REGISTERED_COMPANY_NAME =
-  "PayWaka Technologies Ltd (registration in progress)";
+  "PayWaka Labs Limited (registration in progress)";
 export const REGISTERED_RC_NUMBER = "";
 export const REGISTERED_ADDRESS = "";
 export const PAYWAKA_SUPPORT_EMAIL = "support@paywakaapp.com";

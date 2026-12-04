@@ -1,71 +1,119 @@
 import React, { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { doc, getDoc } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, limit, query, where } from "firebase/firestore";
 import { db } from "@/firebaseConfig";
 import { toast } from "sonner";
 import DashboardLayout from "@/components/DashboardLayout";
+import { useAuth } from "@/components/AuthProvider";
 import PaywakaReceiptView from "@/components/receipts/PaywakaReceiptView";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft } from "lucide-react";
 import PaywakaLoader from "@/components/ui/PaywakaLoader";
 
+function buildVerifyFallbackPath(id, uid) {
+  const base = `/verify/${encodeURIComponent(String(id || ""))}`;
+  if (uid && uid !== "verify") {
+    return `${base}?u=${encodeURIComponent(uid)}`;
+  }
+  return base;
+}
+
 /**
- * Full-page Responsive Receipt View inside persistent PayWaka DashboardLayout navigation.
- * Supports Desktop 12-column Telemetry + Glassmorphic layout, Tablet 2-col card, Mobile Ticket,
- * Dual Themes (Obsidian Emerald / Formal Print with Watermarks), PDF/PNG export & Social Share.
+ * Full-page Responsive Receipt View for the authenticated owner/participant.
+ * Unauthenticated visitors or non-owners scanning legacy `/Receipts/:id/:uid` QR links
+ * are redirected automatically to the public anti-fraud verification page (`/verify/:id`).
  */
 export default function Receipts() {
   const { id, uid } = useParams();
   const navigate = useNavigate();
+  const { user, authReady } = useAuth();
   const [transaction, setTransaction] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (!authReady) return;
+
+    if (!id) {
+      setLoading(false);
+      return;
+    }
+
+    // Unauthenticated visitor or non-owner scanning a legacy QR -> public verification page
+    if (!user || (uid && uid !== "verify" && uid !== user.uid)) {
+      navigate(buildVerifyFallbackPath(id, uid), { replace: true });
+      return;
+    }
+
+    let active = true;
     async function fetchData() {
-      if (!id) {
-        setLoading(false);
-        return;
-      }
       try {
         let foundSnap = null;
+        const ownerCol = collection(db, "users", user.uid, "Transactions");
 
-        if (uid && uid !== "verify") {
-          const userTxRef = doc(db, "users", uid, "Transactions", id);
-          const userSnap = await getDoc(userTxRef);
-          if (userSnap.exists()) {
-            foundSnap = userSnap;
-          }
+        // 1. Direct doc ID lookup in owner's subcollection
+        const directSnap = await getDoc(doc(ownerCol, id));
+        if (directSnap.exists()) {
+          foundSnap = directSnap;
         }
 
-        // Upper-level conflict-resolution fallback lookup
+        // 2. Query fallback if Firestore doc ID differs from tx_ref / reference / requestId
         if (!foundSnap) {
-          const upperSnap = await getDoc(doc(db, "Transactions", id));
-          if (upperSnap.exists()) {
-            foundSnap = upperSnap;
+          for (const field of ["tx_ref", "reference", "requestId"]) {
+            const qSnap = await getDocs(
+              query(ownerCol, where(field, "==", id), limit(1)),
+            );
+            if (!qSnap.empty && qSnap.docs[0]?.exists()) {
+              foundSnap = qSnap.docs[0];
+              break;
+            }
+          }
+        }
+
+        // 3. Top-level participant fallback (P2P recipients / admins)
+        if (!foundSnap) {
+          try {
+            const upperSnap = await getDoc(doc(db, "Transactions", id));
+            if (upperSnap.exists()) {
+              foundSnap = upperSnap;
+            }
+          } catch {
+            // Permission denied on non-existent or non-participant doc
           }
         }
 
         if (!foundSnap) {
-          const lowerUpperSnap = await getDoc(doc(db, "transactions", id));
-          if (lowerUpperSnap.exists()) {
-            foundSnap = lowerUpperSnap;
+          try {
+            const lowerUpperSnap = await getDoc(doc(db, "transactions", id));
+            if (lowerUpperSnap.exists()) {
+              foundSnap = lowerUpperSnap;
+            }
+          } catch {
+            // Permission denied on non-existent or non-participant doc
           }
         }
+
+        if (!active) return;
 
         if (foundSnap) {
           setTransaction({ id: foundSnap.id, ...foundSnap.data() });
         } else {
-          toast.error("Receipt record not found");
+          navigate(buildVerifyFallbackPath(id, uid), { replace: true });
         }
       } catch (err) {
         console.error("Error fetching receipt:", err);
-        toast.error("Failed to load receipt");
+        if (active) {
+          toast.error("Failed to load receipt");
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     fetchData();
-  }, [id, uid]);
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, user, id, uid, navigate]);
 
   return (
     <DashboardLayout>

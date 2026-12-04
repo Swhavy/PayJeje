@@ -383,7 +383,7 @@ export default function DashboardLayout({ children }) {
                 className="h-8 w-8 sm:h-9 sm:w-9 object-contain shrink-0"
               />
               <span className="text-lg font-extrabold tracking-tight text-foreground">
-                Pay<span className="text-brand-400">waka</span>
+                Pay<span className="text-brand-400">Waka</span>
               </span>
             </Link>
           </div>

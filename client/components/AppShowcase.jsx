@@ -3,186 +3,41 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from "react";
-import {
-  Check,
-  Bell,
-  Wifi,
-  Battery,
-  ArrowRight,
-  Smartphone,
-  Sparkles,
-  Zap,
-  Tv,
-  Users,
-  Wallet,
-} from "lucide-react";
+import React from "react";
+import { Check, ArrowRight } from "lucide-react";
 import ScrollFadeUp from "./ScrollFadeUp";
 import { Link } from "react-router-dom";
 
 export default function AppShowcase() {
-  const [activeEarn, setActiveEarn] = useState(false);
-
   return (
-    <section id="app-showcase" className="py-24 bg-[#040806] border-b border-white/[0.07] relative overflow-hidden">
+    <section
+      id="app-showcase"
+      className="py-24 bg-[#040806] border-b border-white/[0.07] relative overflow-hidden"
+    >
       {/* Background radial glow specifically behind the phone */}
       <div className="absolute top-1/2 left-1/3 -translate-y-1/2 w-[560px] h-[560px] rounded-full bg-emerald-500/8 blur-[140px] pointer-events-none" />
 
       <div className="max-w-7xl mx-auto px-6 relative z-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-14 items-center">
-
-          {/* Left: CSS Smartphone Mockup + Floating Entrepreneur Glass Vignette */}
+          {/* Left: Static Figma Smartphone Mockup + Floating Entrepreneur Glass Vignette */}
           <div className="lg:col-span-5 flex flex-col sm:block items-center relative order-2 lg:order-1">
             <ScrollFadeUp className="relative w-full max-w-[330px] mx-auto">
-
-              {/* Outer Phone Frame */}
-              <div className="relative mx-auto w-[306px] h-[612px] bg-[#040806] border-[8px] border-[#111C17] rounded-[42px] shadow-[0_32px_90px_-20px_rgba(16,185,129,0.28)] overflow-hidden flex flex-col justify-between">
-
-                {/* Dynamic Island Notch */}
-                <div className="absolute top-3 left-1/2 -translate-x-1/2 w-28 h-6 bg-black rounded-full z-30 flex items-center justify-between px-3">
-                  <div className="w-1.5 h-1.5 rounded-full bg-emerald-950" />
-                  <div className="w-8 h-1 bg-white/15 rounded-full" />
-                </div>
-
-                {/* Simulated Screen Content */}
-                <div className="flex-grow pt-10 pb-4 px-4 bg-[#040806] flex flex-col justify-between select-none font-sans overflow-y-auto no-scrollbar">
-
-                  {/* Status Bar */}
-                  <div className="flex justify-between items-center text-[10px] font-bold text-slate-400 px-2 mb-3">
-                    <span>10:23 AM</span>
-                    <div className="flex items-center gap-1.5">
-                      <Wifi className="w-3.5 h-3.5 text-emerald-400" />
-                      <div className="flex items-center gap-0.5">
-                        <span className="text-[9px]">LTE</span>
-                        <Battery className="w-4 h-4 text-slate-400" />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* App Header */}
-                  <div className="flex justify-between items-center px-1 mb-3">
-                    <div className="flex items-center gap-2">
-                      <img src="/logo.png" alt="PayWaka" className="w-7 h-7 object-contain shrink-0" />
-                      <span className="font-display font-extrabold text-sm tracking-tight text-white">
-                        Pay<span className="text-emerald-400">waka</span>
-                      </span>
-                    </div>
-                    <div className="relative">
-                      <Bell className="w-4 h-4 text-slate-400" />
-                      <span className="absolute top-0 right-0 w-1.5 h-1.5 bg-rose-400 rounded-full" />
-                    </div>
-                  </div>
-
-                  {/* Lush Satin Emerald Hero Card (matching Dashboard & Reference 2) */}
-                  <div className="pw-wallet-hero-card p-4 mb-3.5">
-                    <div className="relative z-10 flex items-start justify-between">
-                      <div>
-                        <span className="text-[9px] font-bold tracking-[0.12em] text-white/85 uppercase">
-                          WALLET BALANCE
-                        </span>
-                        <div className="text-2xl font-extrabold text-white mt-0.5 tabular-nums">
-                          ₦48,200.50
-                        </div>
-                      </div>
-                      <div className="h-8 w-8 rounded-full bg-white/15 border border-white/25 flex items-center justify-center text-white">
-                        <Wallet className="w-4 h-4" />
-                      </div>
-                    </div>
-
-                    <div className="relative z-10 flex justify-between items-center border-t border-white/20 pt-2.5 mt-2.5">
-                      <div>
-                        <span className="text-[8px] font-bold tracking-wider text-white/80 block">WAKA POINTS</span>
-                        <span className="text-xs font-extrabold text-white tabular-nums">1,240 pts</span>
-                      </div>
-                      <span className="text-[9px] font-bold bg-white text-[#046C4E] px-2.5 py-1 rounded-full shadow-sm">
-                        + Top Up
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Interactive Quick Earn Button */}
-                  <button
-                    onClick={() => setActiveEarn(!activeEarn)}
-                    className="w-full py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 hover:bg-emerald-500/25 transition-all cursor-pointer mb-3.5"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 animate-pulse" />
-                    {activeEarn ? "Earning Mode: Active" : "Trigger Quick Earn"}
-                  </button>
-
-                  {/* Bill Categories Grid */}
-                  <div className="mb-3.5">
-                    <span className="text-[9px] font-bold tracking-wider text-slate-400 uppercase block px-1 mb-2">
-                      Pay &amp; Earn Rewards
-                    </span>
-                    <div className="grid grid-cols-4 gap-2">
-                      {[
-                        { label: "Power", Icon: Zap, cls: "pw-tile" },
-                        { label: "Airtime", Icon: Smartphone, cls: "pw-tile-neutral" },
-                        { label: "Cable", Icon: Tv, cls: "pw-tile-gold" },
-                        { label: "Data", Icon: Wifi, cls: "pw-tile" },
-                      ].map((svc) => (
-                        <div
-                          key={svc.label}
-                          className="p-2 rounded-xl pw-panel flex flex-col items-center justify-center gap-1"
-                        >
-                          <div className={`w-7 h-7 ${svc.cls}`}>
-                            <svc.Icon className="w-3.5 h-3.5" />
-                          </div>
-                          <span className="text-[8px] font-bold text-slate-300">{svc.label}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Transaction History Mockup */}
-                  <div>
-                    <div className="flex justify-between items-center px-1 mb-2">
-                      <span className="text-[9px] font-bold tracking-wider text-slate-400 uppercase">
-                        Recent Activity
-                      </span>
-                      <span className="text-[8px] text-emerald-400 font-semibold">View All</span>
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                      <div className="p-2.5 rounded-xl pw-panel flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <div className="w-6 h-6 pw-tile">
-                            <Wifi className="w-3 h-3" />
-                          </div>
-                          <div className="flex flex-col text-left">
-                            <span className="text-[10px] font-bold text-white">MTN 10GB Data</span>
-                            <span className="text-[8px] text-slate-400">Mobile Data</span>
-                          </div>
-                        </div>
-                        <div className="flex flex-col items-end tabular-nums">
-                          <span className="text-[10px] font-bold text-rose-400">-₦4,500</span>
-                          <span className="text-[8px] font-bold text-emerald-400">+₦68 cashback</span>
-                        </div>
-                      </div>
-
-                      <div className="p-2.5 rounded-xl pw-panel flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <div className="w-6 h-6 pw-tile">
-                            <Users className="w-3 h-3" />
-                          </div>
-                          <div className="flex flex-col text-left">
-                            <span className="text-[10px] font-bold text-white">PayWaka P2P</span>
-                            <span className="text-[8px] text-slate-400">Wallet Transfer</span>
-                          </div>
-                        </div>
-                        <div className="flex flex-col items-end tabular-nums">
-                          <span className="text-[10px] font-bold text-emerald-400">+₦5,000</span>
-                          <span className="text-[8px] font-bold text-emerald-400">₦0 fee</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                </div>
-
-                {/* Bottom Home Indicator */}
-                <div className="w-full h-5 bg-[#040806] flex items-center justify-center pb-2">
-                  <div className="w-24 h-1 bg-white/15 rounded-full" />
-                </div>
+              {/* Outer Phone Frame (290x644 inner viewport matches 360:800 ratio) */}
+              <div className="relative mx-auto w-[306px] h-[660px] bg-[#040806] border-[8px] border-[#111C17] rounded-[42px] shadow-[0_32px_90px_-20px_rgba(16,185,129,0.28)] overflow-hidden">
+                <picture className="block w-full h-full">
+                  <source
+                    srcSet="/mockups/PayWaka-Dashboard-Screen-Demo@2x.webp"
+                    type="image/webp"
+                  />
+                  <img
+                    src="/mockups/PayWaka-Dashboard-Screen-Demo@3x.png"
+                    alt="PayWaka dashboard showing wallet balance, points and services"
+                    width="290"
+                    height="644"
+                    loading="lazy"
+                    className="block w-full h-full object-cover"
+                  />
+                </picture>
               </div>
 
               {/* Floating Editorial Lifestyle Card (Desktop/Tablet) */}
@@ -224,29 +79,30 @@ export default function AppShowcase() {
             </div>
           </div>
 
-          {/* Right: Feature bullet list */}
+          {/* Right: Feature summary list */}
           <div className="lg:col-span-7 flex flex-col justify-center order-1 lg:order-2 text-left">
             <ScrollFadeUp>
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-400/25 text-xs font-bold tracking-wider text-emerald-400 uppercase mb-4">
-                <Smartphone className="w-3.5 h-3.5" /> MOBILE-FIRST WEB APP (PWA)
-              </div>
               <h2 className="font-display font-extrabold text-3xl sm:text-4xl md:text-5xl tracking-tight text-white mb-6">
                 Your everyday wallet, <br />
-                <span className="text-emerald-400">built mobile-first.</span>
+                <span className="text-emerald-400">built for mobile.</span>
               </h2>
               <p className="text-slate-400 text-base leading-relaxed mb-8">
-                Install PayWaka as a fast Progressive Web App (PWA) on Android, iOS, or desktop. Pay bills, track every kobo with official receipts, and keep your cashback working for you.
+                Install PayWaka on Android, iOS or desktop as a fast web app. Pay bills, download verifiable receipts, and track every reward in one place.
               </p>
 
-              {/* Custom Bullet List */}
+              {/* Bullet List */}
               <div className="flex flex-col gap-5">
                 <div className="flex items-start gap-4">
                   <div className="pw-tile w-7 h-7 rounded-full shrink-0 mt-0.5">
                     <Check className="w-4 h-4" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white text-base">Virtual Account Funding &amp; Instant Transfers</h4>
-                    <p className="text-slate-400 text-sm mt-0.5">Fund via bank transfer into your dedicated Wema Bank virtual account, withdraw to any Nigerian bank via NIP, or send ₦0-fee P2P transfers to PayWaka users.</p>
+                    <h4 className="font-bold text-white text-base">
+                      Your own account number and free transfers
+                    </h4>
+                    <p className="text-slate-400 text-sm mt-0.5">
+                      Fund with any Nigerian bank transfer, send free PayWaka-to-PayWaka transfers, or withdraw to your bank account with fees shown before you confirm.
+                    </p>
                   </div>
                 </div>
 
@@ -255,8 +111,12 @@ export default function AppShowcase() {
                     <Check className="w-4 h-4" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white text-base">Automatic Cashback &amp; Verifiable Receipts</h4>
-                    <p className="text-slate-400 text-sm mt-0.5">Eligible airtime, data, cable, and electricity payments credit your Cashback Vault automatically and generate Dark &amp; Printable receipts with QR verification.</p>
+                    <h4 className="font-bold text-white text-base">
+                      Automatic cashback and scannable receipts
+                    </h4>
+                    <p className="text-slate-400 text-sm mt-0.5">
+                      Eligible bills credit your Cashback Vault automatically, and every completed payment includes a printable receipt with a scannable QR code.
+                    </p>
                   </div>
                 </div>
 
@@ -265,8 +125,12 @@ export default function AppShowcase() {
                     <Check className="w-4 h-4" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white text-base">Built for Nigerian Networks &amp; Billers</h4>
-                    <p className="text-slate-400 text-sm mt-0.5">Tailored specifically for MTN, Airtel, Glo, 9mobile, DStv, GOtv, StarTimes, Showmax, and major Nigerian power distribution companies (IKEDC, EKEDC, AEDC, etc.).</p>
+                    <h4 className="font-bold text-white text-base">
+                      Nigerian networks, TV and power billers
+                    </h4>
+                    <p className="text-slate-400 text-sm mt-0.5">
+                      Supports MTN, Airtel, Glo, 9mobile, DStv, GOtv, StarTimes, IKEDC, EKEDC and AEDC.
+                    </p>
                   </div>
                 </div>
               </div>
@@ -276,12 +140,11 @@ export default function AppShowcase() {
                 to="/auth/register"
                 className="mt-10 inline-flex items-center gap-2 font-bold text-sm text-emerald-400 hover:text-emerald-300 transition-all group"
               >
-                <span>Try the Prelaunch Web App</span>
+                <span>Try the pre-launch web app</span>
                 <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1.5" />
               </Link>
             </ScrollFadeUp>
           </div>
-
         </div>
       </div>
     </section>

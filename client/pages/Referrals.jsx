@@ -82,7 +82,7 @@ export default function ReferralsPage() {
 
   const shareViaEmail = () => {
     const subject = "Join PayWaka and Earn Points!";
-    const body = `Hi there!\n\nI've been using PayWaka to pay bills, earn cashback, and collect rewards.\n\nJoin with my referral link so I earn ${REFERRAL_REWARD_POINTS} PayWaka points and you can get started right away: ${referralLink}`;
+    const body = `Hi there!\n\nI've been using PayWaka to pay bills, earn cashback, and collect rewards.\n\nJoin with my referral link so I earn ${REFERRAL_REWARD_POINTS} PayWaka points once you pay your first ₦1,000+ bill, and get started right away: ${referralLink}`;
     window.open(
       `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(
         body,
@@ -91,7 +91,7 @@ export default function ReferralsPage() {
   };
 
   const shareViaWhatsApp = () => {
-    const message = `Join me on PayWaka! Pay bills effortlessly, earn cashback, and collect ${REFERRAL_REWARD_POINTS} PayWaka points when friends sign up with your link: ${referralLink}`;
+    const message = `Join me on PayWaka! Pay bills, earn cashback, and collect rewards. Sign up with my link: ${referralLink}`;
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`);
   };
 
@@ -114,7 +114,7 @@ export default function ReferralsPage() {
           <div>
             <h1 className="pw-page-title">Referral Program</h1>
             <p className="text-sm text-muted-foreground mt-1">
-              Invite friends and earn {REFERRAL_REWARD_POINTS} PayWaka points per referral
+              Earn {REFERRAL_REWARD_POINTS} PayWaka points when a friend joins with your link and completes a ₦1,000+ bill payment.
             </p>
           </div>
           <span className="pw-chip-brand w-fit">
